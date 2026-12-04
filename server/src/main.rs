@@ -104,13 +104,24 @@ async fn run(path: &Path) -> Result<(), String> {
         );
     }
 
+    let registry_creds = deployer_artifact::RegistryCredentials::from_config(&config.registries)?;
+    if !registry_creds.is_empty() {
+        tracing::info!(
+            count = registry_creds.len(),
+            "private OCI registry credentials loaded"
+        );
+    }
     let fetcher = HttpFetcher::new().map_err(|e| e.to_string())?;
-    let verifier = CosignVerifier::new(config.server.cosign_binary.clone(), COSIGN_TIMEOUT);
+    let verifier = CosignVerifier::with_credentials(
+        config.server.cosign_binary.clone(),
+        COSIGN_TIMEOUT,
+        registry_creds.clone(),
+    );
     let tools = Tools::discover();
     tracing::info!(docker = ?tools.docker, ssh = ?tools.ssh, "helper programs");
     let runner = Runner::with_s3(
         tools,
-        OciArtifactSource::new(),
+        OciArtifactSource::with_credentials(registry_creds.clone()),
         AwsObjectStore::from_env().await,
     );
     let mailer = OptionalSmtpMailer::from_config(config.admin.as_ref())?;
@@ -140,7 +151,7 @@ async fn run(path: &Path) -> Result<(), String> {
     let app = Arc::new(App::<Production>::new(
         config,
         fetcher,
-        OciResolver::new(),
+        OciResolver::with_credentials(registry_creds),
         verifier,
         runner,
         mailer,
