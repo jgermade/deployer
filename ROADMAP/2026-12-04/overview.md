@@ -35,29 +35,18 @@ CI (OIDC JWT + {project, env, version}) ──► deployer
 Rollback, own approval flow, web dashboard, notifications, pull/polling mode.
 They are tracked as phase 3 in [milestones.md](milestones.md).
 
-## Example configuration (draft — schema not frozen)
+## Configuration
 
-```yaml
-projects:
-  my-app:
-    artifact:
-      image: ghcr.io/owner/my-app
-      version_pattern: '^v\d+\.\d+\.\d+$'
-      cosign:
-        identity: https://github.com/owner/my-app/.github/workflows/build.yml@refs/heads/main
-        issuer: https://token.actions.githubusercontent.com
-    environments:
-      production:
-        allow:
-          issuer: https://token.actions.githubusercontent.com
-          audience: https://deploy.example.com
-          sub: repo:owner/my-app:environment:production
-          job_workflow_ref: owner/my-app/.github/workflows/deploy.yml@refs/heads/main
-        target:
-          type: ssh
-          host: prod1.example.com
-          command: deploy-compose my-app   # fixed command; digest passed as a validated argument
-```
+YAML, schema v0. The reference example is [`examples/deployer.yaml`](../../examples/deployer.yaml);
+the schema lives in `core/config`. Highlights:
+
+- Top-level `issuers` names the trusted OIDC issuers; allow rules reference them by name.
+- `allow` is a list of rules; each matches `issuer`, `audience` and an exact `claims`
+  map that must include `sub`.
+- Targets are tagged by `type`: `ssh`, `compose`, `s3`, `script`.
+- Unknown fields are rejected; every validation error is reported at once.
+
+Audit log and deploy history: SQLite.
 
 ## Schedule
 

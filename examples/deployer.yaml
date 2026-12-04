@@ -1,0 +1,62 @@
+# Example deployer configuration (schema v0).
+server:
+  listen: 127.0.0.1:8080
+  database: /var/lib/deployer/deployer.db
+  cosign_binary: /usr/local/bin/cosign
+
+issuers:
+  github:
+    url: https://token.actions.githubusercontent.com
+    max_token_age_secs: 300
+
+projects:
+  my-app:
+    artifact:
+      image: ghcr.io/owner/my-app
+      version_pattern: '^v\d+\.\d+\.\d+$'
+      cosign:
+        identity: https://github.com/owner/my-app/.github/workflows/build.yml@refs/heads/main
+        issuer: https://token.actions.githubusercontent.com
+    environments:
+      production:
+        allow:
+          - issuer: github
+            audience: https://deploy.example.com
+            claims:
+              sub: repo:owner/my-app:environment:production
+              job_workflow_ref: owner/my-app/.github/workflows/deploy.yml@refs/heads/main
+        target:
+          type: ssh
+          host: prod1.example.com
+          user: deploy
+          command: [deploy-compose, my-app]
+      staging:
+        allow:
+          - issuer: github
+            audience: https://deploy.example.com
+            claims:
+              sub: repo:owner/my-app:environment:staging
+        target:
+          type: compose
+          project_dir: /srv/my-app
+
+  website:
+    artifact:
+      image: ghcr.io/owner/website
+      version_pattern: '^\d{4}\.\d{2}\.\d{2}(-\d+)?$'
+      cosign:
+        identity: https://github.com/owner/website/.github/workflows/build.yml@refs/heads/main
+        issuer: https://token.actions.githubusercontent.com
+    environments:
+      production:
+        allow:
+          - issuer: github
+            audience: https://deploy.example.com
+            claims:
+              sub: repo:owner/website:ref:refs/heads/main
+        target:
+          type: s3
+          bucket: www.example.com
+          prefix: site/
+          region: eu-west-1
+          cloudfront_distribution_id: E2ABCDEF123456

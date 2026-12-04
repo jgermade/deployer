@@ -1,0 +1,13 @@
+[package]
+name = "deployer"
+description = "OIDC-authenticated, cosign-verifying deploy server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+deployer-config.workspace = true
+
+[lints]
+workspace = true
