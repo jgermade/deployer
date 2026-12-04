@@ -27,15 +27,18 @@ const MAX_BODY_BYTES: usize = 16 * 1024;
 const HISTORY_LIMIT: u32 = 20;
 
 pub fn router<B: Backends>(app: Arc<App<B>>) -> Router {
-    Router::new()
+    let mut r = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/deploys", post(create_deploy::<B>))
         .route("/v1/deploys/{id}", get(get_deploy::<B>))
         .route(
             "/v1/projects/{project}/environments/{environment}",
             get(get_environment::<B>),
-        )
-        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        );
+    if app.admin.is_some() {
+        r = r.merge(crate::admin::router::<B>());
+    }
+    r.layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(app)
 }
 
@@ -190,6 +193,7 @@ async fn create_deploy<B: Backends>(
             project,
             environment,
             version,
+            pinned_digest: None,
         },
     ));
 

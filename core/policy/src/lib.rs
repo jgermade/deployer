@@ -140,3 +140,112 @@ fn rule_matches(rule: &AllowRule, claims: &Claims) -> bool {
                 .is_some_and(|actual| actual == expected)
         })
 }
+
+/// What an authenticated admin wants to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdminAction<'a> {
+    /// View dashboard, deploy history and denial log.
+    ViewDashboard,
+    /// List, register, rename or delete the admin's own passkeys.
+    ManageOwnPasskeys,
+    /// Cancel a deploy that is still queued.
+    CancelQueuedDeploy {
+        project: &'a str,
+        environment: &'a str,
+    },
+    /// Roll back a project/environment to a previously succeeded digest.
+    Rollback {
+        project: &'a str,
+        environment: &'a str,
+    },
+}
+
+/// Positive decision for an admin action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminGrant {
+    /// Canonical lowercase admin email.
+    pub email: String,
+    /// Canonical project name, when the action targets a project/environment.
+    pub project: Option<Name>,
+    /// Canonical environment name, when the action targets a project/environment.
+    pub environment: Option<Name>,
+}
+
+/// Why an admin login or action was denied.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AdminDenial {
+    #[error("admin panel is not configured")]
+    AdminDisabled,
+    #[error("email {0:?} is not an authorized admin")]
+    UnknownAdmin(String),
+    #[error("admin session expired")]
+    SessionExpired,
+    #[error("unknown project {0:?}")]
+    UnknownProject(String),
+    #[error("unknown environment {0:?}")]
+    UnknownEnvironment(String),
+}
+
+/// Normalizes an email address for comparison.
+pub fn normalize_email(email: &str) -> String {
+    email.trim().to_ascii_lowercase()
+}
+
+/// Decides whether `email` is allowed to initiate or complete an admin login.
+/// Returns the canonical lowercase email on success.
+pub fn authorize_admin_login(config: &Config, email: &str) -> Result<String, AdminDenial> {
+    let admin = config.admin.as_ref().ok_or(AdminDenial::AdminDisabled)?;
+    let normalized = normalize_email(email);
+    if normalized.is_empty()
+        || !admin
+            .emails
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(&normalized))
+    {
+        return Err(AdminDenial::UnknownAdmin(normalized));
+    }
+    Ok(normalized)
+}
+
+/// Decides whether an authenticated admin session may perform `action` at time `now`
+/// (seconds since the Unix epoch).
+pub fn authorize_admin(
+    config: &Config,
+    email: &str,
+    session_expires_at: u64,
+    action: AdminAction<'_>,
+    now: u64,
+) -> Result<AdminGrant, AdminDenial> {
+    let canonical_email = authorize_admin_login(config, email)?;
+    if now >= session_expires_at {
+        return Err(AdminDenial::SessionExpired);
+    }
+
+    let (project, environment) = match action {
+        AdminAction::ViewDashboard | AdminAction::ManageOwnPasskeys => (None, None),
+        AdminAction::CancelQueuedDeploy {
+            project,
+            environment,
+        }
+        | AdminAction::Rollback {
+            project,
+            environment,
+        } => {
+            let (project_name, project_config) = config
+                .projects
+                .get_key_value(project)
+                .ok_or_else(|| AdminDenial::UnknownProject(project.to_owned()))?;
+            let (env_name, _) = project_config
+                .environments
+                .get_key_value(environment)
+                .ok_or_else(|| AdminDenial::UnknownEnvironment(environment.to_owned()))?;
+            (Some(project_name.clone()), Some(env_name.clone()))
+        }
+    };
+
+    Ok(AdminGrant {
+        email: canonical_email,
+        project,
+        environment,
+    })
+}

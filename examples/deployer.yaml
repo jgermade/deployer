@@ -4,6 +4,20 @@ server:
   database: /var/lib/deployer/deployer.db
   cosign_binary: /usr/local/bin/cosign
 
+# Optional admin panel (mounted at `/` when enabled).
+# admin:
+#   public_url: https://deploy.example.com
+#   emails:
+#     - ops@example.com
+#   session_ttl_secs: 28800
+#   smtp:
+#     host: smtp.example.com
+#     port: 587
+#     from: deployer@example.com
+#     username: mailer
+#     password_env: DEPLOYER_SMTP_PASSWORD
+#     tls: starttls
+
 issuers:
   github:
     url: https://token.actions.githubusercontent.com

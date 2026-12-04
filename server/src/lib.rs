@@ -2,7 +2,9 @@
 //! (`deployer-policy`), and runs accepted deploys in the background, one at a time
 //! per project/environment.
 
+mod admin;
 mod api;
+mod mailer;
 mod pipeline;
 
 use std::collections::HashMap;
@@ -16,6 +18,7 @@ use deployer_store::Store;
 
 pub use api::router;
 pub use deployer_targets::{Job, TargetRunner};
+pub use mailer::{Mailer, NoopMailer, OptionalSmtpMailer, SmtpMailer};
 
 /// Serializes deploys to one project/environment.
 type TargetLock = Arc<tokio::sync::Mutex<()>>;
@@ -26,6 +29,7 @@ pub trait Backends: Send + Sync + 'static {
     type Resolver: Resolver + 'static;
     type Verifier: SignatureVerifier + 'static;
     type Runner: TargetRunner + 'static;
+    type Mailer: Mailer + 'static;
 }
 
 pub struct App<B: Backends> {
@@ -34,7 +38,9 @@ pub struct App<B: Backends> {
     pub resolver: B::Resolver,
     pub signatures: B::Verifier,
     pub runner: B::Runner,
+    pub mailer: B::Mailer,
     pub store: Arc<Store>,
+    pub(crate) admin: Option<admin::AdminState>,
     locks: std::sync::Mutex<HashMap<(String, String), TargetLock>>,
 }
 
@@ -45,18 +51,26 @@ impl<B: Backends> App<B> {
         resolver: B::Resolver,
         signatures: B::Verifier,
         runner: B::Runner,
+        mailer: B::Mailer,
         store: Store,
-    ) -> Self {
+    ) -> Result<Self, String> {
+        let admin = config
+            .admin
+            .as_ref()
+            .map(admin::AdminState::new)
+            .transpose()?;
         let tokens = TokenVerifier::new(&config, fetcher);
-        Self {
+        Ok(Self {
             config: Arc::new(config),
             tokens,
             resolver,
             signatures,
             runner,
+            mailer,
             store: Arc::new(store),
+            admin,
             locks: std::sync::Mutex::new(HashMap::new()),
-        }
+        })
     }
 
     /// The lock that serializes deploys to one project/environment.

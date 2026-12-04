@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use deployer::{App, Backends, Job, TargetRunner, router};
+use deployer::{App, Backends, Job, NoopMailer, TargetRunner, router};
 use deployer_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
 use deployer_config::{Config, Target};
 use deployer_oidc::{JwksFetcher, OidcError};
@@ -157,6 +157,7 @@ impl Backends for Fakes {
     type Resolver = FakeResolver;
     type Verifier = FakeVerifier;
     type Runner = FakeRunner;
+    type Mailer = NoopMailer;
 }
 
 // ---------------------------------------------------------------- harness
@@ -175,14 +176,18 @@ async fn start(delay_ms: u64) -> Harness {
         delay_ms,
         ..Default::default()
     };
-    let app = Arc::new(App::<Fakes>::new(
-        Config::from_yaml(CONFIG).expect("config"),
-        Fetcher,
-        FakeResolver,
-        verifier,
-        runner,
-        Store::open_in_memory().expect("store"),
-    ));
+    let app = Arc::new(
+        App::<Fakes>::new(
+            Config::from_yaml(CONFIG).expect("config"),
+            Fetcher,
+            FakeResolver,
+            verifier,
+            runner,
+            NoopMailer,
+            Store::open_in_memory().expect("store"),
+        )
+        .expect("app"),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");

@@ -9,9 +9,9 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
-const SCHEMA: &str = "
+const SCHEMA_V1: &str = "
 CREATE TABLE deploys (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     project      TEXT    NOT NULL,
@@ -47,6 +47,42 @@ CREATE TABLE used_tokens (
 );
 ";
 
+const SCHEMA_V2: &str = "
+CREATE TABLE admin_otps (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    email       TEXT    NOT NULL,
+    code_salt   TEXT    NOT NULL,
+    code_hash   TEXT    NOT NULL,
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL,
+    expires_at  INTEGER NOT NULL,
+    consumed_at INTEGER
+);
+CREATE INDEX admin_otps_email ON admin_otps (email, id);
+
+CREATE TABLE admin_sessions (
+    token_hash TEXT    PRIMARY KEY,
+    email      TEXT    NOT NULL,
+    csrf_token TEXT    NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX admin_sessions_email ON admin_sessions (email);
+CREATE INDEX admin_sessions_expires ON admin_sessions (expires_at);
+
+CREATE TABLE admin_passkeys (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    email         TEXT    NOT NULL,
+    user_uuid     TEXT    NOT NULL,
+    credential_id TEXT    NOT NULL UNIQUE,
+    name          TEXT    NOT NULL,
+    passkey_json  TEXT    NOT NULL,
+    created_at    INTEGER NOT NULL,
+    last_used_at  INTEGER
+);
+CREATE INDEX admin_passkeys_email ON admin_passkeys (email);
+";
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("database error: {0}")]
@@ -69,6 +105,7 @@ pub enum Status {
     Deploying,
     Succeeded,
     Failed,
+    Canceled,
 }
 
 impl Status {
@@ -80,6 +117,7 @@ impl Status {
             Self::Deploying => "deploying",
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
+            Self::Canceled => "canceled",
         }
     }
 
@@ -91,12 +129,13 @@ impl Status {
             "deploying" => Self::Deploying,
             "succeeded" => Self::Succeeded,
             "failed" => Self::Failed,
+            "canceled" => Self::Canceled,
             other => return Err(StoreError::InvalidStatus(other.to_owned())),
         })
     }
 
     pub fn is_final(self) -> bool {
-        matches!(self, Self::Succeeded | Self::Failed)
+        matches!(self, Self::Succeeded | Self::Failed | Self::Canceled)
     }
 }
 
@@ -141,6 +180,55 @@ pub struct DeployRecord {
     pub finished_at: Option<i64>,
 }
 
+/// A denial as stored in the audit log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DenialRecord {
+    pub id: i64,
+    pub at: i64,
+    pub issuer: String,
+    pub subject: Option<String>,
+    pub project: String,
+    pub environment: String,
+    pub version: Option<String>,
+    pub reason: String,
+}
+
+/// An unconsumed one-time login code for an admin email.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminOtpRecord {
+    pub id: i64,
+    pub email: String,
+    pub code_salt: String,
+    pub code_hash: String,
+    pub attempts: i64,
+    pub created_at: i64,
+    pub expires_at: i64,
+}
+
+/// An active admin session (indexed by SHA-256 hash of the session cookie).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminSession {
+    pub token_hash: String,
+    pub email: String,
+    pub csrf_token: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+}
+
+/// A registered WebAuthn passkey belonging to an admin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AdminPasskeyRecord {
+    pub id: i64,
+    pub email: String,
+    pub user_uuid: String,
+    pub credential_id: String,
+    pub name: String,
+    #[serde(skip_serializing)]
+    pub passkey_json: String,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+}
+
 const RECORD_COLUMNS: &str = "id, project, environment, version, digest, status, error, \
                               issuer, subject, requested_at, finished_at";
 
@@ -169,6 +257,32 @@ fn with_status((mut record, status): (DeployRecord, String)) -> Result<DeployRec
     Ok(record)
 }
 
+fn denial_record(row: &Row<'_>) -> rusqlite::Result<DenialRecord> {
+    Ok(DenialRecord {
+        id: row.get(0)?,
+        at: row.get(1)?,
+        issuer: row.get(2)?,
+        subject: row.get(3)?,
+        project: row.get(4)?,
+        environment: row.get(5)?,
+        version: row.get(6)?,
+        reason: row.get(7)?,
+    })
+}
+
+fn passkey_record(row: &Row<'_>) -> rusqlite::Result<AdminPasskeyRecord> {
+    Ok(AdminPasskeyRecord {
+        id: row.get(0)?,
+        email: row.get(1)?,
+        user_uuid: row.get(2)?,
+        credential_id: row.get(3)?,
+        name: row.get(4)?,
+        passkey_json: row.get(5)?,
+        created_at: row.get(6)?,
+        last_used_at: row.get(7)?,
+    })
+}
+
 pub struct Store {
     conn: Mutex<Connection>,
 }
@@ -192,7 +306,12 @@ impl Store {
         match version {
             0 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                ))?;
+            }
+            1 => {
+                conn.execute_batch(&format!(
+                    "BEGIN; {SCHEMA_V2} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             SCHEMA_VERSION => {}
@@ -292,9 +411,29 @@ impl Store {
     pub fn fail_interrupted(&self, now: i64) -> Result<usize, StoreError> {
         Ok(self.conn().execute(
             "UPDATE deploys SET status = 'failed', error = 'interrupted by restart', \
-             finished_at = ?1 WHERE status NOT IN ('succeeded', 'failed')",
+             finished_at = ?1 WHERE status NOT IN ('succeeded', 'failed', 'canceled')",
             params![now],
         )?)
+    }
+
+    /// Atomically transitions a deploy from `queued` to `next`.
+    /// Returns `false` if the deploy is no longer queued (e.g. canceled while waiting).
+    pub fn claim_queued(&self, id: i64, next: Status) -> Result<bool, StoreError> {
+        let changed = self.conn().execute(
+            "UPDATE deploys SET status = ?2 WHERE id = ?1 AND status = 'queued'",
+            params![id, next.as_str()],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Cancels a deploy if it is still `queued`. Returns `true` if canceled.
+    pub fn cancel_queued(&self, id: i64, reason: &str, now: i64) -> Result<bool, StoreError> {
+        let changed = self.conn().execute(
+            "UPDATE deploys SET status = 'canceled', error = ?2, finished_at = ?3 \
+             WHERE id = ?1 AND status = 'queued'",
+            params![id, reason, now],
+        )?;
+        Ok(changed == 1)
     }
 
     pub fn get(&self, id: i64) -> Result<Option<DeployRecord>, StoreError> {
@@ -322,6 +461,16 @@ impl Store {
              ORDER BY id DESC LIMIT ?3"
         ))?;
         let rows = stmt.query_map(params![project, environment, limit], record)?;
+        rows.map(|row| with_status(row?)).collect()
+    }
+
+    /// Most recent deploys across all projects/environments, newest first.
+    pub fn recent_deploys(&self, limit: u32) -> Result<Vec<DeployRecord>, StoreError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {RECORD_COLUMNS} FROM deploys ORDER BY id DESC LIMIT ?1"
+        ))?;
+        let rows = stmt.query_map(params![limit], record)?;
         rows.map(|row| with_status(row?)).collect()
     }
 
@@ -362,10 +511,235 @@ impl Store {
         Ok(())
     }
 
+    /// Most recent policy denials, newest first.
+    pub fn recent_denials(&self, limit: u32) -> Result<Vec<DenialRecord>, StoreError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, at, issuer, subject, project, environment, version, reason \
+             FROM denials ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], denial_record)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
     /// Number of recorded denials (for tests and diagnostics).
     pub fn denial_count(&self) -> Result<i64, StoreError> {
         Ok(self
             .conn()
             .query_row("SELECT COUNT(*) FROM denials", [], |r| r.get(0))?)
+    }
+
+    // --- Admin OTPs --------------------------------------------------------
+
+    /// Stores a new one-time login code for `email`, invalidating any earlier
+    /// unconsumed code for the same address and purging expired entries.
+    pub fn create_admin_otp(
+        &self,
+        email: &str,
+        code_salt: &str,
+        code_hash: &str,
+        created_at: i64,
+        expires_at: i64,
+    ) -> Result<i64, StoreError> {
+        let conn = self.conn();
+        conn.execute(
+            "DELETE FROM admin_otps WHERE expires_at < ?1",
+            params![created_at],
+        )?;
+        conn.execute(
+            "UPDATE admin_otps SET consumed_at = ?2 WHERE email = ?1 AND consumed_at IS NULL",
+            params![email, created_at],
+        )?;
+        conn.execute(
+            "INSERT INTO admin_otps (email, code_salt, code_hash, created_at, expires_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![email, code_salt, code_hash, created_at, expires_at],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// Returns the newest active (unconsumed and unexpired) OTP for `email`.
+    pub fn latest_active_admin_otp(
+        &self,
+        email: &str,
+        now: i64,
+    ) -> Result<Option<AdminOtpRecord>, StoreError> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT id, email, code_salt, code_hash, attempts, created_at, expires_at \
+                 FROM admin_otps \
+                 WHERE email = ?1 AND consumed_at IS NULL AND expires_at > ?2 \
+                 ORDER BY id DESC LIMIT 1",
+                params![email, now],
+                |row| {
+                    Ok(AdminOtpRecord {
+                        id: row.get(0)?,
+                        email: row.get(1)?,
+                        code_salt: row.get(2)?,
+                        code_hash: row.get(3)?,
+                        attempts: row.get(4)?,
+                        created_at: row.get(5)?,
+                        expires_at: row.get(6)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Increments the failed-attempt counter on an OTP and returns the new count.
+    pub fn increment_admin_otp_attempts(&self, id: i64) -> Result<i64, StoreError> {
+        let conn = self.conn();
+        conn.execute(
+            "UPDATE admin_otps SET attempts = attempts + 1 WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(conn.query_row(
+            "SELECT attempts FROM admin_otps WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Atomically marks an OTP as consumed. Returns `true` if it had not been consumed yet.
+    pub fn consume_admin_otp(&self, id: i64, now: i64) -> Result<bool, StoreError> {
+        let changed = self.conn().execute(
+            "UPDATE admin_otps SET consumed_at = ?2 WHERE id = ?1 AND consumed_at IS NULL",
+            params![id, now],
+        )?;
+        Ok(changed == 1)
+    }
+
+    // --- Admin sessions ----------------------------------------------------
+
+    /// Inserts a new admin session and purges expired sessions.
+    pub fn create_admin_session(&self, session: &AdminSession) -> Result<(), StoreError> {
+        let conn = self.conn();
+        conn.execute(
+            "DELETE FROM admin_sessions WHERE expires_at <= ?1",
+            params![session.created_at],
+        )?;
+        conn.execute(
+            "INSERT INTO admin_sessions (token_hash, email, csrf_token, created_at, expires_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                session.token_hash,
+                session.email,
+                session.csrf_token,
+                session.created_at,
+                session.expires_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_admin_session(&self, token_hash: &str) -> Result<Option<AdminSession>, StoreError> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT token_hash, email, csrf_token, created_at, expires_at \
+                 FROM admin_sessions WHERE token_hash = ?1",
+                params![token_hash],
+                |row| {
+                    Ok(AdminSession {
+                        token_hash: row.get(0)?,
+                        email: row.get(1)?,
+                        csrf_token: row.get(2)?,
+                        created_at: row.get(3)?,
+                        expires_at: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn delete_admin_session(&self, token_hash: &str) -> Result<(), StoreError> {
+        self.conn().execute(
+            "DELETE FROM admin_sessions WHERE token_hash = ?1",
+            params![token_hash],
+        )?;
+        Ok(())
+    }
+
+    // --- Admin passkeys ----------------------------------------------------
+
+    pub fn list_admin_passkeys(&self, email: &str) -> Result<Vec<AdminPasskeyRecord>, StoreError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, email, user_uuid, credential_id, name, passkey_json, created_at, last_used_at \
+             FROM admin_passkeys WHERE email = ?1 ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map(params![email], passkey_record)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn find_admin_passkey_by_credential_id(
+        &self,
+        credential_id: &str,
+    ) -> Result<Option<AdminPasskeyRecord>, StoreError> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT id, email, user_uuid, credential_id, name, passkey_json, created_at, last_used_at \
+                 FROM admin_passkeys WHERE credential_id = ?1",
+                params![credential_id],
+                passkey_record,
+            )
+            .optional()?)
+    }
+
+    pub fn insert_admin_passkey(
+        &self,
+        email: &str,
+        user_uuid: &str,
+        credential_id: &str,
+        name: &str,
+        passkey_json: &str,
+        now: i64,
+    ) -> Result<i64, StoreError> {
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO admin_passkeys (email, user_uuid, credential_id, name, passkey_json, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![email, user_uuid, credential_id, name, passkey_json, now],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn update_admin_passkey_auth(
+        &self,
+        id: i64,
+        passkey_json: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let changed = self.conn().execute(
+            "UPDATE admin_passkeys SET passkey_json = ?2, last_used_at = ?3 WHERE id = ?1",
+            params![id, passkey_json, now],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(id));
+        }
+        Ok(())
+    }
+
+    pub fn rename_admin_passkey(
+        &self,
+        id: i64,
+        email: &str,
+        name: &str,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn().execute(
+            "UPDATE admin_passkeys SET name = ?3 WHERE id = ?1 AND email = ?2",
+            params![id, email, name],
+        )?;
+        Ok(changed == 1)
+    }
+
+    pub fn delete_admin_passkey(&self, id: i64, email: &str) -> Result<bool, StoreError> {
+        let changed = self.conn().execute(
+            "DELETE FROM admin_passkeys WHERE id = ?1 AND email = ?2",
+            params![id, email],
+        )?;
+        Ok(changed == 1)
     }
 }
