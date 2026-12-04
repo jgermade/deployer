@@ -158,9 +158,21 @@ impl Status {
         })
     }
 
+    pub fn parse_opt(value: &str) -> Option<Self> {
+        Self::parse(value).ok()
+    }
+
     pub fn is_final(self) -> bool {
         matches!(self, Self::Succeeded | Self::Failed | Self::Canceled)
     }
+}
+
+/// Optional filters for querying recent deploys.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DeployFilter<'a> {
+    pub project: Option<&'a str>,
+    pub environment: Option<&'a str>,
+    pub status: Option<Status>,
 }
 
 /// A deploy request accepted by policy.
@@ -535,6 +547,28 @@ impl Store {
             "SELECT {RECORD_COLUMNS} FROM deploys ORDER BY id DESC LIMIT ?1"
         ))?;
         let rows = stmt.query_map(params![limit], record)?;
+        rows.map(|row| with_status(row?)).collect()
+    }
+
+    /// Most recent deploys matching optional project, environment, and status filters.
+    pub fn filtered_deploys(
+        &self,
+        filter: &DeployFilter<'_>,
+        limit: u32,
+    ) -> Result<Vec<DeployRecord>, StoreError> {
+        let conn = self.conn();
+        let status = filter.status.map(Status::as_str);
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {RECORD_COLUMNS} FROM deploys \
+             WHERE (?1 IS NULL OR project = ?1) \
+               AND (?2 IS NULL OR environment = ?2) \
+               AND (?3 IS NULL OR status = ?3) \
+             ORDER BY id DESC LIMIT ?4"
+        ))?;
+        let rows = stmt.query_map(
+            params![filter.project, filter.environment, status, limit],
+            record,
+        )?;
         rows.map(|row| with_status(row?)).collect()
     }
 

@@ -8,7 +8,7 @@
 
 mod ui;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Form, Path, Query, State};
@@ -24,7 +24,7 @@ use deployer_config::{AdminConfig, AdminRole, SmtpTls, is_valid_email};
 use deployer_policy::{
     AdminAction, AdminDenial, authorize_admin, authorize_admin_login, normalize_email,
 };
-use deployer_store::{AdminSession, NewDeploy, Status, StoreError};
+use deployer_store::{AdminSession, DeployFilter, NewDeploy, Status, StoreError};
 use rand::RngExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -191,6 +191,7 @@ pub(crate) fn router<B: Backends>() -> Router<Arc<App<B>>> {
         )
         .route("/passkeys/{id}/rename", post(passkey_rename::<B>))
         .route("/passkeys/{id}/delete", post(passkey_delete::<B>))
+        .route("/deploys/{id}", get(deploy_detail::<B>))
         .route("/deploys/{id}/cancel", post(cancel_deploy::<B>))
         .route("/deploys/{id}/rollback", post(rollback_deploy::<B>))
         .route("/users", get(users_get::<B>))
@@ -1227,12 +1228,21 @@ async fn passkey_login_finish<B: Backends>(
     with_security_headers(res)
 }
 
-// --- Handlers: dashboard, cancel, rollback ---------------------------------
+// --- Handlers: dashboard, detail, cancel, rollback -------------------------
+
+#[derive(Debug, Default, Deserialize)]
+struct DashboardQuery {
+    msg: Option<String>,
+    err: Option<String>,
+    project: Option<String>,
+    env: Option<String>,
+    status: Option<String>,
+}
 
 async fn dashboard<B: Backends>(
     State(app): State<Arc<App<B>>>,
     headers: HeaderMap,
-    Query(query): Query<FlashQuery>,
+    Query(query): Query<DashboardQuery>,
 ) -> Response {
     if is_setup_mode(&app) {
         return with_security_headers(Redirect::to("/setup").into_response());
@@ -1255,7 +1265,43 @@ async fn dashboard<B: Backends>(
                 .map(move |env| (project.to_string(), env.to_string()))
         })
         .collect();
+    let projects: Vec<String> = app
+        .config
+        .projects
+        .keys()
+        .map(ToString::to_string)
+        .collect();
+    let env_names: Vec<String> = app
+        .config
+        .projects
+        .values()
+        .flat_map(|p| p.environments.keys().map(ToString::to_string))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
+    let filter_project = query
+        .project
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let filter_env = query
+        .env
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let filter_status = query
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(Status::parse_opt);
+
     let email = auth.session.email.clone();
+    let fp_store = filter_project.clone();
+    let fe_store = filter_env.clone();
 
     let data = app
         .with_store(move |s| {
@@ -1268,7 +1314,14 @@ async fn dashboard<B: Backends>(
                     current,
                 });
             }
-            let deploys = s.recent_deploys(DASHBOARD_DEPLOY_LIMIT)?;
+            let deploys = s.filtered_deploys(
+                &DeployFilter {
+                    project: fp_store.as_deref(),
+                    environment: fe_store.as_deref(),
+                    status: filter_status,
+                },
+                DASHBOARD_DEPLOY_LIMIT,
+            )?;
             let denials = s.recent_denials(DASHBOARD_DENIAL_LIMIT)?;
             let passkeys = s.list_admin_passkeys(&email)?;
             Ok((environments, deploys, denials, passkeys.len()))
@@ -1293,8 +1346,63 @@ async fn dashboard<B: Backends>(
         deploys: &deploys,
         denials: &denials,
         passkey_count,
+        projects: &projects,
+        env_names: &env_names,
+        filter_project: filter_project.as_deref(),
+        filter_env: filter_env.as_deref(),
+        filter_status,
         msg: query.msg.as_deref(),
         err: query.err.as_deref(),
+    }))
+}
+
+async fn deploy_detail<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
+    if is_setup_mode(&app) {
+        return with_security_headers(Redirect::to("/setup").into_response());
+    }
+    let auth = match load_session_for(&app, &headers, AdminAction::ViewDashboard).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return with_security_headers(Redirect::to("/login").into_response());
+        }
+        SessionAuth::Forbidden => return forbidden_response("forbidden"),
+    };
+
+    let data = app
+        .with_store(move |s| {
+            let Some(deploy) = s.get(id)? else {
+                return Ok(None);
+            };
+            let history = s.history(&deploy.project, &deploy.environment, 20)?;
+            Ok(Some((deploy, history)))
+        })
+        .await;
+
+    let (deploy, history) = match data {
+        Ok(Some(pair)) => pair,
+        Ok(None) => {
+            return with_security_headers(
+                (StatusCode::NOT_FOUND, "deploy not found").into_response(),
+            );
+        }
+        Err(e) => {
+            tracing::error!(error = %e, deploy = id, "cannot load deploy detail");
+            return with_security_headers(
+                (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response(),
+            );
+        }
+    };
+
+    html_response(ui::deploy_detail_page(&ui::DeployDetailView {
+        email: &auth.session.email,
+        role: auth.role,
+        csrf_token: &auth.session.csrf_token,
+        deploy: &deploy,
+        history: &history,
     }))
 }
 

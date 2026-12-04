@@ -1190,6 +1190,107 @@ async fn rbac_enforces_owner_admin_and_member_permissions() {
 }
 
 #[tokio::test]
+async fn dashboard_filtering_and_deploy_detail_page() {
+    let h = start_admin(0).await;
+    h.app
+        .store
+        .upsert_admin_user(
+            "viewer@example.com",
+            AdminRole::Member,
+            Some("ops@example.com"),
+            1,
+        )
+        .expect("seed member");
+
+    let ok_id = h
+        .app
+        .store
+        .create_deploy(&NewDeploy {
+            project: "app",
+            environment: "production",
+            version: "v1.2.3",
+            issuer: "github",
+            subject: Some("repo:owner/app"),
+            claims: &json!({}),
+            requested_at: 100,
+        })
+        .expect("ok deploy");
+    let ok_digest = digest_for("v1.2.3");
+    h.app.store.set_digest(ok_id, &ok_digest).expect("digest");
+    h.app.store.finish(ok_id, None, 115).expect("finish");
+
+    let fail_id = h
+        .app
+        .store
+        .create_deploy(&NewDeploy {
+            project: "app",
+            environment: "production",
+            version: "v1.2.4",
+            issuer: "github",
+            subject: Some("repo:owner/app"),
+            claims: &json!({}),
+            requested_at: 200,
+        })
+        .expect("fail deploy");
+    h.app
+        .store
+        .finish(fail_id, Some("cosign mismatch"), 205)
+        .expect("fail");
+
+    // Admin filters dashboard by status=failed: only v1.2.4 appears.
+    let (admin_cookie, _) = login_with_otp(&h, "second@example.com").await;
+    let filtered = h
+        .http
+        .get(format!("{}/?status=failed", h.base))
+        .header("cookie", &admin_cookie)
+        .send()
+        .await
+        .expect("get filtered");
+    assert_eq!(filtered.status(), StatusCode::OK);
+    let filtered_html = filtered.text().await.expect("body");
+    assert!(filtered_html.contains("v1.2.4"));
+    assert!(!filtered_html.contains(&format!("/deploys/{ok_id}\">#{ok_id}")));
+
+    // Admin views deploy detail page: sees full digest, duration, and rollback button.
+    let detail_admin = h
+        .http
+        .get(format!("{}/deploys/{ok_id}", h.base))
+        .header("cookie", &admin_cookie)
+        .send()
+        .await
+        .expect("detail admin");
+    assert_eq!(detail_admin.status(), StatusCode::OK);
+    let detail_admin_html = detail_admin.text().await.expect("body");
+    assert!(detail_admin_html.contains(&ok_digest));
+    assert!(detail_admin_html.contains("15s"));
+    assert!(detail_admin_html.contains("Roll back to this digest"));
+
+    // Member views deploy detail page: sees full digest and error, no rollback button.
+    let (member_cookie, _) = login_with_otp(&h, "viewer@example.com").await;
+    let detail_member = h
+        .http
+        .get(format!("{}/deploys/{ok_id}", h.base))
+        .header("cookie", &member_cookie)
+        .send()
+        .await
+        .expect("detail member");
+    assert_eq!(detail_member.status(), StatusCode::OK);
+    let detail_member_html = detail_member.text().await.expect("body");
+    assert!(detail_member_html.contains(&ok_digest));
+    assert!(!detail_member_html.contains("Roll back to this digest"));
+
+    // Unknown deploy ID returns 404.
+    let missing = h
+        .http
+        .get(format!("{}/deploys/999999", h.base))
+        .header("cookie", &admin_cookie)
+        .send()
+        .await
+        .expect("missing");
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn rate_limiting_protects_setup_otp_and_webhook_endpoints() {
     use deployer::RateLimits;
 

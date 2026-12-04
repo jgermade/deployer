@@ -473,3 +473,77 @@ fn initial_setup_and_admin_user_lifecycle() {
         Some(r#"{"host":"smtp.example.com"}"#)
     );
 }
+
+#[test]
+fn filtered_deploys_matches_project_env_and_status() {
+    use deployer_store::DeployFilter;
+
+    let store = Store::open_in_memory().expect("open");
+    let claims = json!({});
+    let id1 = store
+        .create_deploy(&new_deploy(&claims, "prod", "v1"))
+        .expect("d1");
+    store.finish(id1, None, 10).expect("finish d1");
+
+    let id2 = store
+        .create_deploy(&new_deploy(&claims, "staging", "v2"))
+        .expect("d2");
+    store
+        .finish(id2, Some("boom"), 20)
+        .expect("finish d2 failed");
+
+    let id3 = store
+        .create_deploy(&NewDeploy {
+            project: "other",
+            environment: "prod",
+            version: "v3",
+            issuer: "https://token.actions.githubusercontent.com",
+            subject: None,
+            claims: &claims,
+            requested_at: 30,
+        })
+        .expect("d3");
+
+    let prod_only = store
+        .filtered_deploys(
+            &DeployFilter {
+                environment: Some("prod"),
+                ..Default::default()
+            },
+            10,
+        )
+        .expect("prod");
+    assert_eq!(
+        prod_only.iter().map(|d| d.id).collect::<Vec<_>>(),
+        vec![id3, id1]
+    );
+
+    let failed_only = store
+        .filtered_deploys(
+            &DeployFilter {
+                status: Some(Status::Failed),
+                ..Default::default()
+            },
+            10,
+        )
+        .expect("failed");
+    assert_eq!(
+        failed_only.iter().map(|d| d.id).collect::<Vec<_>>(),
+        vec![id2]
+    );
+
+    let app_prod_ok = store
+        .filtered_deploys(
+            &DeployFilter {
+                project: Some("app"),
+                environment: Some("prod"),
+                status: Some(Status::Succeeded),
+            },
+            10,
+        )
+        .expect("app prod ok");
+    assert_eq!(
+        app_prod_ok.iter().map(|d| d.id).collect::<Vec<_>>(),
+        vec![id1]
+    );
+}

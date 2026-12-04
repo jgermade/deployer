@@ -177,6 +177,11 @@ button.sm { padding: 0.28rem 0.6rem; font-size: 0.8rem; }
 .divider { border: 0; border-top: 1px solid var(--border); margin: 1.1rem 0; }
 .status-msg { margin-top: 0.6rem; font-size: 0.88rem; min-height: 1.2em; }
 .status-msg.err { color: var(--danger); }
+.filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.9rem; }
+.filter-bar select { width: auto; min-width: 130px; margin: 0; padding: 0.35rem 0.55rem; font-size: 0.85rem; }
+.meta-list { display: grid; grid-template-columns: 160px 1fr; gap: 0.45rem 1rem; margin: 0; }
+.meta-list dt { color: var(--muted); font-weight: 600; font-size: 0.88rem; }
+.meta-list dd { margin: 0; word-break: break-word; }
 "#;
 
 pub(crate) const ADMIN_JS: &str = r#"
@@ -627,6 +632,11 @@ pub(crate) struct DashboardView<'a> {
     pub deploys: &'a [DeployRecord],
     pub denials: &'a [DenialRecord],
     pub passkey_count: usize,
+    pub projects: &'a [String],
+    pub env_names: &'a [String],
+    pub filter_project: Option<&'a str>,
+    pub filter_env: Option<&'a str>,
+    pub filter_status: Option<Status>,
     pub msg: Option<&'a str>,
     pub err: Option<&'a str>,
 }
@@ -640,6 +650,11 @@ pub(crate) fn dashboard_page(view: &DashboardView<'_>) -> String {
         deploys,
         denials,
         passkey_count,
+        projects,
+        env_names,
+        filter_project,
+        filter_env,
+        filter_status,
         msg,
         err,
     } = *view;
@@ -668,10 +683,11 @@ pub(crate) fn dashboard_page(view: &DashboardView<'_>) -> String {
                 let _ = write!(
                     body,
                     "<div><code>{}</code> {}</div>\
-                     <div class=\"muted\"><code>{}</code> &middot; deploy #{}</div>",
+                     <div class=\"muted\"><code>{}</code> &middot; <a href=\"/deploys/{}\">deploy #{}</a></div>",
                     escape_html(&cur.version),
                     status_pill(cur.status),
                     escape_html(&short_digest(cur.digest.as_deref())),
+                    cur.id,
                     cur.id
                 );
             }
@@ -683,15 +699,64 @@ pub(crate) fn dashboard_page(view: &DashboardView<'_>) -> String {
     }
     body.push_str("</div>");
 
-    // Recent deploys
+    // Recent deploys + filter bar
+    body.push_str("<section class=\"card\"><h2>Recent deploys</h2>");
+    body.push_str("<form class=\"filter-bar\" method=\"get\" action=\"/\">");
     body.push_str(
-        "<section class=\"card\"><h2>Recent deploys</h2>\
-         <div class=\"table-wrap\"><table><thead><tr>\
+        "<select name=\"project\" aria-label=\"Project\"><option value=\"\">All projects</option>",
+    );
+    for p in projects {
+        let sel = if filter_project == Some(p.as_str()) {
+            " selected"
+        } else {
+            ""
+        };
+        let esc = escape_html(p);
+        let _ = write!(body, "<option value=\"{esc}\"{sel}>{esc}</option>");
+    }
+    body.push_str("</select><select name=\"env\" aria-label=\"Environment\"><option value=\"\">All environments</option>");
+    for e in env_names {
+        let sel = if filter_env == Some(e.as_str()) {
+            " selected"
+        } else {
+            ""
+        };
+        let esc = escape_html(e);
+        let _ = write!(body, "<option value=\"{esc}\"{sel}>{esc}</option>");
+    }
+    body.push_str("</select><select name=\"status\" aria-label=\"Status\"><option value=\"\">All statuses</option>");
+    for st in [
+        Status::Queued,
+        Status::Resolving,
+        Status::Verifying,
+        Status::Deploying,
+        Status::Succeeded,
+        Status::Failed,
+        Status::Canceled,
+    ] {
+        let sel = if filter_status == Some(st) {
+            " selected"
+        } else {
+            ""
+        };
+        let s = st.as_str();
+        let _ = write!(body, "<option value=\"{s}\"{sel}>{s}</option>");
+    }
+    body.push_str("</select><button type=\"submit\" class=\"secondary sm\">Filter</button>");
+    if filter_project.is_some() || filter_env.is_some() || filter_status.is_some() {
+        body.push_str("<a href=\"/\" class=\"muted\">Clear</a>");
+    }
+    body.push_str("</form>");
+
+    body.push_str(
+        "<div class=\"table-wrap\"><table><thead><tr>\
          <th>ID</th><th>Target</th><th>Version</th><th>Digest</th><th>Status</th><th>Actor</th><th>Actions</th>\
          </tr></thead><tbody>",
     );
     if deploys.is_empty() {
-        body.push_str("<tr><td colspan=\"7\" class=\"muted\">No deploys recorded yet.</td></tr>");
+        body.push_str(
+            "<tr><td colspan=\"7\" class=\"muted\">No deploys match the current filter.</td></tr>",
+        );
     } else {
         let csrf_escaped = escape_html(csrf_token);
         for d in deploys {
@@ -699,13 +764,14 @@ pub(crate) fn dashboard_page(view: &DashboardView<'_>) -> String {
             let _ = write!(
                 body,
                 "<tr>\
-                 <td>#{}</td>\
+                 <td><a href=\"/deploys/{}\">#{}</a></td>\
                  <td>{} / {}</td>\
                  <td><code>{}</code></td>\
                  <td><code title=\"{}\">{}</code></td>\
                  <td>{}{}</td>\
                  <td class=\"muted\">{}</td>\
                  <td><div class=\"row-actions\">",
+                d.id,
                 d.id,
                 escape_html(&d.project),
                 escape_html(&d.environment),
@@ -1002,4 +1068,124 @@ pub(crate) fn settings_page(
     );
 
     layout("Settings", &body)
+}
+
+pub(crate) struct DeployDetailView<'a> {
+    pub email: &'a str,
+    pub role: AdminRole,
+    pub csrf_token: &'a str,
+    pub deploy: &'a DeployRecord,
+    pub history: &'a [DeployRecord],
+}
+
+pub(crate) fn deploy_detail_page(view: &DeployDetailView<'_>) -> String {
+    let DeployDetailView {
+        email,
+        role,
+        csrf_token,
+        deploy,
+        history,
+    } = *view;
+    let can_operate = role >= AdminRole::Admin;
+    let csrf_escaped = escape_html(csrf_token);
+    let mut body = topbar(email, role, csrf_token);
+    body.push_str("<main class=\"container\">");
+    body.push_str("<p><a href=\"/\">&larr; Back to dashboard</a></p>");
+
+    let digest_full = deploy.digest.as_deref().unwrap_or("—");
+    let actor = deploy.subject.as_deref().unwrap_or("—");
+    let finished = deploy
+        .finished_at
+        .map(|t| t.to_string())
+        .unwrap_or_else(|| "—".into());
+    let duration = deploy
+        .finished_at
+        .map(|f| format!("{}s", f.saturating_sub(deploy.requested_at)))
+        .unwrap_or_else(|| "in progress".into());
+
+    let _ = write!(
+        body,
+        "<section class=\"card\">\
+           <h1>Deploy #{} &middot; {} / {} {}</h1>\
+           <dl class=\"meta-list\">\
+             <dt>Version</dt><dd><code>{}</code></dd>\
+             <dt>Digest</dt><dd><code>{}</code></dd>\
+             <dt>Issuer</dt><dd>{}</dd>\
+             <dt>Actor / Subject</dt><dd>{}</dd>\
+             <dt>Requested (Unix)</dt><dd>{}</dd>\
+             <dt>Finished (Unix)</dt><dd>{}</dd>\
+             <dt>Duration</dt><dd>{}</dd>",
+        deploy.id,
+        escape_html(&deploy.project),
+        escape_html(&deploy.environment),
+        status_pill(deploy.status),
+        escape_html(&deploy.version),
+        escape_html(digest_full),
+        escape_html(&deploy.issuer),
+        escape_html(actor),
+        deploy.requested_at,
+        escape_html(&finished),
+        escape_html(&duration),
+    );
+    if let Some(err) = deploy.error.as_deref() {
+        let _ = write!(
+            body,
+            "<dt>Error</dt><dd><code>{}</code></dd>",
+            escape_html(err)
+        );
+    }
+    body.push_str("</dl>");
+
+    if can_operate {
+        if deploy.status == Status::Queued {
+            let _ = write!(
+                body,
+                "<hr class=\"divider\"><form class=\"inline-form\" method=\"post\" action=\"/deploys/{}/cancel\">\
+                 <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf_escaped}\">\
+                 <button type=\"submit\" class=\"danger\">Cancel queued deploy</button></form>",
+                deploy.id
+            );
+        } else if deploy.status == Status::Succeeded && deploy.digest.is_some() {
+            let _ = write!(
+                body,
+                "<hr class=\"divider\"><form class=\"inline-form\" method=\"post\" action=\"/deploys/{}/rollback\">\
+                 <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf_escaped}\">\
+                 <button type=\"submit\" class=\"secondary\">Roll back to this digest</button></form>",
+                deploy.id
+            );
+        }
+    }
+    body.push_str("</section>");
+
+    let _ = write!(
+        body,
+        "<section class=\"card\"><h2>Recent history for {} / {}</h2>\
+         <div class=\"table-wrap\"><table><thead><tr>\
+         <th>ID</th><th>Version</th><th>Digest</th><th>Status</th><th>Requested (Unix)</th>\
+         </tr></thead><tbody>",
+        escape_html(&deploy.project),
+        escape_html(&deploy.environment),
+    );
+    for h in history {
+        let _ = write!(
+            body,
+            "<tr>\
+             <td><a href=\"/deploys/{}\">#{}</a></td>\
+             <td><code>{}</code></td>\
+             <td><code title=\"{}\">{}</code></td>\
+             <td>{}</td>\
+             <td class=\"muted\">{}</td>\
+             </tr>",
+            h.id,
+            h.id,
+            escape_html(&h.version),
+            escape_html(h.digest.as_deref().unwrap_or("")),
+            escape_html(&short_digest(h.digest.as_deref())),
+            status_pill(h.status),
+            h.requested_at,
+        );
+    }
+    body.push_str("</tbody></table></div></section></main>");
+
+    layout(&format!("Deploy #{}", deploy.id), &body)
 }
