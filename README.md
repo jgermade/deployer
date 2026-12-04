@@ -28,6 +28,21 @@ curl -X POST https://deploy.example.com/v1/deploys \
 
 The server speaks plain HTTP; put it behind a TLS-terminating reverse proxy.
 
+## Local development
+
+Run the server together with [Mailpit](https://mailpit.axllent.org/) (no Docker
+required) to test the admin panel, email OTP codes, and WebAuthn passkeys on
+`localhost`:
+
+```bash
+make install-mailpit   # downloads the mailpit binary into .tmp/bin/mailpit (once)
+make up                # starts Mailpit (http://127.0.0.1:8025) + deployer (http://localhost:8080)
+```
+
+Sign in at `http://localhost:8080` with `admin@example.com` and read the 6-digit
+OTP code from the Mailpit web UI at `http://127.0.0.1:8025`. Use `make clean-tmp`
+to reset `.tmp/deployer.db`.
+
 ## Targets
 
 Every target receives the artifact pinned by digest (`image@sha256:…`), never a tag.
