@@ -6,6 +6,7 @@ mod admin;
 mod api;
 mod github;
 mod mailer;
+mod notify;
 mod pipeline;
 
 use std::collections::HashMap;
@@ -24,6 +25,7 @@ pub use github::{
     OptionalGitHubReporter,
 };
 pub use mailer::{Mailer, NoopMailer, OptionalSmtpMailer, SmtpMailer};
+pub use notify::{DeployEvent, HttpNotifier, NoopNotifier, Notifier, hmac_sha256_hex};
 
 /// Serializes deploys to one project/environment.
 type TargetLock = Arc<tokio::sync::Mutex<()>>;
@@ -36,6 +38,7 @@ pub trait Backends: Send + Sync + 'static {
     type Runner: TargetRunner + 'static;
     type Mailer: Mailer + 'static;
     type Reporter: DeploymentReporter + 'static;
+    type Notifier: Notifier + 'static;
 }
 
 pub struct App<B: Backends> {
@@ -46,6 +49,7 @@ pub struct App<B: Backends> {
     pub runner: B::Runner,
     pub mailer: B::Mailer,
     pub reporter: B::Reporter,
+    pub notifier: B::Notifier,
     pub store: Arc<Store>,
     pub(crate) admin: Option<admin::AdminState>,
     locks: std::sync::Mutex<HashMap<(String, String), TargetLock>>,
@@ -61,6 +65,7 @@ impl<B: Backends> App<B> {
         runner: B::Runner,
         mailer: B::Mailer,
         reporter: B::Reporter,
+        notifier: B::Notifier,
         store: Store,
     ) -> Result<Self, String> {
         let admin = config
@@ -77,6 +82,7 @@ impl<B: Backends> App<B> {
             runner,
             mailer,
             reporter,
+            notifier,
             store: Arc::new(store),
             admin,
             locks: std::sync::Mutex::new(HashMap::new()),

@@ -1,0 +1,304 @@
+//! End-to-end tests for outbound deploy notifications (signed JSON webhooks and
+//! Slack Incoming Webhooks), including HMAC-SHA256 verification, event/project
+//! filtering, and resilience when notification endpoints fail.
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::post;
+use axum::{Json, Router};
+use deployer::{
+    App, Backends, HttpNotifier, Job, NoopMailer, NoopReporter, TargetRunner, hmac_sha256_hex,
+    router,
+};
+use deployer_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
+use deployer_config::{Config, Target};
+use deployer_oidc::{JwksFetcher, OidcError};
+use deployer_store::Store;
+use jsonwebtoken::jwk::JwkSet;
+use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use serde_json::{Value, json};
+
+const KEY: &[u8] = include_bytes!("../../core/oidc/tests/fixtures/test-only-rsa-a.der");
+const JWK: &str = include_str!("../../core/oidc/tests/fixtures/test-only-rsa-a.jwk.json");
+const ISS: &str = "https://token.actions.githubusercontent.com";
+const AUD: &str = "https://deploy.example.com";
+const SUB: &str = "repo:owner/app:environment:production";
+const WEBHOOK_SECRET: &str = "super-secret-signing-key";
+
+type WebhookCall = (Option<String>, Option<String>, Vec<u8>);
+
+#[derive(Default)]
+struct ReceiverState {
+    fail_all: AtomicBool,
+    webhooks: Mutex<Vec<WebhookCall>>,
+    slacks: Mutex<Vec<String>>,
+}
+
+async fn recv_webhook(
+    State(state): State<Arc<ReceiverState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> StatusCode {
+    if state.fail_all.load(Ordering::SeqCst) {
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    }
+    let event = headers
+        .get("x-deployer-event")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let sig = headers
+        .get("x-deployer-signature-256")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    state
+        .webhooks
+        .lock()
+        .expect("lock")
+        .push((event, sig, body.to_vec()));
+    StatusCode::OK
+}
+
+async fn recv_slack(
+    State(state): State<Arc<ReceiverState>>,
+    Json(body): Json<Value>,
+) -> StatusCode {
+    if state.fail_all.load(Ordering::SeqCst) {
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    }
+    let text = body["text"].as_str().unwrap_or("").to_owned();
+    state.slacks.lock().expect("lock").push(text);
+    StatusCode::OK
+}
+
+async fn start_receiver() -> (String, Arc<ReceiverState>) {
+    let state = Arc::new(ReceiverState::default());
+    let app = Router::new()
+        .route("/webhook", post(recv_webhook))
+        .route("/slack", post(recv_slack))
+        .with_state(Arc::clone(&state));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (format!("http://{addr}"), state)
+}
+
+struct Fetcher;
+impl JwksFetcher for Fetcher {
+    async fn fetch(&self, _issuer: &str) -> Result<JwkSet, OidcError> {
+        Ok(JwkSet {
+            keys: vec![serde_json::from_str(JWK).expect("jwk")],
+        })
+    }
+}
+
+struct FakeResolver;
+impl Resolver for FakeResolver {
+    async fn resolve(&self, _image: &str, tag: &str) -> Result<Digest, ArtifactError> {
+        let digits: String = tag.chars().filter(char::is_ascii_digit).collect();
+        Digest::parse(&format!("sha256:{:0>64}", digits))
+    }
+}
+
+struct FakeVerifier;
+impl SignatureVerifier for FakeVerifier {
+    async fn verify(
+        &self,
+        image: &str,
+        digest: &Digest,
+        _identity: &CosignIdentity,
+    ) -> Result<(), ArtifactError> {
+        if digest.as_str().ends_with("666") {
+            return Err(ArtifactError::Verification {
+                reference: format!("{image}@{digest}"),
+                message: "bad signature".into(),
+            });
+        }
+        Ok(())
+    }
+}
+
+struct FakeRunner;
+impl TargetRunner for FakeRunner {
+    async fn run(&self, _target: &Target, _job: &Job) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+struct NotifyBackends;
+impl Backends for NotifyBackends {
+    type Fetcher = Fetcher;
+    type Resolver = FakeResolver;
+    type Verifier = FakeVerifier;
+    type Runner = FakeRunner;
+    type Mailer = NoopMailer;
+    type Reporter = NoopReporter;
+    type Notifier = HttpNotifier;
+}
+
+static JTI: AtomicUsize = AtomicUsize::new(1);
+
+fn sign_token() -> String {
+    let now = deployer::now();
+    let jti = format!("notify-{}", JTI.fetch_add(1, Ordering::SeqCst));
+    let claims = json!({
+        "iss": ISS,
+        "aud": AUD,
+        "sub": SUB,
+        "iat": now,
+        "exp": now + 60,
+        "jti": jti,
+    });
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("test-key-a".into());
+    jsonwebtoken::encode(&header, &claims, &EncodingKey::from_rsa_der(KEY)).expect("sign")
+}
+
+#[tokio::test]
+async fn notifications_deliver_signed_webhook_and_filtered_slack_and_survive_errors() {
+    let (recv_base, recv) = start_receiver().await;
+    let yaml = format!(
+        r#"
+server:
+  listen: 127.0.0.1:0
+  database: /unused.db
+  cosign_binary: /usr/local/bin/cosign
+notifications:
+  - type: webhook
+    url: {recv_base}/webhook
+    secret_env: TEST_WEBHOOK_SECRET
+    events: [succeeded, failed]
+  - type: slack
+    url: {recv_base}/slack
+    events: [failed]
+    projects: [app]
+issuers:
+  github:
+    url: https://token.actions.githubusercontent.com
+projects:
+  app:
+    artifact:
+      image: ghcr.io/owner/app
+      version_pattern: '^v\d+\.\d+\.\d+$'
+      cosign:
+        identity: https://github.com/owner/app/.github/workflows/build.yml@refs/heads/main
+        issuer: https://token.actions.githubusercontent.com
+    environments:
+      production:
+        allow:
+          - issuer: github
+            audience: https://deploy.example.com
+            claims:
+              sub: repo:owner/app:environment:production
+        target:
+          type: script
+          command: [/usr/local/bin/deploy, production]
+"#
+    );
+    let config = Config::from_yaml(&yaml).expect("config");
+    let notifier = HttpNotifier::from_config_with_env(&config.notifications, |name| {
+        (name == "TEST_WEBHOOK_SECRET").then(|| WEBHOOK_SECRET.to_owned())
+    })
+    .expect("notifier");
+
+    let app = Arc::new(
+        App::<NotifyBackends>::new(
+            config,
+            Fetcher,
+            FakeResolver,
+            FakeVerifier,
+            FakeRunner,
+            NoopMailer,
+            NoopReporter,
+            notifier,
+            Store::open_in_memory().expect("store"),
+        )
+        .expect("app"),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let service = router(Arc::clone(&app));
+    tokio::spawn(async move { axum::serve(listener, service).await });
+    let http = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    // 1. Succeeded deploy -> hits webhook only (Slack is filtered to `failed`).
+    let res = http
+        .post(format!("{base}/v1/deploys"))
+        .bearer_auth(sign_token())
+        .json(&json!({ "project": "app", "environment": "production", "version": "v1.0.0" }))
+        .send()
+        .await
+        .expect("deploy 1");
+    assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+    // 2. Failed deploy (v6.6.6) -> hits both webhook and Slack.
+    let res = http
+        .post(format!("{base}/v1/deploys"))
+        .bearer_auth(sign_token())
+        .json(&json!({ "project": "app", "environment": "production", "version": "v6.6.6" }))
+        .send()
+        .await
+        .expect("deploy 2");
+    assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+    for _ in 0..100 {
+        if recv.webhooks.lock().expect("lock").len() >= 2
+            && !recv.slacks.lock().expect("lock").is_empty()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let webhooks = recv.webhooks.lock().expect("lock").clone();
+    assert_eq!(webhooks.len(), 2);
+    for (event_hdr, sig_hdr, raw_body) in &webhooks {
+        let expected_sig = format!(
+            "sha256={}",
+            hmac_sha256_hex(WEBHOOK_SECRET.as_bytes(), raw_body)
+        );
+        assert_eq!(sig_hdr.as_deref(), Some(expected_sig.as_str()));
+        let parsed: Value = serde_json::from_slice(raw_body).expect("json");
+        assert_eq!(event_hdr.as_deref(), parsed["event"].as_str());
+        assert_eq!(parsed["project"], "app");
+        assert_eq!(parsed["actor"], SUB);
+    }
+
+    let slacks = recv.slacks.lock().expect("lock").clone();
+    assert_eq!(slacks.len(), 1);
+    assert!(slacks[0].contains("*failed*"), "{}", slacks[0]);
+    assert!(slacks[0].contains("v6.6.6"), "{}", slacks[0]);
+
+    // 3. Failing notification endpoint must NOT break the deploy.
+    recv.fail_all.store(true, Ordering::SeqCst);
+    let res = http
+        .post(format!("{base}/v1/deploys"))
+        .bearer_auth(sign_token())
+        .json(&json!({ "project": "app", "environment": "production", "version": "v2.0.0" }))
+        .send()
+        .await
+        .expect("deploy 3");
+    assert_eq!(res.status(), StatusCode::ACCEPTED);
+    let id3 = res.json::<Value>().await.expect("json")["id"]
+        .as_i64()
+        .expect("id");
+    let mut status = None;
+    for _ in 0..100 {
+        let rec = app.store.get(id3).expect("get").expect("exists");
+        if rec.status.is_final() {
+            status = Some(rec.status);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(status, Some(deployer_store::Status::Succeeded));
+}

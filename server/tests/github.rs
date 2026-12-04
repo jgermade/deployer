@@ -12,7 +12,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use deployer::{
     App, Backends, DeploymentReporter, DeploymentState, DeploymentTarget, GitHubReporter, Job,
-    NoopMailer, TargetRunner, router,
+    NoopMailer, NoopNotifier, TargetRunner, router,
 };
 use deployer_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
 use deployer_config::{Config, GitHubAppConfig, Target};
@@ -254,6 +254,7 @@ impl Backends for GitHubBackends {
     type Runner = FakeRunner;
     type Mailer = NoopMailer;
     type Reporter = GitHubReporter;
+    type Notifier = NoopNotifier;
 }
 
 static JTI: AtomicUsize = AtomicUsize::new(1);
@@ -339,6 +340,7 @@ async fn deploy_pipeline_reports_github_statuses_and_survives_github_outage() {
             FakeRunner,
             NoopMailer,
             reporter,
+            NoopNotifier,
             Store::open_in_memory().expect("store"),
         )
         .expect("app"),

@@ -3,9 +3,11 @@
 use std::sync::Arc;
 
 use deployer_artifact::{Digest, Resolver, SignatureVerifier};
+use deployer_config::NotificationEvent;
 use deployer_store::Status;
 
 use crate::github::{DeploymentReporter, DeploymentState, DeploymentTarget};
+use crate::notify::{DeployEvent, Notifier};
 use crate::{App, Backends, Job, TargetRunner, db_time, now};
 
 /// A deploy accepted by the API or admin rollback, waiting to run.
@@ -14,6 +16,7 @@ pub(crate) struct Accepted {
     pub project: String,
     pub environment: String,
     pub version: String,
+    pub actor: String,
     /// When set (admin rollback), skips tag resolution and verifies/deploys this exact digest.
     pub pinned_digest: Option<Digest>,
     /// Optional existing GitHub Deployment ID supplied by the caller.
@@ -83,6 +86,18 @@ pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
                 )
                 .await;
             }
+            app.notifier
+                .notify(&DeployEvent {
+                    deploy_id: id,
+                    project: &deploy.project,
+                    environment: &deploy.environment,
+                    version: &deploy.version,
+                    digest: deploy.pinned_digest.as_ref().map(Digest::as_str),
+                    event: NotificationEvent::Canceled,
+                    actor: &deploy.actor,
+                    error: Some("canceled before starting"),
+                })
+                .await;
             return;
         }
         Err(e) => {
@@ -131,6 +146,30 @@ pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
         };
         report_best_effort(&app, id, repo, gh_id, state, &desc).await;
     }
+
+    let stored_digest = app
+        .with_store(move |s| s.get(id))
+        .await
+        .ok()
+        .flatten()
+        .and_then(|r| r.digest);
+    let event = if error.is_some() {
+        NotificationEvent::Failed
+    } else {
+        NotificationEvent::Succeeded
+    };
+    app.notifier
+        .notify(&DeployEvent {
+            deploy_id: id,
+            project: &deploy.project,
+            environment: &deploy.environment,
+            version: &deploy.version,
+            digest: stored_digest.as_deref(),
+            event,
+            actor: &deploy.actor,
+            error: error.as_deref(),
+        })
+        .await;
 }
 
 fn resolve_github_context<B: Backends>(
