@@ -35,8 +35,7 @@ required) to test the admin panel, email OTP codes, and WebAuthn passkeys on
 `localhost`:
 
 ```bash
-make install-mailpit   # downloads the mailpit binary into .tmp/bin/mailpit (once)
-make up                # starts Mailpit (http://127.0.0.1:8025) + deployer (http://localhost:8080)
+make i up   # installs mailpit into .tmp/bin/mailpit if missing, then starts Mailpit + deployer
 ```
 
 Sign in at `http://localhost:8080` with `admin@example.com` and read the 6-digit

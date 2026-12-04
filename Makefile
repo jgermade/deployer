@@ -1,9 +1,18 @@
-.PHONY: up install-mailpit check clean-tmp
+.PHONY: i up install-mailpit check clean-tmp
 
 CONFIG ?= examples/local.yaml
 MAILPIT_SMTP ?= 127.0.0.1:1025
 MAILPIT_UI ?= 127.0.0.1:8025
 LOCAL_MAILPIT := .tmp/bin/mailpit
+
+# Install local development dependencies if missing (idempotent).
+# Allows running `make i up` in one command.
+i:
+	@if command -v mailpit >/dev/null 2>&1 || [ -x "$(LOCAL_MAILPIT)" ]; then \
+		echo "mailpit already installed."; \
+	else \
+		$(MAKE) install-mailpit; \
+	fi
 
 # Start the local development environment: Mailpit (SMTP + web UI) and deployer.
 # No Docker required; uses `mailpit` from PATH or `.tmp/bin/mailpit`.
@@ -15,7 +24,7 @@ up:
 	fi; \
 	if [ -z "$$MAILPIT_BIN" ]; then \
 		echo "mailpit binary not found in PATH or $(LOCAL_MAILPIT)."; \
-		echo "Install it via your package manager (e.g. 'brew install mailpit') or run: make install-mailpit"; \
+		echo "Install it via your package manager (e.g. 'brew install mailpit') or run: make i up"; \
 		exit 1; \
 	fi; \
 	echo "Starting Mailpit (SMTP $(MAILPIT_SMTP), UI http://$(MAILPIT_UI))..."; \
