@@ -1,13 +1,13 @@
 # deployer — milestones
 
-## Phase 0 — foundations
+## Phase 0 — foundations (done)
 
 - Cargo workspace: `core/policy` (pure, no I/O), `core/oidc`, `core/artifact`,
   `targets/*`, `server` binary.
 - Config schema v0 (YAML), loaded and validated at startup; unknown fields rejected.
 - CI running the `STACK.md` commands.
 
-## Phase 1 — secure core
+## Phase 1 — secure core (done)
 
 - **OIDC**: per-issuer JWKS cache with rotation (refetch on unknown `kid`), check
   `iss`, `aud`, `exp`, `nbf`, max `iat` age; optional `jti` replay cache.
@@ -20,9 +20,15 @@
   (`verify --certificate-identity … --certificate-oidc-issuer …` on `image@digest`).
 - **Audit**: append-only log (claims subset, project, env, version, digest, result,
   timestamps). Per-(project, env) queue so deploys never overlap.
-- **API**: `POST /deploy`, `GET /deploys/{id}`, `GET /status/{project}/{env}`.
+- **API**: `POST /v1/deploys`, `GET /v1/deploys/{id}`,
+  `GET /v1/projects/{project}/environments/{environment}`, `GET /healthz`.
+  Reads need a token that policy allows for that project/environment; denials
+  answer 404 so existence cannot be probed.
+- **Replay**: deploy tokens must carry `jti`; each is accepted once (SQLite).
+- Until phase 2, the target step fails with "not implemented" after the
+  artifact has been resolved and verified.
 
-## Phase 2 — targets
+## Phase 2 — targets (next)
 
 Target is a trait; each implementation receives only validated, typed input.
 

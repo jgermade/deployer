@@ -55,16 +55,15 @@ gantt
     title deployer plan
     dateFormat YYYY-MM-DD
     section Phase 0 — foundations
-    Workspace, config schema, CI          :p0, 2026-12-07, 4d
+    Workspace, config schema, CI          :done, p0, 2026-12-04, 1d
     section Phase 1 — secure core
-    OIDC/JWKS validation                  :p1a, after p0, 5d
-    core/policy + rejection tests         :p1b, after p0, 5d
-    Version validation, tag to digest     :p1c, after p1a, 3d
-    cosign verification (subprocess)      :p1d, after p1c, 3d
-    Audit log + per-target queue          :p1e, after p1b, 4d
-    HTTP API                              :p1f, after p1d, 3d
+    core/policy + rejection tests         :done, p1b, 2026-12-04, 1d
+    OIDC/JWKS validation                  :done, p1a, 2026-12-04, 1d
+    Tag to digest, cosign (subprocess)    :done, p1c, 2026-12-04, 1d
+    SQLite audit + per-target queue       :done, p1e, 2026-12-04, 1d
+    HTTP API                              :done, p1f, 2026-12-04, 1d
     section Phase 2 — targets
-    Compose (local)                       :p2a, after p1f, 3d
+    Compose (local)                       :p2a, 2026-12-07, 3d
     SSH                                   :p2b, after p2a, 4d
     S3 (+ CloudFront invalidation)        :p2c, after p2b, 5d
     Script / outbound webhook             :p2d, after p2c, 2d

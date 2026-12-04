@@ -1,13 +1,27 @@
 //! deployer: OIDC-authenticated, cosign-verifying deploy server.
-//!
-//! Phase 0 only ships configuration checking; the HTTP API comes in phase 1.
 
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
 
+use deployer::{App, Backends, UnimplementedRunner, router};
+use deployer_artifact::{CosignVerifier, OciResolver};
 use deployer_config::Config;
+use deployer_oidc::HttpFetcher;
+use deployer_store::Store;
 
-const USAGE: &str = "usage: deployer check-config <path>";
+const USAGE: &str = "usage: deployer <check-config|serve> <config.yaml>";
+const COSIGN_TIMEOUT: Duration = Duration::from_secs(120);
+
+struct Production;
+
+impl Backends for Production {
+    type Fetcher = HttpFetcher;
+    type Resolver = OciResolver;
+    type Verifier = CosignVerifier;
+    type Runner = UnimplementedRunner;
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -18,6 +32,7 @@ fn main() -> ExitCode {
         .as_slice()
     {
         ["check-config", path] => check_config(Path::new(path)),
+        ["serve", path] => serve(Path::new(path)),
         ["--help" | "-h"] => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -46,4 +61,84 @@ fn check_config(path: &Path) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn serve(path: &Path) -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("cannot start runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run(path)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(path: &Path) -> Result<(), String> {
+    let config = Config::load(path).map_err(|e| e.to_string())?;
+    let store = Store::open(&config.server.database)
+        .map_err(|e| format!("{}: {e}", config.server.database.display()))?;
+    let interrupted = store
+        .fail_interrupted(i64::try_from(deployer::now()).unwrap_or(i64::MAX))
+        .map_err(|e| e.to_string())?;
+    if interrupted > 0 {
+        tracing::warn!(
+            count = interrupted,
+            "marked deploys interrupted by restart as failed"
+        );
+    }
+
+    let fetcher = HttpFetcher::new().map_err(|e| e.to_string())?;
+    let verifier = CosignVerifier::new(config.server.cosign_binary.clone(), COSIGN_TIMEOUT);
+    let listen = config.server.listen;
+    let app = Arc::new(App::<Production>::new(
+        config,
+        fetcher,
+        OciResolver::new(),
+        verifier,
+        UnimplementedRunner,
+        store,
+    ));
+
+    let listener = tokio::net::TcpListener::bind(listen)
+        .await
+        .map_err(|e| format!("cannot listen on {listen}: {e}"))?;
+    tracing::info!(%listen, "deployer listening");
+    axum::serve(listener, router(app))
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Resolves on SIGINT or SIGTERM. Deploys still running are marked as interrupted
+/// on the next start.
+async fn shutdown_signal() {
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "cannot listen for SIGTERM");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        () = terminate => {}
+    }
+    tracing::info!("shutting down");
 }
