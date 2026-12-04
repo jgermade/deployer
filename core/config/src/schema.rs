@@ -113,6 +113,10 @@ pub struct GitHubAppConfig {
     /// GitHub REST API base URL (defaults to `https://api.github.com`).
     #[serde(default = "default_github_api_base")]
     pub api_base: String,
+    /// Optional environment variable holding the GitHub webhook HMAC secret.
+    /// When set, `POST /v1/webhooks/github` is enabled.
+    #[serde(default)]
+    pub webhook_secret_env: Option<String>,
 }
 
 fn default_github_api_base() -> String {
@@ -252,7 +256,24 @@ pub struct Environment {
     /// Optional GitHub environment name override (defaults to this environment's name).
     #[serde(default)]
     pub github_environment: Option<String>,
+    /// Optional rules allowing GitHub `deployment` webhooks to trigger deploys
+    /// to this environment. Empty means webhook triggers are denied.
+    #[serde(default)]
+    pub allow_github_deployments: Vec<GitHubDeploymentRule>,
     pub target: Target,
+}
+
+/// One authorization rule for GitHub `deployment` webhook events.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitHubDeploymentRule {
+    /// Allowed GitHub creator logins (case-insensitive). Empty allows any creator.
+    #[serde(default)]
+    pub creators: Vec<String>,
+    /// Optional additional anchored regex that `deployment.ref` must match
+    /// (in addition to `project.artifact.version_pattern`).
+    #[serde(default)]
+    pub ref_pattern: Option<VersionPattern>,
 }
 
 /// One authorization rule. Every field must match exactly; there are no wildcards.

@@ -18,11 +18,12 @@ server:
 #     password_env: DEPLOYER_SMTP_PASSWORD
 #     tls: starttls
 
-# Optional GitHub App for reporting GitHub Deployments statuses.
+# Optional GitHub App for reporting GitHub Deployments statuses (and optional webhook trigger).
 # github:
 #   app_id: 123456
 #   installation_id: 98765432
 #   private_key_path: /etc/deployer/github-app.pem
+#   webhook_secret_env: DEPLOYER_GITHUB_WEBHOOK_SECRET
 
 # Optional outbound deploy notifications (webhooks and Slack).
 # notifications:

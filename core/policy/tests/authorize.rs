@@ -487,3 +487,114 @@ fn admin_action_checks_session_expiry_and_target() {
         Err(AdminDenial::UnknownEnvironment("missing".into()))
     );
 }
+
+// --- GitHub deployment webhook policy -------------------------------------
+
+#[test]
+fn github_deployment_policy_checks_all_grant_and_rejection_cases() {
+    use deployer_policy::{
+        GitHubDeploymentDenial, GitHubDeploymentEvent, authorize_github_deployment,
+    };
+
+    // Disabled when github.webhook_secret_env is absent.
+    let ev = GitHubDeploymentEvent {
+        repo: "owner/app",
+        environment: "production",
+        git_ref: "v1.2.3",
+        creator: "octocat",
+    };
+    assert_eq!(
+        authorize_github_deployment(&config(), &ev),
+        Err(GitHubDeploymentDenial::WebhookDisabled)
+    );
+
+    let yaml = format!(
+        "{CONFIG}\ngithub:\n  app_id: 1\n  installation_id: 2\n  private_key_path: /etc/app.pem\n  webhook_secret_env: GH_SECRET\n"
+    )
+    .replacen(
+        "  app:\n    artifact:",
+        "  app:\n    github_repo: owner/app\n    artifact:",
+        1,
+    )
+    .replacen(
+        "      production:\n        allow:",
+        "      production:\n        allow_github_deployments:\n          - creators: [octocat]\n            ref_pattern: '^v1\\.\\d+\\.\\d+$'\n        allow:",
+        1,
+    );
+    let cfg = Config::from_yaml(&yaml).expect("valid config");
+
+    // Matching event is granted (case-insensitive repo & creator).
+    let grant = authorize_github_deployment(
+        &cfg,
+        &GitHubDeploymentEvent {
+            repo: "Owner/App",
+            environment: "production",
+            git_ref: "v1.2.3",
+            creator: "Octocat",
+        },
+    )
+    .expect("granted");
+    assert_eq!(grant.project.as_str(), "app");
+    assert_eq!(grant.environment.as_str(), "production");
+    assert_eq!(grant.rule, 0);
+
+    // Staging has no allow_github_deployments rules -> default deny.
+    assert_eq!(
+        authorize_github_deployment(
+            &cfg,
+            &GitHubDeploymentEvent {
+                environment: "staging",
+                ..ev
+            },
+        ),
+        Err(GitHubDeploymentDenial::NoMatchingRule)
+    );
+
+    // Unknown repo or environment -> UnknownTarget.
+    assert!(matches!(
+        authorize_github_deployment(
+            &cfg,
+            &GitHubDeploymentEvent {
+                repo: "other/app",
+                ..ev
+            },
+        ),
+        Err(GitHubDeploymentDenial::UnknownTarget { .. })
+    ));
+
+    // Ref failing artifact.version_pattern -> InvalidVersion.
+    assert_eq!(
+        authorize_github_deployment(
+            &cfg,
+            &GitHubDeploymentEvent {
+                git_ref: "main",
+                ..ev
+            },
+        ),
+        Err(GitHubDeploymentDenial::InvalidVersion("main".into()))
+    );
+
+    // Ref matching version_pattern but failing rule.ref_pattern -> NoMatchingRule.
+    assert_eq!(
+        authorize_github_deployment(
+            &cfg,
+            &GitHubDeploymentEvent {
+                git_ref: "v2.0.0",
+                ..ev
+            },
+        ),
+        Err(GitHubDeploymentDenial::NoMatchingRule)
+    );
+
+    // Unauthorized creator -> NoMatchingRule.
+    assert_eq!(
+        authorize_github_deployment(
+            &cfg,
+            &GitHubDeploymentEvent {
+                creator: "stranger",
+                ..ev
+            },
+        ),
+        Err(GitHubDeploymentDenial::NoMatchingRule)
+    );
+}

@@ -249,3 +249,103 @@ pub fn authorize_admin(
         environment,
     })
 }
+
+/// Verified GitHub `deployment` webhook event metadata handed to policy.
+#[derive(Debug, Clone, Copy)]
+pub struct GitHubDeploymentEvent<'a> {
+    pub repo: &'a str,
+    pub environment: &'a str,
+    pub git_ref: &'a str,
+    pub creator: &'a str,
+}
+
+/// Positive decision for a GitHub `deployment` webhook trigger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitHubDeploymentGrant {
+    pub project: Name,
+    pub environment: Name,
+    /// Index of the matching rule in `allow_github_deployments`.
+    pub rule: usize,
+}
+
+/// Why a GitHub `deployment` webhook event was denied.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum GitHubDeploymentDenial {
+    #[error("GitHub deployment webhook trigger is not configured")]
+    WebhookDisabled,
+    #[error("no configured project/environment matches {repo:?} / {environment:?}")]
+    UnknownTarget { repo: String, environment: String },
+    #[error("ref {0:?} does not match the project's version pattern")]
+    InvalidVersion(String),
+    #[error("no allow_github_deployments rule matches this deployment event")]
+    NoMatchingRule,
+}
+
+/// Decides whether a verified GitHub `deployment` webhook event may trigger a deploy.
+pub fn authorize_github_deployment(
+    config: &Config,
+    event: &GitHubDeploymentEvent<'_>,
+) -> Result<GitHubDeploymentGrant, GitHubDeploymentDenial> {
+    let webhook_enabled = config
+        .github
+        .as_ref()
+        .and_then(|g| g.webhook_secret_env.as_ref())
+        .is_some();
+    if !webhook_enabled {
+        return Err(GitHubDeploymentDenial::WebhookDisabled);
+    }
+
+    let matched = config.projects.iter().find_map(|(project_name, project)| {
+        let repo = project.github_repo.as_deref()?;
+        if !repo.eq_ignore_ascii_case(event.repo) {
+            return None;
+        }
+        project
+            .environments
+            .iter()
+            .find(|(env_name, env)| {
+                let effective = env
+                    .github_environment
+                    .as_deref()
+                    .unwrap_or(env_name.as_str());
+                effective == event.environment
+            })
+            .map(|(env_name, env)| (project_name, project, env_name, env))
+    });
+
+    let Some((project_name, project, env_name, env)) = matched else {
+        return Err(GitHubDeploymentDenial::UnknownTarget {
+            repo: event.repo.to_owned(),
+            environment: event.environment.to_owned(),
+        });
+    };
+
+    if !project.artifact.version_pattern.is_match(event.git_ref) {
+        return Err(GitHubDeploymentDenial::InvalidVersion(
+            event.git_ref.to_owned(),
+        ));
+    }
+
+    let rule = env
+        .allow_github_deployments
+        .iter()
+        .position(|rule| {
+            let creator_ok = rule.creators.is_empty()
+                || rule
+                    .creators
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(event.creator));
+            let ref_ok = rule
+                .ref_pattern
+                .as_ref()
+                .is_none_or(|pat| pat.is_match(event.git_ref));
+            creator_ok && ref_ok
+        })
+        .ok_or(GitHubDeploymentDenial::NoMatchingRule)?;
+
+    Ok(GitHubDeploymentGrant {
+        project: project_name.clone(),
+        environment: env_name.clone(),
+        rule,
+    })
+}
