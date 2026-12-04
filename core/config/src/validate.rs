@@ -66,6 +66,11 @@ static GITHUB_REPO_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("static regex is valid")
 });
 
+static GITHUB_LOGIN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\[bot\])?\z")
+        .expect("static regex is valid")
+});
+
 struct Errors(Vec<ValidationError>);
 
 impl Errors {
@@ -105,6 +110,7 @@ impl Config {
         if self.projects.is_empty() {
             errors.push("projects", "at least one project is required");
         }
+        let mut seen_gh_targets: HashSet<(String, String)> = HashSet::new();
         for (project_name, project) in &self.projects {
             let project_path = format!("projects.{project_name}");
             check_artifact(
@@ -136,6 +142,39 @@ impl Config {
                         format!("{env_path}.github_environment"),
                         "must be 1..255 printable characters",
                     );
+                }
+                if !env.allow_github_deployments.is_empty() {
+                    if let Some(repo) = &project.github_repo {
+                        let effective_env = env
+                            .github_environment
+                            .as_deref()
+                            .unwrap_or(env_name.as_str());
+                        if !seen_gh_targets
+                            .insert((repo.to_ascii_lowercase(), effective_env.to_owned()))
+                        {
+                            errors.push(
+                                format!("{env_path}.allow_github_deployments"),
+                                "duplicate GitHub (repo, environment) webhook target",
+                            );
+                        }
+                    } else {
+                        errors.push(
+                            format!("{env_path}.allow_github_deployments"),
+                            "requires project github_repo to be configured",
+                        );
+                    }
+                    for (i, rule) in env.allow_github_deployments.iter().enumerate() {
+                        for (j, creator) in rule.creators.iter().enumerate() {
+                            if !GITHUB_LOGIN_RE.is_match(creator) {
+                                errors.push(
+                                    format!(
+                                        "{env_path}.allow_github_deployments[{i}].creators[{j}]"
+                                    ),
+                                    "must be a valid GitHub username (or <app>[bot])",
+                                );
+                            }
+                        }
+                    }
                 }
                 if env.allow.is_empty() {
                     errors.push(format!("{env_path}.allow"), "at least one rule is required");
@@ -314,6 +353,14 @@ fn check_github(errors: &mut Errors, path: &str, github: &GitHubAppConfig) {
         errors.push(
             format!("{path}.api_base"),
             "must be an https:// URL without trailing slash (or http://localhost[:port] / http://127.0.0.1[:port] for local testing)",
+        );
+    }
+    if let Some(secret_env) = &github.webhook_secret_env
+        && !ENV_VAR_RE.is_match(secret_env)
+    {
+        errors.push(
+            format!("{path}.webhook_secret_env"),
+            "must be a valid environment variable name",
         );
     }
 }

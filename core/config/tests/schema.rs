@@ -508,3 +508,39 @@ fn invalid_registries_are_rejected() {
         ]
     );
 }
+
+#[test]
+fn github_deployment_webhook_rules_validate() {
+    let yaml = format!(
+        "{BASE}\ngithub:\n  app_id: 1\n  installation_id: 2\n  private_key_path: /etc/app.pem\n  webhook_secret_env: GH_WEBHOOK_SECRET\n"
+    )
+    .replacen(
+        "  app:\n    artifact:",
+        "  app:\n    github_repo: owner/app\n    artifact:",
+        1,
+    )
+    .replacen(
+        "      prod:\n        allow:",
+        "      prod:\n        allow_github_deployments:\n          - creators: [octocat, 'github-actions[bot]']\n            ref_pattern: '^v\\d+$'\n        allow:",
+        1,
+    );
+    Config::from_yaml(&yaml).expect("valid webhook rules");
+
+    // Missing github_repo + invalid creator + bad webhook_secret_env
+    let bad = format!(
+        "{BASE}\ngithub:\n  app_id: 1\n  installation_id: 2\n  private_key_path: /etc/app.pem\n  webhook_secret_env: 9BAD\n"
+    )
+    .replacen(
+        "      prod:\n        allow:",
+        "      prod:\n        allow_github_deployments:\n          - creators: ['bad user']\n        allow:",
+        1,
+    );
+    assert_eq!(
+        invalid_paths(&bad),
+        [
+            "github.webhook_secret_env",
+            "projects.app.environments.prod.allow_github_deployments",
+            "projects.app.environments.prod.allow_github_deployments[0].creators[0]",
+        ]
+    );
+}
