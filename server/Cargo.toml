@@ -13,6 +13,7 @@ deployer-config.workspace = true
 deployer-oidc.workspace = true
 deployer-policy.workspace = true
 deployer-store.workspace = true
+deployer-targets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

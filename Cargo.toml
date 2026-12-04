@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core/config", "core/policy", "core/oidc", "core/artifact", "core/store", "server"]
+members = ["core/config", "core/policy", "core/oidc", "core/artifact", "core/store", "targets", "server"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,6 +14,7 @@ deployer-config = { path = "core/config" }
 deployer-oidc = { path = "core/oidc" }
 deployer-policy = { path = "core/policy" }
 deployer-store = { path = "core/store" }
+deployer-targets = { path = "targets" }
 axum = "0.8"
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 oci-client = { version = "0.18", default-features = false, features = ["rustls-tls"] }

@@ -1,0 +1,308 @@
+//! Targets run against fake `docker`, `ssh` and script executables that record
+//! how they were called.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use deployer_config::Target;
+use deployer_targets::{Job, Runner, TargetRunner, Tools};
+
+const DIGEST_HEX: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn job() -> Job {
+    Job {
+        deploy_id: 42,
+        project: "app".into(),
+        environment: "production".into(),
+        version: "v1.2.3".into(),
+        image: "ghcr.io/owner/app".into(),
+        digest: format!("sha256:{DIGEST_HEX}"),
+    }
+}
+
+fn reference() -> String {
+    format!("ghcr.io/owner/app@sha256:{DIGEST_HEX}")
+}
+
+/// A fresh directory for one test.
+fn test_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "deployer-targets-test-{}-{name}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+/// Writes an executable that appends one line per call to `<self>.calls`
+/// (args separated by `|`, then ` @ <cwd>`), dumps its environment to
+/// `<self>.env`, then runs `body`.
+fn fake(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    let script = format!(
+        "#!/bin/sh\n\
+         line=''\n\
+         for a in \"$@\"; do line=\"$line|$a\"; done\n\
+         echo \"$line @ $(pwd)\" >> \"$0.calls\"\n\
+         env > \"$0.env\"\n\
+         {body}\n"
+    );
+    std::fs::write(&path, script).expect("write fake");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
+fn calls(program: &Path) -> Vec<String> {
+    std::fs::read_to_string(program.with_extension("calls"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn env(program: &Path) -> String {
+    std::fs::read_to_string(program.with_extension("env")).expect("env")
+}
+
+fn runner(tools: Tools) -> Runner {
+    let mut runner = Runner::new(tools);
+    runner.timeouts.script = Duration::from_secs(10);
+    runner.timeouts.ssh = Duration::from_secs(10);
+    runner.timeouts.compose = Duration::from_secs(10);
+    runner
+}
+
+// ---------------------------------------------------------------- script
+
+#[tokio::test]
+async fn script_gets_fixed_args_reference_version_and_env() {
+    let dir = test_dir("script-ok");
+    let program = fake(&dir, "deploy", "exit 0");
+    let target = Target::Script {
+        command: vec![program.display().to_string(), "--env".into(), "prod".into()],
+    };
+    runner(Tools::default())
+        .run(&target, &job())
+        .await
+        .expect("deployed");
+
+    let call = &calls(&program)[0];
+    assert!(
+        call.starts_with(&format!("|--env|prod|{}|v1.2.3 @ ", reference())),
+        "{call}"
+    );
+    let env = env(&program);
+    assert!(
+        env.contains(&format!("DEPLOYER_IMAGE={}", reference())),
+        "{env}"
+    );
+    assert!(env.contains("DEPLOYER_VERSION=v1.2.3"));
+    assert!(env.contains("DEPLOYER_DEPLOY_ID=42"));
+    assert!(env.contains("DEPLOYER_ENVIRONMENT=production"));
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    assert!(
+        !env.contains("CARGO_MANIFEST_DIR"),
+        "environment is scrubbed"
+    );
+}
+
+#[tokio::test]
+async fn script_failure_reports_stderr() {
+    let dir = test_dir("script-fail");
+    let program = fake(&dir, "deploy", "echo 'disk full' >&2; exit 3");
+    let target = Target::Script {
+        command: vec![program.display().to_string()],
+    };
+    let err = runner(Tools::default())
+        .run(&target, &job())
+        .await
+        .expect_err("failed");
+    assert!(err.contains("disk full"), "{err}");
+}
+
+#[tokio::test]
+async fn script_timeout_kills_the_program() {
+    let dir = test_dir("script-slow");
+    let program = fake(&dir, "deploy", "sleep 5");
+    let target = Target::Script {
+        command: vec![program.display().to_string()],
+    };
+    let mut runner = runner(Tools::default());
+    runner.timeouts.script = Duration::from_millis(200);
+    let err = runner.run(&target, &job()).await.expect_err("timeout");
+    assert!(err.contains("timed out"), "{err}");
+}
+
+#[tokio::test]
+async fn script_with_relative_program_is_refused() {
+    let target = Target::Script {
+        command: vec!["deploy".into()],
+    };
+    let err = runner(Tools::default())
+        .run(&target, &job())
+        .await
+        .expect_err("relative");
+    assert!(err.contains("absolute"), "{err}");
+}
+
+// ---------------------------------------------------------------- compose
+
+/// Fake docker: `compose ... config --images` prints `$IMAGES` (default: the
+/// pinned image from the environment); other subcommands succeed.
+fn fake_docker(dir: &Path, images: Option<&str>) -> PathBuf {
+    let print = match images {
+        Some(images) => format!("echo '{images}'"),
+        None => "echo \"$DEPLOYER_IMAGE\"; echo 'postgres:16'".to_owned(),
+    };
+    fake(
+        dir,
+        "docker",
+        &format!("case \"$*\" in *'config --images'*) {print};; esac\nexit 0"),
+    )
+}
+
+#[tokio::test]
+async fn compose_checks_pins_pulls_and_starts() {
+    let dir = test_dir("compose-ok");
+    let docker = fake_docker(&dir, None);
+    let project_dir = dir.join("project");
+    std::fs::create_dir_all(&project_dir).expect("project dir");
+    let target = Target::Compose {
+        project_dir: project_dir.clone(),
+    };
+    runner(Tools {
+        docker: Some(docker.clone()),
+        ssh: None,
+    })
+    .run(&target, &job())
+    .await
+    .expect("deployed");
+
+    let prefix = format!("|compose|--project-directory|{}|", project_dir.display());
+    let suffix = format!(" @ {}", project_dir.display());
+    let calls = calls(&docker);
+    assert_eq!(
+        calls,
+        [
+            format!("{prefix}config|--images{suffix}"),
+            format!("{prefix}pull|--quiet{suffix}"),
+            format!("{prefix}up|--detach|--wait|--wait-timeout|300{suffix}"),
+        ]
+    );
+    assert!(env(&docker).contains(&format!("DEPLOYER_IMAGE={}", reference())));
+}
+
+#[tokio::test]
+async fn compose_refuses_project_not_using_the_pinned_image() {
+    let dir = test_dir("compose-unpinned");
+    let docker = fake_docker(&dir, Some("ghcr.io/owner/app:latest"));
+    let target = Target::Compose {
+        project_dir: dir.clone(),
+    };
+    let err = runner(Tools {
+        docker: Some(docker.clone()),
+        ssh: None,
+    })
+    .run(&target, &job())
+    .await
+    .expect_err("unpinned");
+    assert!(err.contains("DEPLOYER_IMAGE"), "{err}");
+    assert_eq!(
+        calls(&docker).len(),
+        1,
+        "no pull or up after the check fails"
+    );
+}
+
+#[tokio::test]
+async fn compose_without_docker_fails() {
+    let target = Target::Compose {
+        project_dir: PathBuf::from("/srv/app"),
+    };
+    let err = runner(Tools::default())
+        .run(&target, &job())
+        .await
+        .expect_err("no docker");
+    assert!(err.contains("docker not found"), "{err}");
+}
+
+// ---------------------------------------------------------------- ssh
+
+#[tokio::test]
+async fn ssh_runs_the_fixed_remote_command() {
+    let dir = test_dir("ssh-ok");
+    let ssh = fake(&dir, "ssh", "exit 0");
+    let target = Target::Ssh {
+        host: "prod1.example.com".into(),
+        user: "deploy".into(),
+        port: None,
+        command: vec!["deploy-compose".into(), "app".into()],
+    };
+    runner(Tools {
+        docker: None,
+        ssh: Some(ssh.clone()),
+    })
+    .run(&target, &job())
+    .await
+    .expect("deployed");
+
+    let call = &calls(&ssh)[0];
+    assert!(
+        call.starts_with("|-T|-o|BatchMode=yes|-o|StrictHostKeyChecking=yes|"),
+        "{call}"
+    );
+    assert!(
+        call.contains(&format!(
+            "|-l|deploy|--|prod1.example.com|deploy-compose|app|{}|v1.2.3 @ ",
+            reference()
+        )),
+        "{call}"
+    );
+}
+
+#[tokio::test]
+async fn ssh_refuses_unsafe_remote_words_without_connecting() {
+    let dir = test_dir("ssh-unsafe");
+    let ssh = fake(&dir, "ssh", "exit 0");
+    let target = Target::Ssh {
+        host: "prod1.example.com".into(),
+        user: "deploy".into(),
+        port: None,
+        command: vec!["deploy; rm -rf /".into()],
+    };
+    let err = runner(Tools {
+        docker: None,
+        ssh: Some(ssh.clone()),
+    })
+    .run(&target, &job())
+    .await
+    .expect_err("unsafe");
+    assert!(err.contains("shell-safe"), "{err}");
+    assert!(calls(&ssh).is_empty());
+}
+
+#[tokio::test]
+async fn ssh_failure_reports_stderr() {
+    let dir = test_dir("ssh-fail");
+    let ssh = fake(
+        &dir,
+        "ssh",
+        "echo 'Host key verification failed.' >&2; exit 255",
+    );
+    let target = Target::Ssh {
+        host: "prod1.example.com".into(),
+        user: "deploy".into(),
+        port: Some(2222),
+        command: vec!["deploy".into()],
+    };
+    let err = runner(Tools {
+        docker: None,
+        ssh: Some(ssh),
+    })
+    .run(&target, &job())
+    .await
+    .expect_err("failed");
+    assert!(err.contains("Host key verification failed"), "{err}");
+}

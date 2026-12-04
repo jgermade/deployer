@@ -1,0 +1,19 @@
+[package]
+name = "deployer-targets"
+description = "Deploy targets for deployer: compose, ssh, s3 and script"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+deployer-config.workspace = true
+regex.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

@@ -5,11 +5,12 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use deployer::{App, Backends, UnimplementedRunner, router};
+use deployer::{App, Backends, router};
 use deployer_artifact::{CosignVerifier, OciResolver};
 use deployer_config::Config;
 use deployer_oidc::HttpFetcher;
 use deployer_store::Store;
+use deployer_targets::{Runner, Tools};
 
 const USAGE: &str = "usage: deployer <check-config|serve> <config.yaml>";
 const COSIGN_TIMEOUT: Duration = Duration::from_secs(120);
@@ -20,7 +21,7 @@ impl Backends for Production {
     type Fetcher = HttpFetcher;
     type Resolver = OciResolver;
     type Verifier = CosignVerifier;
-    type Runner = UnimplementedRunner;
+    type Runner = Runner;
 }
 
 fn main() -> ExitCode {
@@ -102,13 +103,16 @@ async fn run(path: &Path) -> Result<(), String> {
 
     let fetcher = HttpFetcher::new().map_err(|e| e.to_string())?;
     let verifier = CosignVerifier::new(config.server.cosign_binary.clone(), COSIGN_TIMEOUT);
+    let tools = Tools::discover();
+    tracing::info!(docker = ?tools.docker, ssh = ?tools.ssh, "helper programs");
+    let runner = Runner::new(tools);
     let listen = config.server.listen;
     let app = Arc::new(App::<Production>::new(
         config,
         fetcher,
         OciResolver::new(),
         verifier,
-        UnimplementedRunner,
+        runner,
         store,
     ));
 

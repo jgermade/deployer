@@ -6,52 +6,19 @@ mod api;
 mod pipeline;
 
 use std::collections::HashMap;
-use std::future::Future;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use deployer_artifact::{Resolver, SignatureVerifier};
-use deployer_config::{Config, Target};
+use deployer_config::Config;
 use deployer_oidc::{JwksFetcher, TokenVerifier};
 use deployer_store::Store;
 
 pub use api::router;
+pub use deployer_targets::{Job, TargetRunner};
 
 /// Serializes deploys to one project/environment.
 type TargetLock = Arc<tokio::sync::Mutex<()>>;
-
-/// What a target needs to deploy one artifact. Every field is validated:
-/// names by the config, the version by policy, the digest by the resolver.
-#[derive(Debug, Clone)]
-pub struct Job {
-    pub deploy_id: i64,
-    pub project: String,
-    pub environment: String,
-    pub version: String,
-    pub image: String,
-    pub digest: String,
-}
-
-/// Executes a configured target. Implementations live in phase 2.
-pub trait TargetRunner: Send + Sync {
-    fn run(&self, target: &Target, job: &Job) -> impl Future<Output = Result<(), String>> + Send;
-}
-
-/// Placeholder until targets are implemented: every deploy fails at the last step,
-/// after the artifact has been resolved and verified.
-pub struct UnimplementedRunner;
-
-impl TargetRunner for UnimplementedRunner {
-    async fn run(&self, target: &Target, _job: &Job) -> Result<(), String> {
-        let kind = match target {
-            Target::Ssh { .. } => "ssh",
-            Target::Compose { .. } => "compose",
-            Target::S3 { .. } => "s3",
-            Target::Script { .. } => "script",
-        };
-        Err(format!("target type {kind:?} is not implemented yet"))
-    }
-}
 
 /// The pluggable parts of the service, so tests can replace network and process I/O.
 pub trait Backends: Send + Sync + 'static {

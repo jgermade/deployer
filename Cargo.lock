@@ -321,6 +321,7 @@ dependencies = [
  "deployer-oidc",
  "deployer-policy",
  "deployer-store",
+ "deployer-targets",
  "jsonwebtoken",
  "reqwest",
  "serde",
@@ -387,6 +388,16 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "deployer-targets"
+version = "0.1.0"
+dependencies = [
+ "deployer-config",
+ "regex",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
