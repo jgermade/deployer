@@ -10,6 +10,7 @@ pub mod process;
 pub mod s3;
 mod script;
 mod ssh;
+pub mod webhook;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -94,6 +95,7 @@ pub struct Timeouts {
     pub compose: Duration,
     pub ssh: Duration,
     pub script: Duration,
+    pub webhook: Duration,
 }
 
 impl Default for Timeouts {
@@ -102,6 +104,7 @@ impl Default for Timeouts {
             compose: Duration::from_secs(15 * 60),
             ssh: Duration::from_secs(30 * 60),
             script: Duration::from_secs(30 * 60),
+            webhook: Duration::from_secs(60),
         }
     }
 }
@@ -172,6 +175,16 @@ impl<A: ArtifactSource, S: ObjectStore> TargetRunner for Runner<A, S> {
                 s3::sync(&self.artifacts, &self.objects, bucket, job)
                     .await
                     .map(|_| ())
+            }
+            Target::Webhook {
+                url,
+                secret_env,
+                timeout_secs,
+            } => {
+                let timeout = timeout_secs
+                    .map(Duration::from_secs)
+                    .unwrap_or(self.timeouts.webhook);
+                webhook::run(url, secret_env.as_deref(), job, timeout).await
             }
         }
     }
