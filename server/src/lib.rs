@@ -8,6 +8,7 @@ mod github;
 mod mailer;
 mod notify;
 mod pipeline;
+mod ratelimit;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,6 +27,7 @@ pub use github::{
 };
 pub use mailer::{Mailer, NoopMailer, OptionalSmtpMailer, SmtpMailer, SmtpSettings};
 pub use notify::{DeployEvent, HttpNotifier, NoopNotifier, Notifier, hmac_sha256_hex};
+pub use ratelimit::{RateLimiter, RateLimits};
 
 /// Serializes deploys to one project/environment.
 type TargetLock = Arc<tokio::sync::Mutex<()>>;
@@ -53,6 +55,8 @@ pub struct App<B: Backends> {
     pub store: Arc<Store>,
     pub(crate) admin: Option<admin::AdminState>,
     pub(crate) github_webhook_secret: Option<Vec<u8>>,
+    pub(crate) rate_limiter: RateLimiter,
+    pub(crate) rate_limits: RateLimits,
     locks: std::sync::Mutex<HashMap<(String, String), TargetLock>>,
 }
 
@@ -89,6 +93,8 @@ impl<B: Backends> App<B> {
             store: Arc::new(store),
             admin,
             github_webhook_secret: None,
+            rate_limiter: RateLimiter::new(),
+            rate_limits: RateLimits::default(),
             locks: std::sync::Mutex::new(HashMap::new()),
         })
     }
@@ -101,6 +107,12 @@ impl<B: Backends> App<B> {
     /// Enables `POST /v1/webhooks/github` using the given HMAC-SHA256 shared secret.
     pub fn with_github_webhook_secret(mut self, secret: Vec<u8>) -> Self {
         self.github_webhook_secret = Some(secret);
+        self
+    }
+
+    /// Overrides the default in-memory rate limits (primarily for tests).
+    pub fn with_rate_limits(mut self, limits: RateLimits) -> Self {
+        self.rate_limits = limits;
         self
     }
 
