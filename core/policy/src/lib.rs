@@ -131,7 +131,7 @@ fn check_time(claims: &Claims, issuer: &Issuer, now: u64) -> Result<(), Denial> 
 /// Exact match only: `aud` must contain the rule's audience and every configured
 /// claim must be present as a JSON string with exactly the configured value.
 fn rule_matches(rule: &AllowRule, claims: &Claims) -> bool {
-    claims.aud.iter().any(|aud| *aud == rule.audience)
+    claims.aud.contains(&rule.audience)
         && rule.claims.iter().all(|(name, expected)| {
             claims
                 .extra
