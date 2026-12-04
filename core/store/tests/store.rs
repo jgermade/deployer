@@ -180,3 +180,144 @@ fn reopening_a_file_database_keeps_data() {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
 }
+
+#[test]
+fn cancel_and_claim_queued_are_mutually_exclusive() {
+    let store = Store::open_in_memory().expect("open");
+    let claims = json!({ "sub": "repo:o/r" });
+    let id1 = store
+        .create_deploy(&new_deploy(&claims, "prod", "v1"))
+        .expect("create1");
+    let id2 = store
+        .create_deploy(&new_deploy(&claims, "prod", "v2"))
+        .expect("create2");
+
+    assert!(
+        store
+            .cancel_queued(id1, "canceled by admin", 200)
+            .expect("cancel")
+    );
+    assert!(
+        !store
+            .claim_queued(id1, Status::Resolving)
+            .expect("claim after cancel")
+    );
+    let rec = store.get(id1).expect("get").expect("exists");
+    assert_eq!(rec.status, Status::Canceled);
+    assert_eq!(rec.error.as_deref(), Some("canceled by admin"));
+    assert_eq!(rec.finished_at, Some(200));
+
+    // Canceled deploys are not overwritten by fail_interrupted.
+    assert_eq!(store.fail_interrupted(300).expect("fail_interrupted"), 1); // only id2
+    assert_eq!(
+        store.get(id1).expect("get").expect("exists").status,
+        Status::Canceled
+    );
+    assert_eq!(
+        store.get(id2).expect("get").expect("exists").status,
+        Status::Failed
+    );
+}
+
+#[test]
+fn admin_otp_session_and_passkey_lifecycle() {
+    use deployer_store::AdminSession;
+
+    let store = Store::open_in_memory().expect("open");
+    let first = store
+        .create_admin_otp("ops@example.com", "s1", "h1", 100, 700)
+        .expect("otp1");
+    let second = store
+        .create_admin_otp("ops@example.com", "s2", "h2", 110, 710)
+        .expect("otp2");
+    assert_ne!(first, second);
+
+    // Only the latest OTP is active.
+    let active = store
+        .latest_active_admin_otp("ops@example.com", 120)
+        .expect("query")
+        .expect("active");
+    assert_eq!(active.id, second);
+    assert_eq!(active.code_hash, "h2");
+    assert_eq!(store.increment_admin_otp_attempts(second).expect("inc"), 1);
+    assert!(store.consume_admin_otp(second, 130).expect("consume"));
+    assert!(!store.consume_admin_otp(second, 131).expect("consume twice"));
+    assert!(
+        store
+            .latest_active_admin_otp("ops@example.com", 132)
+            .expect("query")
+            .is_none()
+    );
+
+    // Sessions
+    let session = AdminSession {
+        token_hash: "tokhash".into(),
+        email: "ops@example.com".into(),
+        csrf_token: "csrf123".into(),
+        created_at: 200,
+        expires_at: 500,
+    };
+    store
+        .create_admin_session(&session)
+        .expect("create session");
+    assert_eq!(
+        store.get_admin_session("tokhash").expect("get").as_ref(),
+        Some(&session)
+    );
+    store.delete_admin_session("tokhash").expect("delete");
+    assert!(store.get_admin_session("tokhash").expect("get").is_none());
+
+    // Passkeys
+    let pk_id = store
+        .insert_admin_passkey(
+            "ops@example.com",
+            "00000000-0000-0000-0000-000000000001",
+            "cred-1",
+            "Laptop",
+            "{}",
+            200,
+        )
+        .expect("insert passkey");
+    assert_eq!(
+        store
+            .list_admin_passkeys("ops@example.com")
+            .expect("list")
+            .len(),
+        1
+    );
+    assert!(
+        !store
+            .rename_admin_passkey(pk_id, "other@example.com", "Hijack")
+            .expect("rename other")
+    );
+    assert!(
+        store
+            .rename_admin_passkey(pk_id, "ops@example.com", "MacBook")
+            .expect("rename own")
+    );
+    store
+        .update_admin_passkey_auth(pk_id, "{\"v\":1}", 250)
+        .expect("update");
+    let found = store
+        .find_admin_passkey_by_credential_id("cred-1")
+        .expect("find")
+        .expect("exists");
+    assert_eq!(found.name, "MacBook");
+    assert_eq!(found.last_used_at, Some(250));
+    assert!(
+        !store
+            .delete_admin_passkey(pk_id, "other@example.com")
+            .expect("del other")
+    );
+    assert!(
+        store
+            .delete_admin_passkey(pk_id, "ops@example.com")
+            .expect("del own")
+    );
+    assert!(
+        store
+            .list_admin_passkeys("ops@example.com")
+            .expect("list")
+            .is_empty()
+    );
+}
