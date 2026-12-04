@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use deployer::{App, Backends, router};
+use deployer::{App, Backends, OptionalSmtpMailer, router};
 use deployer_artifact::{CosignVerifier, OciResolver};
 use deployer_config::Config;
 use deployer_oidc::HttpFetcher;
@@ -22,6 +22,7 @@ impl Backends for Production {
     type Resolver = OciResolver;
     type Verifier = CosignVerifier;
     type Runner = Runner<OciArtifactSource, AwsObjectStore>;
+    type Mailer = OptionalSmtpMailer;
 }
 
 fn main() -> ExitCode {
@@ -110,6 +111,14 @@ async fn run(path: &Path) -> Result<(), String> {
         OciArtifactSource::new(),
         AwsObjectStore::from_env().await,
     );
+    let mailer = OptionalSmtpMailer::from_config(config.admin.as_ref())?;
+    if let Some(admin) = &config.admin {
+        tracing::info!(
+            public_url = %admin.public_url,
+            admins = admin.emails.len(),
+            "admin panel enabled"
+        );
+    }
     let listen = config.server.listen;
     let app = Arc::new(App::<Production>::new(
         config,
@@ -117,8 +126,9 @@ async fn run(path: &Path) -> Result<(), String> {
         OciResolver::new(),
         verifier,
         runner,
+        mailer,
         store,
-    ));
+    )?);
 
     let listener = tokio::net::TcpListener::bind(listen)
         .await
