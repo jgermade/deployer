@@ -4,13 +4,18 @@
 //! with a scrubbed environment, no stdin and a timeout.
 
 use std::ffi::OsString;
+use std::io::Write as _;
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::process::Command;
 
-use crate::{ArtifactError, CosignIdentity, Digest, SignatureVerifier, pinned_reference};
+use crate::{
+    ArtifactError, CosignIdentity, Digest, RegistryCredentials, SignatureVerifier, pinned_reference,
+};
 
 /// Environment variables passed through to cosign; everything else is dropped.
 const ENV_ALLOWLIST: &[&str] = &[
@@ -29,15 +34,62 @@ const ENV_ALLOWLIST: &[&str] = &[
 /// At most this much of cosign's stderr is kept for error messages.
 const MAX_STDERR_BYTES: usize = 4096;
 
+static DOCKER_CONFIG_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Ephemeral `DOCKER_CONFIG` directory (`0700`) holding a `0600` `config.json`.
+/// Deleted automatically when dropped.
+struct TempDockerConfig {
+    dir: PathBuf,
+}
+
+impl TempDockerConfig {
+    fn create(config_json: &str) -> Result<Self, std::io::Error> {
+        let seq = DOCKER_CONFIG_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("deployer-cosign-auth-{}-{seq}", std::process::id()));
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder.create(&dir)?;
+
+        let file_path = dir.join("config.json");
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&file_path)?;
+        file.write_all(config_json.as_bytes())?;
+        Ok(Self { dir })
+    }
+}
+
+impl Drop for TempDockerConfig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 pub struct CosignVerifier {
     binary: PathBuf,
     timeout: Duration,
+    credentials: RegistryCredentials,
 }
 
 impl CosignVerifier {
     /// `binary` must be an absolute path (enforced by config validation).
     pub fn new(binary: PathBuf, timeout: Duration) -> Self {
-        Self { binary, timeout }
+        Self::with_credentials(binary, timeout, RegistryCredentials::default())
+    }
+
+    pub fn with_credentials(
+        binary: PathBuf,
+        timeout: Duration,
+        credentials: RegistryCredentials,
+    ) -> Self {
+        Self {
+            binary,
+            timeout,
+            credentials,
+        }
     }
 
     /// The exact argv passed to cosign, excluding the program itself.
@@ -70,6 +122,14 @@ impl SignatureVerifier for CosignVerifier {
             message,
         };
 
+        let temp_auth = match self.credentials.docker_config_json_for_image(image) {
+            Some(json) => Some(
+                TempDockerConfig::create(&json)
+                    .map_err(|e| fail(format!("cannot create temporary DOCKER_CONFIG: {e}")))?,
+            ),
+            None => None,
+        };
+
         let mut command = Command::new(&self.binary);
         command
             .args(Self::args(&reference, identity))
@@ -83,6 +143,9 @@ impl SignatureVerifier for CosignVerifier {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if let Some(auth_dir) = &temp_auth {
+            command.env("DOCKER_CONFIG", &auth_dir.dir);
+        }
 
         let child = command
             .spawn()

@@ -131,3 +131,74 @@ async fn missing_binary_is_an_error() {
         .expect_err("missing");
     assert!(matches!(err, ArtifactError::Verification { .. }), "{err}");
 }
+
+#[tokio::test]
+async fn private_registry_passes_ephemeral_docker_config_and_cleans_up() {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
+
+    use deployer_artifact::RegistryCredentials;
+    use deployer_config::RegistryAuthConfig;
+
+    let _guard = SCRIPT_LOCK.lock().await;
+
+    let mut configs = BTreeMap::new();
+    configs.insert(
+        "ghcr.io".to_owned(),
+        RegistryAuthConfig {
+            username: Some("my-bot".to_owned()),
+            username_env: None,
+            password_env: "GHCR_TOKEN".to_owned(),
+        },
+    );
+    let creds = RegistryCredentials::from_config_with_env(&configs, |name| {
+        (name == "GHCR_TOKEN").then(|| "s3cr3t-token".to_owned())
+    })
+    .expect("creds");
+
+    // Debug output must never leak the password.
+    let debug = format!("{creds:?}");
+    assert!(debug.contains("ghcr.io"), "{debug}");
+    assert!(!debug.contains("s3cr3t-token"), "{debug}");
+
+    // Fake cosign that copies $DOCKER_CONFIG/config.json and prints $DOCKER_CONFIG path.
+    let dir =
+        std::env::temp_dir().join(format!("deployer-cosign-auth-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let binary = dir.join("cosign");
+    let captured_json = dir.join("captured.json");
+    let captured_path = dir.join("captured.path");
+    let script = format!(
+        "#!/bin/sh\n\
+         printf '%s' \"$DOCKER_CONFIG\" > '{}'\n\
+         cp \"$DOCKER_CONFIG/config.json\" '{}'\n\
+         exit 0\n",
+        captured_path.display(),
+        captured_json.display()
+    );
+    std::fs::write(&binary, script).expect("write fake cosign");
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let verifier = CosignVerifier::with_credentials(binary, Duration::from_secs(10), creds);
+    verifier
+        .verify("ghcr.io/owner/app", &digest(), &identity())
+        .await
+        .expect("verified");
+
+    let json_text = std::fs::read_to_string(&captured_json).expect("captured json");
+    let parsed: serde_json::Value = serde_json::from_str(&json_text).expect("valid json");
+    // base64("my-bot:s3cr3t-token") == "bXktYm90OnMzY3IzdC10b2tlbg=="
+    assert_eq!(
+        parsed["auths"]["ghcr.io"]["auth"],
+        "bXktYm90OnMzY3IzdC10b2tlbg=="
+    );
+
+    // The ephemeral DOCKER_CONFIG directory must be removed once verify() returns.
+    let temp_dir_path = std::fs::read_to_string(&captured_path).expect("captured path");
+    assert!(
+        !std::path::Path::new(&temp_dir_path).exists(),
+        "ephemeral DOCKER_CONFIG {temp_dir_path} was not cleaned up"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

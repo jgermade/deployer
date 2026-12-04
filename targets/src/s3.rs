@@ -16,8 +16,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use deployer_artifact::RegistryCredentials;
 use oci_client::manifest::OciManifest;
-use oci_client::secrets::RegistryAuth;
 use oci_client::{Client, Reference};
 
 use crate::Job;
@@ -294,10 +294,15 @@ pub async fn sync<A: ArtifactSource, S: ObjectStore>(
 /// Reads ORAS-style file artifacts from an OCI registry (anonymous access).
 pub struct OciArtifactSource {
     client: Client,
+    credentials: RegistryCredentials,
 }
 
 impl OciArtifactSource {
     pub fn new() -> Self {
+        Self::with_credentials(RegistryCredentials::default())
+    }
+
+    pub fn with_credentials(credentials: RegistryCredentials) -> Self {
         let config = oci_client::client::ClientConfig {
             connect_timeout: Some(std::time::Duration::from_secs(10)),
             read_timeout: Some(std::time::Duration::from_secs(60)),
@@ -305,15 +310,23 @@ impl OciArtifactSource {
         };
         Self {
             client: Client::new(config),
+            credentials,
         }
     }
-}
 
-impl OciArtifactSource {
     /// A source with a custom client configuration (e.g. plain HTTP in tests).
     pub fn with_config(config: oci_client::client::ClientConfig) -> Self {
+        Self::with_config_and_credentials(config, RegistryCredentials::default())
+    }
+
+    /// A source with custom client configuration and private registry credentials.
+    pub fn with_config_and_credentials(
+        config: oci_client::client::ClientConfig,
+        credentials: RegistryCredentials,
+    ) -> Self {
         Self {
             client: Client::new(config),
+            credentials,
         }
     }
 }
@@ -358,7 +371,7 @@ impl ArtifactSource for OciArtifactSource {
             .split_once('/')
             .ok_or_else(|| format!("invalid image {image:?}"))?;
         let reference = Reference::with_digest(registry.into(), repository.into(), digest.into());
-        let auth = RegistryAuth::Anonymous;
+        let auth = self.credentials.auth_for_registry(registry);
 
         // The client checks the manifest body against `digest`.
         let (manifest, manifest_digest) = self

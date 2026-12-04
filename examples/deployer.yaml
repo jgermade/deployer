@@ -35,6 +35,12 @@ server:
 #     events: [failed]
 #     projects: [my-app]
 
+# Optional private OCI registry credentials (used by tag resolution, cosign and S3).
+# registries:
+#   ghcr.io:
+#     username: my-bot
+#     password_env: DEPLOYER_GHCR_TOKEN
+
 issuers:
   github:
     url: https://token.actions.githubusercontent.com

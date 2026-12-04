@@ -4,13 +4,17 @@
 
 mod cosign;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::sync::LazyLock;
 
+use base64::Engine as _;
+use deployer_config::RegistryAuthConfig;
 use oci_client::secrets::RegistryAuth;
 use oci_client::{Client, Reference};
 use regex::Regex;
+use serde_json::json;
 
 pub use cosign::CosignVerifier;
 pub use deployer_config::CosignIdentity;
@@ -25,6 +29,124 @@ pub enum ArtifactError {
     InvalidDigest(String),
     #[error("signature verification failed for {reference}: {message}")]
     Verification { reference: String, message: String },
+}
+
+#[derive(Clone)]
+struct BasicCredential {
+    username: String,
+    password: String,
+}
+
+/// Resolved credentials for private OCI registries, keyed by registry `host[:port]`.
+///
+/// Implements a custom [`fmt::Debug`] that redacts passwords so secrets can
+/// never leak into logs.
+#[derive(Clone, Default)]
+pub struct RegistryCredentials {
+    entries: BTreeMap<String, BasicCredential>,
+}
+
+impl fmt::Debug for RegistryCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RegistryCredentials")
+            .field("registries", &self.entries.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+impl RegistryCredentials {
+    /// Resolves registry credentials from validated configuration using process
+    /// environment variables.
+    pub fn from_config(configs: &BTreeMap<String, RegistryAuthConfig>) -> Result<Self, String> {
+        Self::from_config_with_env(configs, |name| std::env::var(name).ok())
+    }
+
+    /// Resolves registry credentials using a custom environment lookup (useful for tests).
+    pub fn from_config_with_env<F>(
+        configs: &BTreeMap<String, RegistryAuthConfig>,
+        mut env_lookup: F,
+    ) -> Result<Self, String>
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
+        let mut entries = BTreeMap::new();
+        for (registry, cfg) in configs {
+            let username = match (&cfg.username, &cfg.username_env) {
+                (Some(u), None) => u.clone(),
+                (None, Some(var)) => {
+                    let val = env_lookup(var).ok_or_else(|| {
+                        format!(
+                            "registry {registry:?} username environment variable {var:?} is not set"
+                        )
+                    })?;
+                    if val.trim().is_empty()
+                        || val.contains(':')
+                        || val.chars().any(char::is_control)
+                    {
+                        return Err(format!(
+                            "registry {registry:?} username environment variable {var:?} is invalid"
+                        ));
+                    }
+                    val
+                }
+                _ => {
+                    return Err(format!(
+                        "registry {registry:?} must configure exactly one of username or username_env"
+                    ));
+                }
+            };
+            let password = env_lookup(&cfg.password_env).ok_or_else(|| {
+                format!(
+                    "registry {registry:?} password environment variable {:?} is not set",
+                    cfg.password_env
+                )
+            })?;
+            if password.is_empty() {
+                return Err(format!(
+                    "registry {registry:?} password environment variable {:?} is empty",
+                    cfg.password_env
+                ));
+            }
+            entries.insert(registry.clone(), BasicCredential { username, password });
+        }
+        Ok(Self { entries })
+    }
+
+    /// Number of configured private registries.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Returns `RegistryAuth::Basic` if `registry` is configured, or `Anonymous`.
+    pub fn auth_for_registry(&self, registry: &str) -> RegistryAuth {
+        match self.entries.get(registry) {
+            Some(cred) => RegistryAuth::Basic(cred.username.clone(), cred.password.clone()),
+            None => RegistryAuth::Anonymous,
+        }
+    }
+
+    /// Builds a minimal Docker `config.json` containing credentials for `image`'s
+    /// registry, if configured.
+    pub(crate) fn docker_config_json_for_image(&self, image: &str) -> Option<String> {
+        let (registry, _) = split_image(image).ok()?;
+        let cred = self.entries.get(registry)?;
+        let raw = format!("{}:{}", cred.username, cred.password);
+        let encoded = base64::engine::general_purpose::STANDARD.encode(raw.as_bytes());
+        Some(
+            json!({
+                "auths": {
+                    registry: {
+                        "auth": encoded
+                    }
+                }
+            })
+            .to_string(),
+        )
+    }
 }
 
 static DIGEST_RE: LazyLock<Regex> =
@@ -86,13 +208,19 @@ pub trait SignatureVerifier: Send + Sync {
     ) -> impl Future<Output = Result<(), ArtifactError>> + Send;
 }
 
-/// Resolves tags with the OCI distribution API (anonymous pull access).
+/// Resolves tags with the OCI distribution API (using configured registry
+/// credentials when present, or anonymous access otherwise).
 pub struct OciResolver {
     client: Client,
+    credentials: RegistryCredentials,
 }
 
 impl OciResolver {
     pub fn new() -> Self {
+        Self::with_credentials(RegistryCredentials::default())
+    }
+
+    pub fn with_credentials(credentials: RegistryCredentials) -> Self {
         let config = oci_client::client::ClientConfig {
             connect_timeout: Some(std::time::Duration::from_secs(10)),
             read_timeout: Some(std::time::Duration::from_secs(30)),
@@ -100,6 +228,7 @@ impl OciResolver {
         };
         Self {
             client: Client::new(config),
+            credentials,
         }
     }
 }
@@ -114,9 +243,10 @@ impl Resolver for OciResolver {
     async fn resolve(&self, image: &str, tag: &str) -> Result<Digest, ArtifactError> {
         let (registry, repository) = split_image(image)?;
         let reference = Reference::with_tag(registry.into(), repository.into(), tag.into());
+        let auth = self.credentials.auth_for_registry(registry);
         let digest = self
             .client
-            .fetch_manifest_digest(&reference, &RegistryAuth::Anonymous)
+            .fetch_manifest_digest(&reference, &auth)
             .await
             .map_err(|e| ArtifactError::Resolve {
                 reference: format!("{image}:{tag}"),

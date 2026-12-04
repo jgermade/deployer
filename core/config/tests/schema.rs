@@ -482,3 +482,29 @@ fn invalid_notifications_are_rejected() {
         ]
     );
 }
+
+#[test]
+fn valid_registries_parse() {
+    let yaml = format!(
+        "{BASE}\nregistries:\n  ghcr.io:\n    username: my-bot\n    password_env: DEPLOYER_GHCR_TOKEN\n  registry.local:5000:\n    username_env: REG_USER\n    password_env: REG_PASS\n"
+    );
+    let config = Config::from_yaml(&yaml).expect("valid registries");
+    assert_eq!(config.registries.len(), 2);
+}
+
+#[test]
+fn invalid_registries_are_rejected() {
+    let yaml = format!(
+        "{BASE}\nregistries:\n  GHCR.IO:\n    username: bad:user\n    password_env: 123BAD\n  registry.local:5000:\n    username: a\n    username_env: B\n    password_env: OK_PASS\n  other.io:\n    password_env: OK_PASS\n"
+    );
+    assert_eq!(
+        invalid_paths(&yaml),
+        [
+            "registries.GHCR.IO",
+            "registries.GHCR.IO.username",
+            "registries.GHCR.IO.password_env",
+            "registries.other.io",
+            "registries.registry.local:5000",
+        ]
+    );
+}
