@@ -30,6 +30,7 @@ const HISTORY_LIMIT: u32 = 20;
 pub fn router<B: Backends>(app: Arc<App<B>>) -> Router {
     let mut r = Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route("/metrics", get(metrics::<B>))
         .route("/v1/deploys", post(create_deploy::<B>))
         .route("/v1/deploys/{id}", get(get_deploy::<B>))
         .route(
@@ -347,4 +348,61 @@ async fn get_environment<B: Backends>(
         current,
         history,
     }))
+}
+
+/// Exposes aggregate operational counters in Prometheus text format (`0.0.4`).
+/// Contains no secrets, emails, claims, or project/environment names.
+async fn metrics<B: Backends>(State(app): State<Arc<App<B>>>) -> Result<Response, ApiError> {
+    use std::fmt::Write as _;
+
+    let snap = app
+        .with_store(deployer_store::Store::metrics_snapshot)
+        .await
+        .map_err(internal)?;
+    let uptime = app.started_at.elapsed().as_secs();
+    let setup_mode = u8::from(app.setup_token().is_some());
+
+    let mut out = String::with_capacity(512);
+    out.push_str("# HELP deployer_uptime_seconds Seconds since deployer started.\n");
+    out.push_str("# TYPE deployer_uptime_seconds gauge\n");
+    let _ = writeln!(out, "deployer_uptime_seconds {uptime}");
+
+    out.push_str(
+        "# HELP deployer_setup_mode 1 when first-boot setup mode is active, 0 otherwise.\n",
+    );
+    out.push_str("# TYPE deployer_setup_mode gauge\n");
+    let _ = writeln!(out, "deployer_setup_mode {setup_mode}");
+
+    out.push_str("# HELP deployer_deploys_total Total deploys recorded by status.\n");
+    out.push_str("# TYPE deployer_deploys_total counter\n");
+    for (status, count) in snap.deploys_by_status {
+        let _ = writeln!(
+            out,
+            "deployer_deploys_total{{status=\"{}\"}} {count}",
+            status.as_str()
+        );
+    }
+
+    out.push_str("# HELP deployer_denials_total Total policy denials recorded.\n");
+    out.push_str("# TYPE deployer_denials_total counter\n");
+    let _ = writeln!(out, "deployer_denials_total {}", snap.denials_total);
+
+    out.push_str("# HELP deployer_admin_users_total Configured admin panel users by role.\n");
+    out.push_str("# TYPE deployer_admin_users_total gauge\n");
+    for (role, count) in snap.users_by_role {
+        let _ = writeln!(
+            out,
+            "deployer_admin_users_total{{role=\"{}\"}} {count}",
+            role.as_str()
+        );
+    }
+
+    Ok((
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        out,
+    )
+        .into_response())
 }

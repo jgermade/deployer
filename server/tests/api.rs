@@ -495,3 +495,44 @@ async fn reads_are_scoped_to_the_callers_environment() {
     assert_eq!(body["current"]["version"], "v2.0.0");
     assert_eq!(body["history"].as_array().expect("history").len(), 1);
 }
+
+#[tokio::test]
+async fn metrics_exposes_prometheus_counters_without_leaking_project_names() {
+    let h = start(0).await;
+    let (status, body) = h
+        .deploy(&token(PROD_SUB), request("production", "v1.0.0"))
+        .await;
+    assert_eq!(status, 202);
+    let id = body["id"].as_i64().expect("id");
+    h.wait(PROD_SUB, id).await;
+
+    // Trigger one policy denial too.
+    let (status, _) = h
+        .deploy(&token(STAGING_SUB), request("production", "v1.0.0"))
+        .await;
+    assert_eq!(status, 403);
+
+    let res = h
+        .http
+        .get(format!("{}/metrics", h.base))
+        .send()
+        .await
+        .expect("get /metrics");
+    assert_eq!(res.status(), 200);
+    assert_eq!(
+        res.headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("text/plain; version=0.0.4; charset=utf-8")
+    );
+    let text = res.text().await.expect("body");
+    assert!(text.contains("deployer_uptime_seconds "), "{text}");
+    assert!(text.contains("deployer_setup_mode 0\n"), "{text}");
+    assert!(
+        text.contains("deployer_deploys_total{status=\"succeeded\"} 1\n"),
+        "{text}"
+    );
+    assert!(text.contains("deployer_denials_total 1\n"), "{text}");
+    // Must not leak project or environment names.
+    assert!(!text.contains("production"), "{text}");
+}

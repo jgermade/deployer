@@ -1042,4 +1042,47 @@ impl Store {
         )?;
         Ok(())
     }
+
+    // --- Metrics -----------------------------------------------------------
+
+    /// Aggregate deploy counts by status, denial count, and admin user counts by role.
+    pub fn metrics_snapshot(&self) -> Result<MetricsSnapshot, StoreError> {
+        let conn = self.conn();
+        let mut deploys_by_status = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare("SELECT status, COUNT(*) FROM deploys GROUP BY status ORDER BY status")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows {
+                let (status_str, count) = row?;
+                deploys_by_status.push((Status::parse(&status_str)?, count));
+            }
+        }
+        let denials_total: i64 =
+            conn.query_row("SELECT COUNT(*) FROM denials", [], |r| r.get(0))?;
+        let mut users_by_role = Vec::new();
+        {
+            let mut stmt =
+                conn.prepare("SELECT role, COUNT(*) FROM admin_users GROUP BY role ORDER BY role")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows {
+                let (role_str, count) = row?;
+                let role = AdminRole::parse(&role_str).ok_or(StoreError::InvalidRole(role_str))?;
+                users_by_role.push((role, count));
+            }
+        }
+        Ok(MetricsSnapshot {
+            deploys_by_status,
+            denials_total,
+            users_by_role,
+        })
+    }
+}
+
+/// Aggregate counters exposed via `/metrics`. Contains no PII, claims, or project names.
+#[derive(Debug, Clone, Default)]
+pub struct MetricsSnapshot {
+    pub deploys_by_status: Vec<(Status, i64)>,
+    pub denials_total: i64,
+    pub users_by_role: Vec<(AdminRole, i64)>,
 }
