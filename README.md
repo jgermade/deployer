@@ -35,7 +35,7 @@ required) to test the admin panel, email OTP codes, and WebAuthn passkeys on
 `localhost`:
 
 ```bash
-make i up   # installs mailpit into .tmp/bin/mailpit if missing, then starts Mailpit + deployer
+make i up   # alias for `make install up`: checks Rust/tools, installs Mailpit if needed, and starts Mailpit + deployer
 ```
 
 Sign in at `http://localhost:8080` with `admin@example.com` and read the 6-digit

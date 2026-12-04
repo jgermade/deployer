@@ -1,40 +1,82 @@
-.PHONY: i up install-mailpit check clean-tmp
+.PHONY: i install up install-mailpit check clean-tmp
 
 CONFIG ?= examples/local.yaml
 MAILPIT_SMTP ?= 127.0.0.1:1025
 MAILPIT_UI ?= 127.0.0.1:8025
 LOCAL_MAILPIT := .tmp/bin/mailpit
 
-# Install local development dependencies if missing (idempotent).
-# Allows running `make i up` in one command.
-i:
-	@if command -v mailpit >/dev/null 2>&1 || [ -x "$(LOCAL_MAILPIT)" ]; then \
-		echo "mailpit already installed."; \
-	else \
-		$(MAKE) install-mailpit; \
-	fi
+MIN_RUST_VERSION := 1.89.0
+MAILPIT_VERSION ?= v1.34.1
 
-# Start the local development environment: Mailpit (SMTP + web UI) and deployer.
-# No Docker required; uses `mailpit` from PATH or `.tmp/bin/mailpit`.
-up:
-	@mkdir -p .tmp
-	@MAILPIT_BIN="$$(command -v mailpit 2>/dev/null || true)"; \
-	if [ -z "$$MAILPIT_BIN" ] && [ -x "$(LOCAL_MAILPIT)" ]; then \
-		MAILPIT_BIN="$(LOCAL_MAILPIT)"; \
-	fi; \
-	if [ -z "$$MAILPIT_BIN" ]; then \
-		echo "mailpit binary not found in PATH or $(LOCAL_MAILPIT)."; \
-		echo "Install it via your package manager (e.g. 'brew install mailpit') or run: make i up"; \
+# Alias for `make install` (supports `make i up`).
+i: install
+
+# Verify required tool versions and install missing local dev dependencies.
+install:
+	@set -e; \
+	ver_ge() { \
+		awk -v a="$$1" -v b="$$2" 'BEGIN { \
+			split(a, av, "."); split(b, bv, "."); \
+			for (i = 1; i <= 3; i++) { \
+				ai = av[i] + 0; bi = bv[i] + 0; \
+				if (ai > bi) exit 0; \
+				if (ai < bi) exit 1; \
+			} \
+			exit 0; \
+		}'; \
+	}; \
+	if ! command -v rustc >/dev/null 2>&1 || ! command -v cargo >/dev/null 2>&1; then \
+		echo "error: rustc and cargo (>= $(MIN_RUST_VERSION)) are required. Install via https://rustup.rs"; \
 		exit 1; \
 	fi; \
-	echo "Starting Mailpit (SMTP $(MAILPIT_SMTP), UI http://$(MAILPIT_UI))..."; \
-	"$$MAILPIT_BIN" --smtp "$(MAILPIT_SMTP)" --listen "$(MAILPIT_UI)" --quiet & \
-	MAILPIT_PID=$$!; \
-	trap 'kill $$MAILPIT_PID 2>/dev/null || true; wait $$MAILPIT_PID 2>/dev/null || true' INT TERM EXIT; \
-	echo "Starting deployer (Admin panel: http://localhost:8080, login email: admin@example.com)..."; \
-	cargo run -p deployer -- serve "$(CONFIG)"
+	RUST_VER="$$(rustc --version | awk '{print $$2}')"; \
+	if ! ver_ge "$$RUST_VER" "$(MIN_RUST_VERSION)"; then \
+		echo "error: rustc $$RUST_VER is too old; >= $(MIN_RUST_VERSION) is required (run 'rustup update stable')."; \
+		exit 1; \
+	fi; \
+	echo "rustc $$RUST_VER (>= $(MIN_RUST_VERSION)) OK"; \
+	if ! cargo fmt --version >/dev/null 2>&1; then \
+		if command -v rustup >/dev/null 2>&1; then \
+			echo "Installing missing rustup component: rustfmt..."; \
+			rustup component add rustfmt; \
+		else \
+			echo "error: cargo fmt (rustfmt) is required"; \
+			exit 1; \
+		fi; \
+	fi; \
+	if ! cargo clippy --version >/dev/null 2>&1; then \
+		if command -v rustup >/dev/null 2>&1; then \
+			echo "Installing missing rustup component: clippy..."; \
+			rustup component add clippy; \
+		else \
+			echo "error: cargo clippy is required"; \
+			exit 1; \
+		fi; \
+	fi; \
+	echo "rustfmt + clippy OK"; \
+	MIN_MP="$$(echo "$(MAILPIT_VERSION)" | sed 's/^v//')"; \
+	MAILPIT_BIN=""; \
+	if [ -x "$(LOCAL_MAILPIT)" ]; then \
+		MAILPIT_BIN="$(LOCAL_MAILPIT)"; \
+	elif command -v mailpit >/dev/null 2>&1; then \
+		MAILPIT_BIN="$$(command -v mailpit)"; \
+	fi; \
+	NEED_MP=1; \
+	if [ -n "$$MAILPIT_BIN" ]; then \
+		MP_VER="$$("$$MAILPIT_BIN" version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"; \
+		if [ -n "$$MP_VER" ] && ver_ge "$$MP_VER" "$$MIN_MP"; then \
+			echo "mailpit $$MP_VER (>= $$MIN_MP) OK ($$MAILPIT_BIN)"; \
+			NEED_MP=0; \
+		else \
+			echo "mailpit at $$MAILPIT_BIN is version '$${MP_VER:-unknown}' (< $$MIN_MP); installing $(MAILPIT_VERSION)..."; \
+		fi; \
+	fi; \
+	if [ "$$NEED_MP" -eq 1 ]; then \
+		$(MAKE) install-mailpit; \
+	fi; \
+	cargo fetch
 
-# Download the official Mailpit binary into .tmp/bin/mailpit (no Docker, no sudo).
+# Download the pinned Mailpit binary into .tmp/bin/mailpit (no Docker, no sudo).
 install-mailpit:
 	@mkdir -p .tmp/bin
 	@OS="$$(uname -s | tr '[:upper:]' '[:lower:]')"; \
@@ -44,11 +86,33 @@ install-mailpit:
 		aarch64|arm64) ARCH="arm64" ;; \
 		*) echo "Unsupported architecture: $$ARCH"; exit 1 ;; \
 	esac; \
-	URL="https://github.com/axllent/mailpit/releases/latest/download/mailpit-$${OS}-$${ARCH}.tar.gz"; \
+	URL="https://github.com/axllent/mailpit/releases/download/$(MAILPIT_VERSION)/mailpit-$${OS}-$${ARCH}.tar.gz"; \
 	echo "Downloading $$URL ..."; \
 	curl -fsSL "$$URL" | tar -xz -C .tmp/bin mailpit; \
 	chmod +x "$(LOCAL_MAILPIT)"; \
 	echo "Installed $$($(LOCAL_MAILPIT) version)"
+
+# Start the local development environment: Mailpit (SMTP + web UI) and deployer.
+# No Docker required; uses `.tmp/bin/mailpit` or `mailpit` from PATH.
+up:
+	@mkdir -p .tmp
+	@MAILPIT_BIN=""; \
+	if [ -x "$(LOCAL_MAILPIT)" ]; then \
+		MAILPIT_BIN="$(LOCAL_MAILPIT)"; \
+	elif command -v mailpit >/dev/null 2>&1; then \
+		MAILPIT_BIN="$$(command -v mailpit)"; \
+	fi; \
+	if [ -z "$$MAILPIT_BIN" ]; then \
+		echo "mailpit binary not found in $(LOCAL_MAILPIT) or PATH."; \
+		echo "Run: make i up"; \
+		exit 1; \
+	fi; \
+	echo "Starting Mailpit (SMTP $(MAILPIT_SMTP), UI http://$(MAILPIT_UI))..."; \
+	"$$MAILPIT_BIN" --smtp "$(MAILPIT_SMTP)" --listen "$(MAILPIT_UI)" --quiet & \
+	MAILPIT_PID=$$!; \
+	trap 'kill $$MAILPIT_PID 2>/dev/null || true; wait $$MAILPIT_PID 2>/dev/null || true' INT TERM EXIT; \
+	echo "Starting deployer (Admin panel: http://localhost:8080, login email: admin@example.com)..."; \
+	cargo run -p deployer -- serve "$(CONFIG)"
 
 # Run local verification commands from STACK.md.
 check:
