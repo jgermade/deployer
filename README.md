@@ -38,9 +38,12 @@ required) to test the admin panel, email OTP codes, and WebAuthn passkeys on
 make i up   # alias for `make install up`: checks Rust/tools, installs Mailpit if needed, and starts Mailpit + deployer
 ```
 
-Sign in at `http://localhost:8787` with `admin@example.com` and read the 6-digit
-OTP code from the Mailpit web UI at `http://127.0.0.1:8025`. Use `make clean-tmp`
-to reset `.tmp/deployer.db`.
+On first boot (when `.tmp/deployer.db` has no `owner` yet), deployer starts in
+**setup mode** and prints a one-time setup token in the terminal. Open
+`http://localhost:8787` (redirects to `/setup`), paste the token, enter your
+owner email (SMTP is pre-filled for Mailpit), and confirm with the 6-digit OTP
+code captured in the Mailpit web UI at `http://127.0.0.1:8025`. Use
+`make clean-tmp` to reset `.tmp/deployer.db` and re-run setup.
 
 ## Targets
 

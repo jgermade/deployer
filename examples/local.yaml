@@ -1,5 +1,5 @@
 # Local development configuration for `make up` (deployer + Mailpit).
-# Admin panel: http://localhost:8787  (sign in with admin@example.com)
+# Admin panel: http://localhost:8787  (first boot opens /setup with token printed in terminal)
 # Mailpit UI:  http://127.0.0.1:8025  (captures outgoing OTP emails)
 server:
   listen: 127.0.0.1:8787
@@ -8,9 +8,8 @@ server:
 
 admin:
   public_url: http://localhost:8787
-  emails:
-    - admin@example.com
   session_ttl_secs: 28800
+  # Pre-filled defaults for the /setup wizard (Mailpit local SMTP).
   smtp:
     host: 127.0.0.1
     port: 1025
