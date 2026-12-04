@@ -1211,9 +1211,12 @@ dependencies = [
  "axum",
  "deployer-artifact",
  "deployer-config",
+ "hex",
  "oci-client",
  "regex",
+ "reqwest",
  "serde_json",
+ "sha2",
  "tokio",
  "tracing",
 ]

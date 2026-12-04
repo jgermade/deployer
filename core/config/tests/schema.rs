@@ -555,3 +555,25 @@ fn github_deployment_webhook_rules_validate() {
         ]
     );
 }
+
+#[test]
+fn webhook_target_validation() {
+    let valid = with(
+        "          type: script\n          command: [/usr/local/bin/deploy, app]",
+        "          type: webhook\n          url: https://hooks.example.com/deploy\n          secret_env: DEPLOY_HOOK_SECRET\n          timeout_secs: 30",
+    );
+    Config::from_yaml(&valid).expect("valid webhook target");
+
+    let bad = with(
+        "          type: script\n          command: [/usr/local/bin/deploy, app]",
+        "          type: webhook\n          url: http://hooks.example.com/deploy\n          secret_env: 9INVALID\n          timeout_secs: 0",
+    );
+    assert_eq!(
+        invalid_paths(&bad),
+        [
+            "projects.app.environments.prod.target.url",
+            "projects.app.environments.prod.target.secret_env",
+            "projects.app.environments.prod.target.timeout_secs",
+        ]
+    );
+}
