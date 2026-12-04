@@ -46,8 +46,11 @@ fn digest() -> Digest {
     Digest::parse(DIGEST).expect("digest")
 }
 
+static SCRIPT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 async fn successful_verification_passes_exact_argv() {
+    let _guard = SCRIPT_LOCK.lock().await;
     let binary = fake_cosign("ok", 0, 0);
     let verifier = CosignVerifier::new(binary.clone(), Duration::from_secs(10));
     verifier
@@ -75,6 +78,7 @@ async fn successful_verification_passes_exact_argv() {
 
 #[tokio::test]
 async fn environment_is_scrubbed() {
+    let _guard = SCRIPT_LOCK.lock().await;
     let binary = fake_cosign("env", 0, 0);
     let verifier = CosignVerifier::new(binary.clone(), Duration::from_secs(10));
     verifier
@@ -89,6 +93,7 @@ async fn environment_is_scrubbed() {
 
 #[tokio::test]
 async fn failed_verification_is_an_error_with_stderr() {
+    let _guard = SCRIPT_LOCK.lock().await;
     let binary = fake_cosign("fail", 1, 0);
     let verifier = CosignVerifier::new(binary, Duration::from_secs(10));
     let err = verifier
@@ -106,6 +111,7 @@ async fn failed_verification_is_an_error_with_stderr() {
 
 #[tokio::test]
 async fn slow_verification_times_out() {
+    let _guard = SCRIPT_LOCK.lock().await;
     let binary = fake_cosign("slow", 0, 5);
     let verifier = CosignVerifier::new(binary, Duration::from_millis(200));
     let err = verifier
