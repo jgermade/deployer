@@ -1,0 +1,8 @@
+.git
+.tmp
+target
+RECORD
+ROADMAP
+*.db
+*.db-wal
+*.db-shm

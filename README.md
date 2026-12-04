@@ -67,6 +67,19 @@ and `/bin`, not `PATH`.
   not in the artifact are deleted, and CloudFront is invalidated if configured.
   AWS credentials come from the host (instance role, environment or profile).
 
+- **webhook** — sends a JSON `POST` carrying `image@digest` and `digest` to an
+  `https://` URL, optionally signed with HMAC-SHA256 (`X-Deployer-Signature`)
+  via `secret_env`, with redirects disabled.
+
+## Deployment
+
+- **systemd**: copy the release binary to `/usr/local/bin/deployer`, place your
+  config at `/etc/deployer/deployer.yaml` (and optional secrets in
+  `/etc/deployer/env`), and install [`deploy/deployer.service`](deploy/deployer.service).
+- **Docker**: build with `docker build -t deployer .` and mount `/etc/deployer`
+  (read-only config + cosign binary if needed) and `/var/lib/deployer` (SQLite
+  database).
+
 Repository conventions:
 
 - [`AGENTS.md`](AGENTS.md) and [`STACK.md`](STACK.md) — rules for agents and humans.
