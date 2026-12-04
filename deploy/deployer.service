@@ -1,0 +1,39 @@
+[Unit]
+Description=deployer — OIDC-authenticated, cosign-verifying deploy server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=deployer
+Group=deployer
+WorkingDirectory=/var/lib/deployer
+StateDirectory=deployer
+StateDirectoryMode=0700
+ConfigurationDirectory=deployer
+EnvironmentFile=-/etc/deployer/env
+
+ExecStartPre=/usr/local/bin/deployer check-config /etc/deployer/deployer.yaml
+ExecStart=/usr/local/bin/deployer serve /etc/deployer/deployer.yaml
+
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# Sandboxing & hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/deployer
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
