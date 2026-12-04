@@ -1,0 +1,48 @@
+# deployer — milestones
+
+## Phase 0 — foundations
+
+- Cargo workspace: `core/policy` (pure, no I/O), `core/oidc`, `core/artifact`,
+  `targets/*`, `server` binary.
+- Config schema v0 (YAML), loaded and validated at startup; unknown fields rejected.
+- CI running the `STACK.md` commands.
+
+## Phase 1 — secure core
+
+- **OIDC**: per-issuer JWKS cache with rotation (refetch on unknown `kid`), check
+  `iss`, `aud`, `exp`, `nbf`, max `iat` age; optional `jti` replay cache.
+- **Policy**: match claims (`iss`, `aud`, `sub`, `job_workflow_ref`, …) against the
+  project/environment rules. Tests for every rejection case: wrong `aud`, wrong repo,
+  wrong ref, expired token, unknown project/env.
+- **Artifact**: version must match `version_pattern`; resolve tag → digest once; all
+  later steps use the digest.
+- **cosign**: invoke the `cosign` binary with an argument list
+  (`verify --certificate-identity … --certificate-oidc-issuer …` on `image@digest`).
+- **Audit**: append-only log (claims subset, project, env, version, digest, result,
+  timestamps). Per-(project, env) queue so deploys never overlap.
+- **API**: `POST /deploy`, `GET /deploys/{id}`, `GET /status/{project}/{env}`.
+
+## Phase 2 — targets
+
+Target is a trait; each implementation receives only validated, typed input.
+
+- **compose**: `docker compose pull` / `up -d` pinned to digest.
+- **ssh**: server-held key; destination restricts it with `command=` in
+  `authorized_keys`, so it can only run the deploy script.
+- **s3**: download artifact (cosign-verified blob or signed checksum), sync to
+  bucket, optional CloudFront invalidation. AWS credentials come from the host
+  (instance role), never from CI.
+- **script / webhook**: escape hatch with fixed argv.
+- **k8s/helm**: later, or via GitOps tag bump.
+
+## Phase 3 — later
+
+Rollback from digest history, own approvals, notifications (Slack/webhook),
+status dashboard, pull mode, native Sigstore verification instead of the binary.
+
+## Risks
+
+- JWKS / Sigstore outages block deploys → explicit, logged failure; no fallback
+  that skips verification.
+- Config schema churn → freeze v0 before targets; changes require approval.
+- Dependency footprint (async HTTP, AWS SDK, SSH) → agree the list up front.
