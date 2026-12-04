@@ -24,7 +24,7 @@ pub use github::{
     DeploymentReporter, DeploymentState, DeploymentTarget, GitHubReporter, NoopReporter,
     OptionalGitHubReporter,
 };
-pub use mailer::{Mailer, NoopMailer, OptionalSmtpMailer, SmtpMailer};
+pub use mailer::{Mailer, NoopMailer, OptionalSmtpMailer, SmtpMailer, SmtpSettings};
 pub use notify::{DeployEvent, HttpNotifier, NoopNotifier, Notifier, hmac_sha256_hex};
 
 /// Serializes deploys to one project/environment.
@@ -69,11 +69,13 @@ impl<B: Backends> App<B> {
         notifier: B::Notifier,
         store: Store,
     ) -> Result<Self, String> {
-        let admin = config
-            .admin
-            .as_ref()
-            .map(admin::AdminState::new)
-            .transpose()?;
+        let admin = match config.admin.as_ref() {
+            Some(admin_cfg) => {
+                let has_owner = store.has_owner().map_err(|e| e.to_string())?;
+                Some(admin::AdminState::new(admin_cfg, has_owner)?)
+            }
+            None => None,
+        };
         let tokens = TokenVerifier::new(&config, fetcher);
         Ok(Self {
             config: Arc::new(config),
@@ -89,6 +91,11 @@ impl<B: Backends> App<B> {
             github_webhook_secret: None,
             locks: std::sync::Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Returns the one-time setup token when the admin panel is in first-boot setup mode.
+    pub fn setup_token(&self) -> Option<String> {
+        self.admin.as_ref().and_then(admin::AdminState::setup_token)
     }
 
     /// Enables `POST /v1/webhooks/github` using the given HMAC-SHA256 shared secret.
