@@ -273,6 +273,7 @@ dependencies = [
  "deployer-config",
  "oci-client",
  "regex",
+ "serde_yaml_ng",
  "thiserror",
  "tokio",
  "tracing",
