@@ -11,7 +11,7 @@
 mod claims;
 
 pub use claims::Claims;
-use deployer_config::{AllowRule, Config, Issuer, Name};
+use deployer_config::{AdminRole, AllowRule, Config, Issuer, Name};
 
 /// Tolerated clock skew between deployer and the token issuer, in seconds.
 pub const CLOCK_SKEW_SECS: u64 = 30;
@@ -146,7 +146,7 @@ fn rule_matches(rule: &AllowRule, claims: &Claims) -> bool {
 pub enum AdminAction<'a> {
     /// View dashboard, deploy history and denial log.
     ViewDashboard,
-    /// List, register, rename or delete the admin's own passkeys.
+    /// List, register, rename or delete the user's own passkeys.
     ManageOwnPasskeys,
     /// Cancel a deploy that is still queued.
     CancelQueuedDeploy {
@@ -158,6 +158,21 @@ pub enum AdminAction<'a> {
         project: &'a str,
         environment: &'a str,
     },
+    /// View, add, update roles, or remove admin panel users.
+    ManageUsers,
+    /// View or update SMTP relay settings.
+    ManageSettings,
+}
+
+impl AdminAction<'_> {
+    /// Minimum role required to perform this action.
+    pub fn required_role(self) -> AdminRole {
+        match self {
+            Self::ViewDashboard | Self::ManageOwnPasskeys => AdminRole::Member,
+            Self::CancelQueuedDeploy { .. } | Self::Rollback { .. } => AdminRole::Admin,
+            Self::ManageUsers | Self::ManageSettings => AdminRole::Owner,
+        }
+    }
 }
 
 /// Positive decision for an admin action.
@@ -165,6 +180,8 @@ pub enum AdminAction<'a> {
 pub struct AdminGrant {
     /// Canonical lowercase admin email.
     pub email: String,
+    /// Role of the authenticated user.
+    pub role: AdminRole,
     /// Canonical project name, when the action targets a project/environment.
     pub project: Option<Name>,
     /// Canonical environment name, when the action targets a project/environment.
@@ -176,10 +193,15 @@ pub struct AdminGrant {
 pub enum AdminDenial {
     #[error("admin panel is not configured")]
     AdminDisabled,
-    #[error("email {0:?} is not an authorized admin")]
+    #[error("email {0:?} is not an authorized user")]
     UnknownAdmin(String),
     #[error("admin session expired")]
     SessionExpired,
+    #[error("role {role:?} cannot perform action requiring {required:?}")]
+    InsufficientRole {
+        role: AdminRole,
+        required: AdminRole,
+    },
     #[error("unknown project {0:?}")]
     UnknownProject(String),
     #[error("unknown environment {0:?}")]
@@ -191,20 +213,23 @@ pub fn normalize_email(email: &str) -> String {
     email.trim().to_ascii_lowercase()
 }
 
-/// Decides whether `email` is allowed to initiate or complete an admin login.
-/// Returns the canonical lowercase email on success.
-pub fn authorize_admin_login(config: &Config, email: &str) -> Result<String, AdminDenial> {
-    let admin = config.admin.as_ref().ok_or(AdminDenial::AdminDisabled)?;
+/// Decides whether `email` (with its looked-up `role`, if any) is allowed to
+/// initiate or complete an admin panel login.
+/// Returns the canonical lowercase email and role on success.
+pub fn authorize_admin_login(
+    config: &Config,
+    email: &str,
+    role: Option<AdminRole>,
+) -> Result<(String, AdminRole), AdminDenial> {
+    if config.admin.is_none() {
+        return Err(AdminDenial::AdminDisabled);
+    }
     let normalized = normalize_email(email);
-    if normalized.is_empty()
-        || !admin
-            .emails
-            .iter()
-            .any(|allowed| allowed.eq_ignore_ascii_case(&normalized))
-    {
+    if normalized.is_empty() {
         return Err(AdminDenial::UnknownAdmin(normalized));
     }
-    Ok(normalized)
+    let role = role.ok_or_else(|| AdminDenial::UnknownAdmin(normalized.clone()))?;
+    Ok((normalized, role))
 }
 
 /// Decides whether an authenticated admin session may perform `action` at time `now`
@@ -212,17 +237,25 @@ pub fn authorize_admin_login(config: &Config, email: &str) -> Result<String, Adm
 pub fn authorize_admin(
     config: &Config,
     email: &str,
+    role: Option<AdminRole>,
     session_expires_at: u64,
     action: AdminAction<'_>,
     now: u64,
 ) -> Result<AdminGrant, AdminDenial> {
-    let canonical_email = authorize_admin_login(config, email)?;
+    let (canonical_email, role) = authorize_admin_login(config, email, role)?;
     if now >= session_expires_at {
         return Err(AdminDenial::SessionExpired);
     }
+    let required = action.required_role();
+    if role < required {
+        return Err(AdminDenial::InsufficientRole { role, required });
+    }
 
     let (project, environment) = match action {
-        AdminAction::ViewDashboard | AdminAction::ManageOwnPasskeys => (None, None),
+        AdminAction::ViewDashboard
+        | AdminAction::ManageOwnPasskeys
+        | AdminAction::ManageUsers
+        | AdminAction::ManageSettings => (None, None),
         AdminAction::CancelQueuedDeploy {
             project,
             environment,
@@ -245,6 +278,7 @@ pub fn authorize_admin(
 
     Ok(AdminGrant {
         email: canonical_email,
+        role,
         project,
         environment,
     })

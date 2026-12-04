@@ -1,8 +1,10 @@
 //! Embedded admin panel mounted at `/` when `admin:` is configured.
 //!
-//! Authentication supports email one-time codes (initial login & recovery) and
-//! WebAuthn passkeys (normal login). Every authorization decision goes through
-//! `deployer-policy`.
+//! When SQLite has no `owner` user yet, the panel starts in interactive setup
+//! mode (`/setup`), guarded by a one-time setup token printed in the terminal.
+//! Once an owner and SMTP relay are verified via email OTP, normal login
+//! supports email OTP and WebAuthn passkeys with three roles (`owner`, `admin`,
+//! `member`). Every authorization decision goes through `deployer-policy`.
 
 mod ui;
 
@@ -18,9 +20,11 @@ use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use deployer_artifact::Digest;
-use deployer_config::AdminConfig;
-use deployer_policy::{AdminAction, authorize_admin, authorize_admin_login};
-use deployer_store::{AdminSession, NewDeploy, Status};
+use deployer_config::{AdminConfig, AdminRole, SmtpTls, is_valid_email};
+use deployer_policy::{
+    AdminAction, AdminDenial, authorize_admin, authorize_admin_login, normalize_email,
+};
+use deployer_store::{AdminSession, NewDeploy, Status, StoreError};
 use rand::RngExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -34,8 +38,8 @@ use webauthn_rs::prelude::{
     WebauthnBuilder,
 };
 
-use crate::admin::ui::EnvironmentSummary;
-use crate::mailer::Mailer;
+use crate::admin::ui::{EnvironmentSummary, SetupView};
+use crate::mailer::{Mailer, SmtpSettings};
 use crate::pipeline::{self, Accepted};
 use crate::{App, Backends, db_time, now};
 
@@ -55,6 +59,23 @@ const CSP_HEADER: &str = "default-src 'none'; script-src 'self'; style-src 'self
 pub(crate) struct AdminState {
     webauthn: Webauthn,
     challenges: Mutex<HashMap<String, PendingChallenge>>,
+    setup: Mutex<SetupState>,
+}
+
+struct SetupState {
+    /// Non-`None` while the server is in first-boot setup mode (no `owner` in SQLite).
+    token: Option<String>,
+    /// Pending SMTP + owner email waiting for 6-digit OTP verification.
+    pending: Option<PendingSetup>,
+}
+
+struct PendingSetup {
+    owner_email: String,
+    smtp: SmtpSettings,
+    code_salt: String,
+    code_hash: String,
+    attempts: i64,
+    expires_at: u64,
 }
 
 enum PendingCeremony {
@@ -75,7 +96,7 @@ struct PendingChallenge {
 }
 
 impl AdminState {
-    pub(crate) fn new(admin: &AdminConfig) -> Result<Self, String> {
+    pub(crate) fn new(admin: &AdminConfig, has_owner: bool) -> Result<Self, String> {
         let origin =
             Url::parse(&admin.public_url).map_err(|e| format!("invalid admin.public_url: {e}"))?;
         let webauthn = WebauthnBuilder::new(admin.rp_id(), &origin)
@@ -83,10 +104,35 @@ impl AdminState {
             .rp_name("deployer")
             .build()
             .map_err(|e| format!("cannot build WebAuthn engine: {e}"))?;
+        let token = if has_owner {
+            None
+        } else {
+            Some(random_token_b64url(24))
+        };
         Ok(Self {
             webauthn,
             challenges: Mutex::new(HashMap::new()),
+            setup: Mutex::new(SetupState {
+                token,
+                pending: None,
+            }),
         })
+    }
+
+    pub(crate) fn setup_token(&self) -> Option<String> {
+        self.setup
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .token
+            .clone()
+    }
+
+    pub(crate) fn is_setup_mode(&self) -> bool {
+        self.setup
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .token
+            .is_some()
     }
 
     fn insert_challenge(
@@ -124,6 +170,9 @@ pub(crate) fn router<B: Backends>() -> Router<Arc<App<B>>> {
     Router::new()
         .route("/assets/admin.css", get(asset_css))
         .route("/assets/admin.js", get(asset_js))
+        .route("/setup", get(setup_get::<B>))
+        .route("/setup/start", post(setup_start::<B>))
+        .route("/setup/verify", post(setup_verify::<B>))
         .route("/", get(dashboard::<B>))
         .route("/login", get(login_get::<B>))
         .route("/auth/otp/request", post(otp_request::<B>))
@@ -144,6 +193,12 @@ pub(crate) fn router<B: Backends>() -> Router<Arc<App<B>>> {
         .route("/passkeys/{id}/delete", post(passkey_delete::<B>))
         .route("/deploys/{id}/cancel", post(cancel_deploy::<B>))
         .route("/deploys/{id}/rollback", post(rollback_deploy::<B>))
+        .route("/users", get(users_get::<B>))
+        .route("/users/add", post(users_add::<B>))
+        .route("/users/role", post(users_role::<B>))
+        .route("/users/delete", post(users_delete::<B>))
+        .route("/settings", get(settings_get::<B>))
+        .route("/settings/smtp", post(settings_smtp_post::<B>))
 }
 
 // --- Security headers & response helpers -----------------------------------
@@ -178,6 +233,10 @@ fn json_error(status: StatusCode, message: &str) -> Response {
     with_security_headers((status, Json(json!({ "error": message }))).into_response())
 }
 
+fn forbidden_response(message: &str) -> Response {
+    with_security_headers((StatusCode::FORBIDDEN, message.to_owned()).into_response())
+}
+
 fn redirect_with_query(path: &str, key: &str, value: &str) -> Response {
     let encoded: String = url::form_urlencoded::Serializer::new(String::new())
         .append_pair(key, value)
@@ -207,7 +266,7 @@ async fn asset_js() -> Response {
     res
 }
 
-// --- Crypto, cookie & CSRF helpers -----------------------------------------
+// --- Crypto, cookie, SMTP & session helpers --------------------------------
 
 fn random_token_b64url(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
@@ -269,20 +328,74 @@ fn clear_session_cookie(is_https: bool) -> String {
     format!("{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{secure}")
 }
 
-async fn load_valid_session<B: Backends>(
+fn is_setup_mode<B: Backends>(app: &App<B>) -> bool {
+    app.admin.as_ref().is_some_and(AdminState::is_setup_mode)
+}
+
+struct AuthSession {
+    session: AdminSession,
+    role: AdminRole,
+}
+
+enum SessionAuth {
+    Ok(AuthSession),
+    Unauthenticated,
+    Forbidden,
+}
+
+async fn lookup_user_role<B: Backends>(app: &App<B>, email: &str) -> Option<AdminRole> {
+    let normalized = normalize_email(email);
+    if normalized.is_empty() {
+        return None;
+    }
+    app.with_store(move |s| s.get_admin_user(&normalized))
+        .await
+        .ok()
+        .flatten()
+        .map(|u| u.role)
+}
+
+async fn load_session_for<B: Backends>(
     app: &App<B>,
     headers: &HeaderMap,
     action: AdminAction<'_>,
-) -> Option<AdminSession> {
-    let raw_token = extract_session_cookie(headers)?;
+) -> SessionAuth {
+    let Some(raw_token) = extract_session_cookie(headers) else {
+        return SessionAuth::Unauthenticated;
+    };
     let token_hash = sha256_hex(raw_token.as_bytes());
-    let session = app
+    let Ok(Some(session)) = app
         .with_store(move |s| s.get_admin_session(&token_hash))
         .await
-        .ok()??;
+    else {
+        return SessionAuth::Unauthenticated;
+    };
+    let role = lookup_user_role(app, &session.email).await;
     let expires_at = u64::try_from(session.expires_at).unwrap_or(0);
-    authorize_admin(&app.config, &session.email, expires_at, action, now()).ok()?;
-    Some(session)
+    match authorize_admin(&app.config, &session.email, role, expires_at, action, now()) {
+        Ok(grant) => SessionAuth::Ok(AuthSession {
+            session,
+            role: grant.role,
+        }),
+        Err(AdminDenial::InsufficientRole { .. }) => SessionAuth::Forbidden,
+        Err(_) => SessionAuth::Unauthenticated,
+    }
+}
+
+async fn load_smtp_settings<B: Backends>(app: &App<B>) -> Result<Option<SmtpSettings>, String> {
+    if let Some(raw) = app
+        .with_store(|s| s.get_admin_setting("smtp"))
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        let settings: SmtpSettings =
+            serde_json::from_str(&raw).map_err(|e| format!("corrupt SMTP settings in DB: {e}"))?;
+        return Ok(Some(settings));
+    }
+    if let Some(cfg) = app.config.admin.as_ref().and_then(|a| a.smtp.as_ref()) {
+        return Ok(Some(SmtpSettings::from_config(cfg)?));
+    }
+    Ok(None)
 }
 
 async fn create_session_and_cookie<B: Backends>(
@@ -327,6 +440,24 @@ fn validate_passkey_name(raw: &str) -> Result<String, &'static str> {
     Ok(trimmed.to_owned())
 }
 
+fn parse_smtp_tls(raw: &str) -> Result<SmtpTls, &'static str> {
+    match raw.trim() {
+        "starttls" => Ok(SmtpTls::Starttls),
+        "tls" => Ok(SmtpTls::Tls),
+        "none" => Ok(SmtpTls::None),
+        _ => Err("Invalid SMTP TLS mode."),
+    }
+}
+
+fn non_empty_trimmed(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        None
+    } else {
+        Some(t.to_owned())
+    }
+}
+
 // --- Query & form types ----------------------------------------------------
 
 #[derive(Debug, Default, Deserialize)]
@@ -334,6 +465,25 @@ struct FlashQuery {
     msg: Option<String>,
     err: Option<String>,
     email: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SetupStartForm {
+    setup_token: String,
+    owner_email: String,
+    smtp_host: String,
+    smtp_port: String,
+    smtp_from: String,
+    smtp_tls: String,
+    #[serde(default)]
+    smtp_username: String,
+    #[serde(default)]
+    smtp_password: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SetupVerifyForm {
+    code: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -356,6 +506,32 @@ struct CsrfForm {
 struct RenamePasskeyForm {
     csrf_token: String,
     name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct UserRoleForm {
+    csrf_token: String,
+    email: String,
+    role: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct UserDeleteForm {
+    csrf_token: String,
+    email: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SmtpSettingsForm {
+    csrf_token: String,
+    smtp_host: String,
+    smtp_port: String,
+    smtp_from: String,
+    smtp_tls: String,
+    #[serde(default)]
+    smtp_username: String,
+    #[serde(default)]
+    smtp_password: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -388,6 +564,257 @@ struct PasskeyRegisterFinishRequest {
     credential: RegisterPublicKeyCredential,
 }
 
+// --- Handlers: initial setup -----------------------------------------------
+
+async fn setup_get<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    Query(query): Query<FlashQuery>,
+) -> Response {
+    let Some(admin_state) = app.admin.as_ref() else {
+        return with_security_headers((StatusCode::NOT_FOUND, "not found").into_response());
+    };
+    if !admin_state.is_setup_mode() {
+        return with_security_headers(Redirect::to("/").into_response());
+    }
+
+    let now_secs = now();
+    let (pending_email, pending_smtp) = {
+        let mut guard = admin_state.setup.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = &guard.pending
+            && p.expires_at <= now_secs
+        {
+            guard.pending = None;
+        }
+        match &guard.pending {
+            Some(p) => (Some(p.owner_email.clone()), Some(p.smtp.clone())),
+            None => (None, None),
+        }
+    };
+
+    let yaml_smtp = app.config.admin.as_ref().and_then(|a| a.smtp.as_ref());
+    let smtp_host = pending_smtp
+        .as_ref()
+        .map(|s| s.host.clone())
+        .or_else(|| yaml_smtp.map(|s| s.host.clone()))
+        .unwrap_or_default();
+    let smtp_port = pending_smtp
+        .as_ref()
+        .map(|s| s.port)
+        .or_else(|| yaml_smtp.map(|s| s.port))
+        .unwrap_or(587);
+    let smtp_from = pending_smtp
+        .as_ref()
+        .map(|s| s.from.clone())
+        .or_else(|| yaml_smtp.map(|s| s.from.clone()))
+        .unwrap_or_default();
+    let smtp_username = pending_smtp
+        .as_ref()
+        .and_then(|s| s.username.clone())
+        .or_else(|| yaml_smtp.and_then(|s| s.username.clone()))
+        .unwrap_or_default();
+    let smtp_tls = pending_smtp
+        .as_ref()
+        .map(|s| s.tls)
+        .or_else(|| yaml_smtp.map(|s| s.tls))
+        .unwrap_or(SmtpTls::Starttls);
+    let owner_email = pending_email.as_deref().unwrap_or("");
+
+    html_response(ui::setup_page(&SetupView {
+        pending_email: pending_email.as_deref(),
+        owner_email,
+        smtp_host: &smtp_host,
+        smtp_port,
+        smtp_from: &smtp_from,
+        smtp_username: &smtp_username,
+        smtp_tls,
+        msg: query.msg.as_deref(),
+        err: query.err.as_deref(),
+    }))
+}
+
+async fn setup_start<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    Form(form): Form<SetupStartForm>,
+) -> Response {
+    let Some(admin_state) = app.admin.as_ref() else {
+        return with_security_headers((StatusCode::NOT_FOUND, "not found").into_response());
+    };
+    let Some(expected_token) = admin_state.setup_token() else {
+        return with_security_headers(Redirect::to("/").into_response());
+    };
+    if !constant_time_eq(form.setup_token.trim(), &expected_token) {
+        tracing::warn!("invalid setup token submitted");
+        return redirect_with_query("/setup", "err", "Invalid setup token.");
+    }
+
+    let owner_email = normalize_email(&form.owner_email);
+    if !is_valid_email(&owner_email) {
+        return redirect_with_query(
+            "/setup",
+            "err",
+            "Owner email must be a valid email address.",
+        );
+    }
+
+    let port: u16 = match form.smtp_port.trim().parse() {
+        Ok(p) if p > 0 => p,
+        _ => return redirect_with_query("/setup", "err", "SMTP port must be between 1 and 65535."),
+    };
+    let tls = match parse_smtp_tls(&form.smtp_tls) {
+        Ok(t) => t,
+        Err(msg) => return redirect_with_query("/setup", "err", msg),
+    };
+    let smtp = SmtpSettings {
+        host: form.smtp_host.trim().to_owned(),
+        port,
+        from: form.smtp_from.trim().to_owned(),
+        username: non_empty_trimmed(&form.smtp_username),
+        password: if form.smtp_password.is_empty() {
+            None
+        } else {
+            Some(form.smtp_password)
+        },
+        tls,
+    };
+    if let Err(msg) = smtp.validate() {
+        return redirect_with_query("/setup", "err", &msg);
+    }
+
+    let code = generate_otp_code();
+    let salt = random_hex(16);
+    let code_hash = hash_otp(&salt, &owner_email, &code);
+    if let Err(e) = app
+        .mailer
+        .send_otp(&smtp, &owner_email, &code, OTP_TTL_SECS / 60)
+        .await
+    {
+        tracing::warn!(error = %e, email = %owner_email, "setup SMTP test delivery failed");
+        return redirect_with_query("/setup", "err", &format!("SMTP delivery failed: {e}"));
+    }
+
+    let now_secs = now();
+    {
+        let mut guard = admin_state.setup.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.token.is_none() {
+            return with_security_headers(Redirect::to("/").into_response());
+        }
+        guard.pending = Some(PendingSetup {
+            owner_email: owner_email.clone(),
+            smtp,
+            code_salt: salt,
+            code_hash,
+            attempts: 0,
+            expires_at: now_secs.saturating_add(OTP_TTL_SECS),
+        });
+    }
+
+    tracing::info!(email = %owner_email, "setup verification OTP sent");
+    redirect_with_query(
+        "/setup",
+        "msg",
+        "Verification code sent. Enter the 6-digit code above to complete setup.",
+    )
+}
+
+async fn setup_verify<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    Form(form): Form<SetupVerifyForm>,
+) -> Response {
+    let Some(admin_state) = app.admin.as_ref() else {
+        return with_security_headers((StatusCode::NOT_FOUND, "not found").into_response());
+    };
+    if !admin_state.is_setup_mode() {
+        return with_security_headers(Redirect::to("/").into_response());
+    }
+
+    let invalid = "Invalid or expired verification code.";
+    let code = form.code.trim();
+    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return redirect_with_query("/setup", "err", invalid);
+    }
+
+    let now_secs = now();
+    let verified = {
+        let mut guard = admin_state.setup.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.token.is_none() {
+            return with_security_headers(Redirect::to("/").into_response());
+        }
+        let Some(pending) = guard.pending.as_mut() else {
+            return redirect_with_query(
+                "/setup",
+                "err",
+                "Start setup first to receive a verification code.",
+            );
+        };
+        if pending.expires_at <= now_secs || pending.attempts >= MAX_OTP_ATTEMPTS {
+            guard.pending = None;
+            return redirect_with_query("/setup", "err", invalid);
+        }
+        let candidate_hash = hash_otp(&pending.code_salt, &pending.owner_email, code);
+        if !constant_time_eq(&candidate_hash, &pending.code_hash) {
+            pending.attempts += 1;
+            if pending.attempts >= MAX_OTP_ATTEMPTS {
+                guard.pending = None;
+            }
+            return redirect_with_query("/setup", "err", invalid);
+        }
+        (pending.owner_email.clone(), pending.smtp.clone())
+    };
+
+    let (owner_email, smtp) = verified;
+    let smtp_json = match serde_json::to_string(&smtp) {
+        Ok(j) => j,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot serialize SMTP settings");
+            return redirect_with_query("/setup", "err", "Internal error.");
+        }
+    };
+    let owner_for_store = owner_email.clone();
+    match app
+        .with_store(move |s| {
+            s.complete_initial_setup(&owner_for_store, &smtp_json, db_time(now_secs))
+        })
+        .await
+    {
+        Ok(()) => {}
+        Err(StoreError::SetupAlreadyCompleted) => {
+            let mut guard = admin_state.setup.lock().unwrap_or_else(|e| e.into_inner());
+            guard.token = None;
+            guard.pending = None;
+            return with_security_headers(Redirect::to("/login").into_response());
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "cannot persist initial setup");
+            return redirect_with_query("/setup", "err", "Internal error.");
+        }
+    }
+
+    {
+        let mut guard = admin_state.setup.lock().unwrap_or_else(|e| e.into_inner());
+        guard.token = None;
+        guard.pending = None;
+    }
+
+    let cookie = match create_session_and_cookie(&app, &owner_email).await {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot create owner session after setup");
+            return with_security_headers(Redirect::to("/login").into_response());
+        }
+    };
+
+    tracing::info!(email = %owner_email, "initial setup completed; owner created");
+    let mut res = (
+        StatusCode::SEE_OTHER,
+        [(LOCATION, "/?msg=Setup+completed.")],
+    )
+        .into_response();
+    if let Ok(val) = HeaderValue::from_str(&cookie) {
+        res.headers_mut().insert(SET_COOKIE, val);
+    }
+    with_security_headers(res)
+}
+
 // --- Handlers: login & OTP -------------------------------------------------
 
 async fn login_get<B: Backends>(
@@ -395,10 +822,13 @@ async fn login_get<B: Backends>(
     headers: HeaderMap,
     Query(query): Query<FlashQuery>,
 ) -> Response {
-    if load_valid_session(&app, &headers, AdminAction::ViewDashboard)
-        .await
-        .is_some()
-    {
+    if is_setup_mode(&app) {
+        return with_security_headers(Redirect::to("/setup").into_response());
+    }
+    if matches!(
+        load_session_for(&app, &headers, AdminAction::ViewDashboard).await,
+        SessionAuth::Ok(_)
+    ) {
         return with_security_headers(Redirect::to("/").into_response());
     }
     html_response(ui::login_page(
@@ -412,10 +842,26 @@ async fn otp_request<B: Backends>(
     State(app): State<Arc<App<B>>>,
     Form(form): Form<OtpRequestForm>,
 ) -> Response {
+    if is_setup_mode(&app) {
+        return with_security_headers(Redirect::to("/setup").into_response());
+    }
     let generic_msg = "If that email is authorized, a 6-digit sign-in code has been sent.";
-    let Ok(canonical_email) = authorize_admin_login(&app.config, &form.email) else {
+    let role = lookup_user_role(&app, &form.email).await;
+    let Ok((canonical_email, _)) = authorize_admin_login(&app.config, &form.email, role) else {
         tracing::info!("admin OTP requested for unauthorized email");
         return redirect_with_query("/login", "msg", generic_msg);
+    };
+
+    let smtp = match load_smtp_settings(&app).await {
+        Ok(Some(smtp)) => smtp,
+        Ok(None) => {
+            tracing::error!("no SMTP settings configured for OTP delivery");
+            return redirect_with_query("/login", "err", "SMTP is not configured.");
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "cannot load SMTP settings");
+            return redirect_with_query("/login", "err", "Unable to deliver sign-in email.");
+        }
     };
 
     let code = generate_otp_code();
@@ -442,7 +888,7 @@ async fn otp_request<B: Backends>(
 
     if let Err(e) = app
         .mailer
-        .send_otp(&canonical_email, &code, OTP_TTL_SECS / 60)
+        .send_otp(&smtp, &canonical_email, &code, OTP_TTL_SECS / 60)
         .await
     {
         tracing::error!(error = %e, email = %canonical_email, "cannot send admin OTP email");
@@ -461,8 +907,12 @@ async fn otp_verify<B: Backends>(
     State(app): State<Arc<App<B>>>,
     Form(form): Form<OtpVerifyForm>,
 ) -> Response {
+    if is_setup_mode(&app) {
+        return with_security_headers(Redirect::to("/setup").into_response());
+    }
     let invalid = "Invalid or expired sign-in code.";
-    let Ok(canonical_email) = authorize_admin_login(&app.config, &form.email) else {
+    let role = lookup_user_role(&app, &form.email).await;
+    let Ok((canonical_email, _)) = authorize_admin_login(&app.config, &form.email, role) else {
         tracing::info!("admin OTP verify attempted for unauthorized email");
         return redirect_with_query("/login", "err", invalid);
     };
@@ -543,9 +993,7 @@ async fn logout<B: Backends>(
         let lookup = token_hash.clone();
         if let Ok(Some(session)) = app.with_store(move |s| s.get_admin_session(&lookup)).await {
             if !constant_time_eq(&form.csrf_token, &session.csrf_token) {
-                return with_security_headers(
-                    (StatusCode::FORBIDDEN, "invalid CSRF token").into_response(),
-                );
+                return forbidden_response("invalid CSRF token");
             }
             let _ = app
                 .with_store(move |s| s.delete_admin_session(&token_hash))
@@ -569,7 +1017,11 @@ async fn passkey_login_start<B: Backends>(
     let Some(admin_state) = app.admin.as_ref() else {
         return json_error(StatusCode::NOT_FOUND, "admin panel is disabled");
     };
-    let Ok(canonical_email) = authorize_admin_login(&app.config, &req.email) else {
+    if admin_state.is_setup_mode() {
+        return json_error(StatusCode::CONFLICT, "initial setup is required");
+    }
+    let role = lookup_user_role(&app, &req.email).await;
+    let Ok((canonical_email, _)) = authorize_admin_login(&app.config, &req.email, role) else {
         return json_error(StatusCode::UNAUTHORIZED, "passkey sign-in unavailable");
     };
 
@@ -646,7 +1098,8 @@ async fn passkey_login_finish<B: Backends>(
     };
 
     // Re-check policy at completion time.
-    let Ok(canonical_email) = authorize_admin_login(&app.config, &email) else {
+    let role = lookup_user_role(&app, &email).await;
+    let Ok((canonical_email, _)) = authorize_admin_login(&app.config, &email, role) else {
         return json_error(StatusCode::FORBIDDEN, "forbidden");
     };
 
@@ -702,8 +1155,15 @@ async fn dashboard<B: Backends>(
     headers: HeaderMap,
     Query(query): Query<FlashQuery>,
 ) -> Response {
-    let Some(session) = load_valid_session(&app, &headers, AdminAction::ViewDashboard).await else {
-        return with_security_headers(Redirect::to("/login").into_response());
+    if is_setup_mode(&app) {
+        return with_security_headers(Redirect::to("/setup").into_response());
+    }
+    let auth = match load_session_for(&app, &headers, AdminAction::ViewDashboard).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return with_security_headers(Redirect::to("/login").into_response());
+        }
+        SessionAuth::Forbidden => return forbidden_response("forbidden"),
     };
 
     let env_keys: Vec<(String, String)> = app
@@ -716,7 +1176,7 @@ async fn dashboard<B: Backends>(
                 .map(move |env| (project.to_string(), env.to_string()))
         })
         .collect();
-    let email = session.email.clone();
+    let email = auth.session.email.clone();
 
     let data = app
         .with_store(move |s| {
@@ -747,8 +1207,9 @@ async fn dashboard<B: Backends>(
     };
 
     html_response(ui::dashboard_page(&ui::DashboardView {
-        email: &session.email,
-        csrf_token: &session.csrf_token,
+        email: &auth.session.email,
+        role: auth.role,
+        csrf_token: &auth.session.csrf_token,
         environments: &environments,
         deploys: &deploys,
         denials: &denials,
@@ -764,13 +1225,15 @@ async fn cancel_deploy<B: Backends>(
     Path(id): Path<i64>,
     Form(form): Form<CsrfForm>,
 ) -> Response {
-    let Some(session) = load_valid_session(&app, &headers, AdminAction::ViewDashboard).await else {
-        return with_security_headers(Redirect::to("/login").into_response());
+    let auth = match load_session_for(&app, &headers, AdminAction::ViewDashboard).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return with_security_headers(Redirect::to("/login").into_response());
+        }
+        SessionAuth::Forbidden => return forbidden_response("forbidden"),
     };
-    if !constant_time_eq(&form.csrf_token, &session.csrf_token) {
-        return with_security_headers(
-            (StatusCode::FORBIDDEN, "invalid CSRF token").into_response(),
-        );
+    if !constant_time_eq(&form.csrf_token, &auth.session.csrf_token) {
+        return forbidden_response("invalid CSRF token");
     }
 
     let deploy = match app.with_store(move |s| s.get(id)).await {
@@ -782,10 +1245,11 @@ async fn cancel_deploy<B: Backends>(
         }
     };
 
-    let expires_at = u64::try_from(session.expires_at).unwrap_or(0);
+    let expires_at = u64::try_from(auth.session.expires_at).unwrap_or(0);
     if let Err(denial) = authorize_admin(
         &app.config,
-        &session.email,
+        &auth.session.email,
+        Some(auth.role),
         expires_at,
         AdminAction::CancelQueuedDeploy {
             project: &deploy.project,
@@ -793,18 +1257,21 @@ async fn cancel_deploy<B: Backends>(
         },
         now(),
     ) {
-        tracing::warn!(email = %session.email, deploy = id, reason = %denial, "admin cancel denied");
-        return redirect_with_query("/", "err", "Action not permitted.");
+        tracing::warn!(email = %auth.session.email, deploy = id, reason = %denial, "admin cancel denied");
+        return match denial {
+            AdminDenial::InsufficientRole { .. } => forbidden_response("insufficient role"),
+            _ => redirect_with_query("/", "err", "Action not permitted."),
+        };
     }
 
-    let reason = format!("canceled by {}", session.email);
+    let reason = format!("canceled by {}", auth.session.email);
     let now_secs = now();
     match app
         .with_store(move |s| s.cancel_queued(id, &reason, db_time(now_secs)))
         .await
     {
         Ok(true) => {
-            tracing::info!(deploy = id, email = %session.email, "queued deploy canceled by admin");
+            tracing::info!(deploy = id, email = %auth.session.email, "queued deploy canceled by admin");
             redirect_with_query("/", "msg", &format!("Deploy #{id} canceled."))
         }
         Ok(false) => redirect_with_query(
@@ -825,13 +1292,15 @@ async fn rollback_deploy<B: Backends>(
     Path(source_id): Path<i64>,
     Form(form): Form<CsrfForm>,
 ) -> Response {
-    let Some(session) = load_valid_session(&app, &headers, AdminAction::ViewDashboard).await else {
-        return with_security_headers(Redirect::to("/login").into_response());
+    let auth = match load_session_for(&app, &headers, AdminAction::ViewDashboard).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return with_security_headers(Redirect::to("/login").into_response());
+        }
+        SessionAuth::Forbidden => return forbidden_response("forbidden"),
     };
-    if !constant_time_eq(&form.csrf_token, &session.csrf_token) {
-        return with_security_headers(
-            (StatusCode::FORBIDDEN, "invalid CSRF token").into_response(),
-        );
+    if !constant_time_eq(&form.csrf_token, &auth.session.csrf_token) {
+        return forbidden_response("invalid CSRF token");
     }
 
     let source = match app.with_store(move |s| s.get(source_id)).await {
@@ -858,10 +1327,11 @@ async fn rollback_deploy<B: Backends>(
     };
 
     let now_secs = now();
-    let expires_at = u64::try_from(session.expires_at).unwrap_or(0);
+    let expires_at = u64::try_from(auth.session.expires_at).unwrap_or(0);
     let grant = match authorize_admin(
         &app.config,
-        &session.email,
+        &auth.session.email,
+        Some(auth.role),
         expires_at,
         AdminAction::Rollback {
             project: &source.project,
@@ -871,8 +1341,11 @@ async fn rollback_deploy<B: Backends>(
     ) {
         Ok(grant) => grant,
         Err(denial) => {
-            tracing::warn!(email = %session.email, source_deploy = source_id, reason = %denial, "admin rollback denied");
-            return redirect_with_query("/", "err", "Action not permitted.");
+            tracing::warn!(email = %auth.session.email, source_deploy = source_id, reason = %denial, "admin rollback denied");
+            return match denial {
+                AdminDenial::InsufficientRole { .. } => forbidden_response("insufficient role"),
+                _ => redirect_with_query("/", "err", "Action not permitted."),
+            };
         }
     };
 
@@ -952,6 +1425,291 @@ async fn rollback_deploy<B: Backends>(
     )
 }
 
+// --- Handlers: user management (Owner only) --------------------------------
+
+async fn users_get<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Query(query): Query<FlashQuery>,
+) -> Response {
+    if is_setup_mode(&app) {
+        return with_security_headers(Redirect::to("/setup").into_response());
+    }
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageUsers).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return with_security_headers(Redirect::to("/login").into_response());
+        }
+        SessionAuth::Forbidden => return forbidden_response("owner role required"),
+    };
+
+    let users = match app
+        .with_store(deployer_store::Store::list_admin_users)
+        .await
+    {
+        Ok(list) => list,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot list admin users");
+            return with_security_headers(
+                (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response(),
+            );
+        }
+    };
+
+    html_response(ui::users_page(
+        &auth.session.email,
+        auth.role,
+        &auth.session.csrf_token,
+        &users,
+        query.msg.as_deref(),
+        query.err.as_deref(),
+    ))
+}
+
+async fn users_add<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Form(form): Form<UserRoleForm>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageUsers).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return with_security_headers(Redirect::to("/login").into_response());
+        }
+        SessionAuth::Forbidden => return forbidden_response("owner role required"),
+    };
+    if !constant_time_eq(&form.csrf_token, &auth.session.csrf_token) {
+        return forbidden_response("invalid CSRF token");
+    }
+
+    let email = normalize_email(&form.email);
+    if !is_valid_email(&email) {
+        return redirect_with_query("/users", "err", "Enter a valid email address.");
+    }
+    let Some(role) = AdminRole::parse(form.role.trim()) else {
+        return redirect_with_query("/users", "err", "Invalid role.");
+    };
+
+    let actor = auth.session.email.clone();
+    let email_for_store = email.clone();
+    let now_secs = now();
+    match app
+        .with_store(move |s| {
+            s.upsert_admin_user(&email_for_store, role, Some(&actor), db_time(now_secs))
+        })
+        .await
+    {
+        Ok(()) => {
+            tracing::info!(actor = %auth.session.email, target = %email, role = role.as_str(), "admin user added/updated");
+            redirect_with_query(
+                "/users",
+                "msg",
+                &format!("Saved {email} as {}.", role.as_str()),
+            )
+        }
+        Err(StoreError::LastOwner) => {
+            redirect_with_query("/users", "err", "Cannot demote the last remaining owner.")
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "cannot upsert admin user");
+            redirect_with_query("/users", "err", "Internal error.")
+        }
+    }
+}
+
+async fn users_role<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Form(form): Form<UserRoleForm>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageUsers).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return with_security_headers(Redirect::to("/login").into_response());
+        }
+        SessionAuth::Forbidden => return forbidden_response("owner role required"),
+    };
+    if !constant_time_eq(&form.csrf_token, &auth.session.csrf_token) {
+        return forbidden_response("invalid CSRF token");
+    }
+
+    let email = normalize_email(&form.email);
+    let Some(role) = AdminRole::parse(form.role.trim()) else {
+        return redirect_with_query("/users", "err", "Invalid role.");
+    };
+
+    let email_for_store = email.clone();
+    match app
+        .with_store(move |s| s.set_admin_user_role(&email_for_store, role))
+        .await
+    {
+        Ok(()) => {
+            tracing::info!(actor = %auth.session.email, target = %email, role = role.as_str(), "admin user role updated");
+            redirect_with_query(
+                "/users",
+                "msg",
+                &format!("Updated {email} to {}.", role.as_str()),
+            )
+        }
+        Err(StoreError::LastOwner) => {
+            redirect_with_query("/users", "err", "Cannot demote the last remaining owner.")
+        }
+        Err(StoreError::UserNotFound(_)) => redirect_with_query("/users", "err", "User not found."),
+        Err(e) => {
+            tracing::error!(error = %e, "cannot update admin user role");
+            redirect_with_query("/users", "err", "Internal error.")
+        }
+    }
+}
+
+async fn users_delete<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Form(form): Form<UserDeleteForm>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageUsers).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return with_security_headers(Redirect::to("/login").into_response());
+        }
+        SessionAuth::Forbidden => return forbidden_response("owner role required"),
+    };
+    if !constant_time_eq(&form.csrf_token, &auth.session.csrf_token) {
+        return forbidden_response("invalid CSRF token");
+    }
+
+    let email = normalize_email(&form.email);
+    let email_for_store = email.clone();
+    match app
+        .with_store(move |s| s.delete_admin_user(&email_for_store))
+        .await
+    {
+        Ok(()) => {
+            tracing::info!(actor = %auth.session.email, target = %email, "admin user removed");
+            redirect_with_query("/users", "msg", &format!("Removed {email}."))
+        }
+        Err(StoreError::LastOwner) => {
+            redirect_with_query("/users", "err", "Cannot remove the last remaining owner.")
+        }
+        Err(StoreError::UserNotFound(_)) => redirect_with_query("/users", "err", "User not found."),
+        Err(e) => {
+            tracing::error!(error = %e, "cannot remove admin user");
+            redirect_with_query("/users", "err", "Internal error.")
+        }
+    }
+}
+
+// --- Handlers: SMTP settings (Owner only) ----------------------------------
+
+async fn settings_get<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Query(query): Query<FlashQuery>,
+) -> Response {
+    if is_setup_mode(&app) {
+        return with_security_headers(Redirect::to("/setup").into_response());
+    }
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return with_security_headers(Redirect::to("/login").into_response());
+        }
+        SessionAuth::Forbidden => return forbidden_response("owner role required"),
+    };
+
+    let smtp = match load_smtp_settings(&app).await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot load SMTP settings");
+            None
+        }
+    };
+
+    html_response(ui::settings_page(
+        &auth.session.email,
+        auth.role,
+        &auth.session.csrf_token,
+        smtp.as_ref(),
+        query.msg.as_deref(),
+        query.err.as_deref(),
+    ))
+}
+
+async fn settings_smtp_post<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Form(form): Form<SmtpSettingsForm>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return with_security_headers(Redirect::to("/login").into_response());
+        }
+        SessionAuth::Forbidden => return forbidden_response("owner role required"),
+    };
+    if !constant_time_eq(&form.csrf_token, &auth.session.csrf_token) {
+        return forbidden_response("invalid CSRF token");
+    }
+
+    let port: u16 = match form.smtp_port.trim().parse() {
+        Ok(p) if p > 0 => p,
+        _ => {
+            return redirect_with_query(
+                "/settings",
+                "err",
+                "SMTP port must be between 1 and 65535.",
+            );
+        }
+    };
+    let tls = match parse_smtp_tls(&form.smtp_tls) {
+        Ok(t) => t,
+        Err(msg) => return redirect_with_query("/settings", "err", msg),
+    };
+    let username = non_empty_trimmed(&form.smtp_username);
+    let password = if !form.smtp_password.is_empty() {
+        Some(form.smtp_password)
+    } else if username.is_some() {
+        load_smtp_settings(&app)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|existing| existing.password)
+    } else {
+        None
+    };
+
+    let smtp = SmtpSettings {
+        host: form.smtp_host.trim().to_owned(),
+        port,
+        from: form.smtp_from.trim().to_owned(),
+        username,
+        password,
+        tls,
+    };
+    if let Err(msg) = smtp.validate() {
+        return redirect_with_query("/settings", "err", &msg);
+    }
+
+    let smtp_json = match serde_json::to_string(&smtp) {
+        Ok(j) => j,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot serialize SMTP settings");
+            return redirect_with_query("/settings", "err", "Internal error.");
+        }
+    };
+    let now_secs = now();
+    if let Err(e) = app
+        .with_store(move |s| s.set_admin_setting("smtp", &smtp_json, db_time(now_secs)))
+        .await
+    {
+        tracing::error!(error = %e, "cannot persist SMTP settings");
+        return redirect_with_query("/settings", "err", "Internal error.");
+    }
+
+    tracing::info!(actor = %auth.session.email, host = %smtp.host, port = smtp.port, "SMTP settings updated");
+    redirect_with_query("/settings", "msg", "SMTP settings saved.")
+}
+
 // --- Handlers: passkey management ------------------------------------------
 
 async fn passkeys_get<B: Backends>(
@@ -959,12 +1717,18 @@ async fn passkeys_get<B: Backends>(
     headers: HeaderMap,
     Query(query): Query<FlashQuery>,
 ) -> Response {
-    let Some(session) = load_valid_session(&app, &headers, AdminAction::ManageOwnPasskeys).await
-    else {
-        return with_security_headers(Redirect::to("/login").into_response());
+    if is_setup_mode(&app) {
+        return with_security_headers(Redirect::to("/setup").into_response());
+    }
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageOwnPasskeys).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return with_security_headers(Redirect::to("/login").into_response());
+        }
+        SessionAuth::Forbidden => return forbidden_response("forbidden"),
     };
 
-    let email = session.email.clone();
+    let email = auth.session.email.clone();
     let passkeys = match app.with_store(move |s| s.list_admin_passkeys(&email)).await {
         Ok(list) => list,
         Err(e) => {
@@ -976,8 +1740,9 @@ async fn passkeys_get<B: Backends>(
     };
 
     html_response(ui::passkeys_page(
-        &session.email,
-        &session.csrf_token,
+        &auth.session.email,
+        auth.role,
+        &auth.session.csrf_token,
         &passkeys,
         query.msg.as_deref(),
         query.err.as_deref(),
@@ -998,15 +1763,18 @@ async fn passkey_register_start<B: Backends>(
     let Some(admin_state) = app.admin.as_ref() else {
         return json_error(StatusCode::NOT_FOUND, "admin panel is disabled");
     };
-    let Some(session) = load_valid_session(&app, &headers, AdminAction::ManageOwnPasskeys).await
-    else {
-        return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageOwnPasskeys).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "forbidden"),
     };
-    if !check_csrf_header(&headers, &session.csrf_token) {
+    if !check_csrf_header(&headers, &auth.session.csrf_token) {
         return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
     }
 
-    let email_lookup = session.email.clone();
+    let email_lookup = auth.session.email.clone();
     let existing = match app
         .with_store(move |s| s.list_admin_passkeys(&email_lookup))
         .await
@@ -1018,7 +1786,6 @@ async fn passkey_register_start<B: Backends>(
         }
     };
 
-    // Reuse the admin's existing WebAuthn user UUID so multiple passkeys share one user handle.
     let user_uuid = existing
         .first()
         .and_then(|row| Uuid::parse_str(&row.user_uuid).ok())
@@ -1037,8 +1804,8 @@ async fn passkey_register_start<B: Backends>(
 
     let (options, reg_state) = match admin_state.webauthn.start_passkey_registration(
         user_uuid,
-        &session.email,
-        &session.email,
+        &auth.session.email,
+        &auth.session.email,
         exclude,
     ) {
         Ok(pair) => pair,
@@ -1050,7 +1817,7 @@ async fn passkey_register_start<B: Backends>(
 
     let challenge_id = match admin_state.insert_challenge(
         PendingCeremony::Register {
-            email: session.email,
+            email: auth.session.email,
             user_uuid,
             state: reg_state,
         },
@@ -1077,11 +1844,14 @@ async fn passkey_register_finish<B: Backends>(
     let Some(admin_state) = app.admin.as_ref() else {
         return json_error(StatusCode::NOT_FOUND, "admin panel is disabled");
     };
-    let Some(session) = load_valid_session(&app, &headers, AdminAction::ManageOwnPasskeys).await
-    else {
-        return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageOwnPasskeys).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "forbidden"),
     };
-    if !check_csrf_header(&headers, &session.csrf_token) {
+    if !check_csrf_header(&headers, &auth.session.csrf_token) {
         return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
     }
 
@@ -1099,7 +1869,7 @@ async fn passkey_register_finish<B: Backends>(
     else {
         return json_error(StatusCode::BAD_REQUEST, "challenge expired or invalid");
     };
-    if email != session.email {
+    if email != auth.session.email {
         return json_error(StatusCode::FORBIDDEN, "challenge belongs to another user");
     }
 
@@ -1151,20 +1921,21 @@ async fn passkey_rename<B: Backends>(
     Path(id): Path<i64>,
     Form(form): Form<RenamePasskeyForm>,
 ) -> Response {
-    let Some(session) = load_valid_session(&app, &headers, AdminAction::ManageOwnPasskeys).await
-    else {
-        return with_security_headers(Redirect::to("/login").into_response());
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageOwnPasskeys).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return with_security_headers(Redirect::to("/login").into_response());
+        }
+        SessionAuth::Forbidden => return forbidden_response("forbidden"),
     };
-    if !constant_time_eq(&form.csrf_token, &session.csrf_token) {
-        return with_security_headers(
-            (StatusCode::FORBIDDEN, "invalid CSRF token").into_response(),
-        );
+    if !constant_time_eq(&form.csrf_token, &auth.session.csrf_token) {
+        return forbidden_response("invalid CSRF token");
     }
     let name = match validate_passkey_name(&form.name) {
         Ok(n) => n,
         Err(msg) => return redirect_with_query("/passkeys", "err", msg),
     };
-    let email = session.email.clone();
+    let email = auth.session.email.clone();
     match app
         .with_store(move |s| s.rename_admin_passkey(id, &email, &name))
         .await
@@ -1184,22 +1955,23 @@ async fn passkey_delete<B: Backends>(
     Path(id): Path<i64>,
     Form(form): Form<CsrfForm>,
 ) -> Response {
-    let Some(session) = load_valid_session(&app, &headers, AdminAction::ManageOwnPasskeys).await
-    else {
-        return with_security_headers(Redirect::to("/login").into_response());
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageOwnPasskeys).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return with_security_headers(Redirect::to("/login").into_response());
+        }
+        SessionAuth::Forbidden => return forbidden_response("forbidden"),
     };
-    if !constant_time_eq(&form.csrf_token, &session.csrf_token) {
-        return with_security_headers(
-            (StatusCode::FORBIDDEN, "invalid CSRF token").into_response(),
-        );
+    if !constant_time_eq(&form.csrf_token, &auth.session.csrf_token) {
+        return forbidden_response("invalid CSRF token");
     }
-    let email = session.email.clone();
+    let email = auth.session.email.clone();
     match app
         .with_store(move |s| s.delete_admin_passkey(id, &email))
         .await
     {
         Ok(true) => {
-            tracing::info!(passkey = id, email = %session.email, "admin passkey deleted");
+            tracing::info!(passkey = id, email = %auth.session.email, "admin passkey deleted");
             redirect_with_query("/passkeys", "msg", "Passkey deleted.")
         }
         Ok(false) => redirect_with_query("/passkeys", "err", "Passkey not found."),

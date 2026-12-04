@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use deployer::{
-    App, Backends, Job, Mailer, NoopMailer, NoopNotifier, NoopReporter, TargetRunner, router,
+    App, Backends, Job, Mailer, NoopMailer, NoopNotifier, NoopReporter, SmtpSettings, TargetRunner,
+    router,
 };
 use deployer_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
-use deployer_config::{Config, Target};
+use deployer_config::{AdminRole, Config, Target};
 use deployer_oidc::{JwksFetcher, OidcError};
 use deployer_store::{Denial, NewDeploy, Status, Store};
 use jsonwebtoken::jwk::JwkSet;
@@ -151,7 +152,7 @@ impl TargetRunner for RecordingRunner {
 
 #[derive(Default)]
 struct FakeMailer {
-    sent: Mutex<Vec<(String, String)>>,
+    sent: Mutex<Vec<(SmtpSettings, String, String)>>,
 }
 
 impl FakeMailer {
@@ -161,8 +162,16 @@ impl FakeMailer {
             .expect("lock")
             .iter()
             .rev()
-            .find(|(to, _)| to == email)
-            .map(|(_, code)| code.clone())
+            .find(|(_, to, _)| to == email)
+            .map(|(_, _, code)| code.clone())
+    }
+
+    fn last_smtp(&self) -> Option<SmtpSettings> {
+        self.sent
+            .lock()
+            .expect("lock")
+            .last()
+            .map(|(smtp, _, _)| smtp.clone())
     }
 
     fn count(&self) -> usize {
@@ -171,11 +180,20 @@ impl FakeMailer {
 }
 
 impl Mailer for FakeMailer {
-    async fn send_otp(&self, to: &str, code: &str, _expires_minutes: u64) -> Result<(), String> {
+    async fn send_otp(
+        &self,
+        smtp: &SmtpSettings,
+        to: &str,
+        code: &str,
+        _expires_minutes: u64,
+    ) -> Result<(), String> {
+        if smtp.host == "broken.invalid" {
+            return Err("connection refused".into());
+        }
         self.sent
             .lock()
             .expect("lock")
-            .push((to.to_owned(), code.to_owned()));
+            .push((smtp.clone(), to.to_owned(), code.to_owned()));
         Ok(())
     }
 }
@@ -208,7 +226,7 @@ struct AdminHarness {
     app: Arc<App<AdminFakes>>,
 }
 
-async fn start_admin(delay_ms: u64) -> AdminHarness {
+async fn start_admin_with_store(delay_ms: u64, store: Store) -> AdminHarness {
     let app = Arc::new(
         App::<AdminFakes>::new(
             Config::from_yaml(CONFIG_WITH_ADMIN).expect("config"),
@@ -222,7 +240,7 @@ async fn start_admin(delay_ms: u64) -> AdminHarness {
             FakeMailer::default(),
             NoopReporter,
             NoopNotifier,
-            Store::open_in_memory().expect("store"),
+            store,
         )
         .expect("app"),
     );
@@ -241,6 +259,28 @@ async fn start_admin(delay_ms: u64) -> AdminHarness {
         http,
         app,
     }
+}
+
+async fn start_admin(delay_ms: u64) -> AdminHarness {
+    let store = Store::open_in_memory().expect("store");
+    let smtp_json =
+        r#"{"host":"smtp.example.com","port":587,"from":"deployer@example.com","tls":"starttls"}"#;
+    store
+        .complete_initial_setup("ops@example.com", smtp_json, 1)
+        .expect("seed owner");
+    store
+        .upsert_admin_user(
+            "second@example.com",
+            AdminRole::Admin,
+            Some("ops@example.com"),
+            1,
+        )
+        .expect("seed second admin");
+    start_admin_with_store(delay_ms, store).await
+}
+
+async fn start_admin_fresh() -> AdminHarness {
+    start_admin_with_store(0, Store::open_in_memory().expect("store")).await
 }
 
 fn extract_cookie_header(res: &reqwest::Response) -> Option<String> {
@@ -765,5 +805,386 @@ async fn passkey_endpoints_enforce_auth_csrf_and_ownership() {
             .list_admin_passkeys("ops@example.com")
             .expect("list")
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn setup_mode_verifies_token_smtp_and_otp_before_creating_owner() {
+    let h = start_admin_fresh().await;
+
+    // Without an owner in SQLite, setup mode is active and a token was generated.
+    let setup_token = h.app.setup_token().expect("setup token generated");
+    assert!(!setup_token.is_empty());
+
+    // `/` and `/login` redirect to `/setup`.
+    let root = h
+        .http
+        .get(format!("{}/", h.base))
+        .send()
+        .await
+        .expect("get /");
+    assert_eq!(root.status(), StatusCode::SEE_OTHER);
+    assert_eq!(root.headers().get("location").expect("location"), "/setup");
+
+    let login = h
+        .http
+        .get(format!("{}/login", h.base))
+        .send()
+        .await
+        .expect("get /login");
+    assert_eq!(login.status(), StatusCode::SEE_OTHER);
+    assert_eq!(login.headers().get("location").expect("location"), "/setup");
+
+    // GET /setup renders the wizard pre-filled from YAML SMTP defaults.
+    let setup_html = h
+        .http
+        .get(format!("{}/setup", h.base))
+        .send()
+        .await
+        .expect("get /setup")
+        .text()
+        .await
+        .expect("body");
+    assert!(setup_html.contains("Initial setup"));
+    assert!(setup_html.contains("smtp.example.com"));
+
+    // Wrong setup token is rejected without sending any email.
+    let bad_tok = post_form(
+        &h,
+        "/setup/start",
+        None,
+        &[
+            ("setup_token", "wrong-token"),
+            ("owner_email", "boss@example.com"),
+            ("smtp_host", "127.0.0.1"),
+            ("smtp_port", "1025"),
+            ("smtp_from", "deployer@example.com"),
+            ("smtp_tls", "none"),
+        ],
+    )
+    .await;
+    assert_eq!(bad_tok.status(), StatusCode::SEE_OTHER);
+    assert!(
+        bad_tok
+            .headers()
+            .get("location")
+            .expect("location")
+            .to_str()
+            .expect("str")
+            .contains("Invalid+setup+token")
+    );
+    assert_eq!(h.app.mailer.count(), 0);
+
+    // Broken SMTP fails cleanly and keeps setup mode active so user can retry.
+    let bad_smtp = post_form(
+        &h,
+        "/setup/start",
+        None,
+        &[
+            ("setup_token", setup_token.as_str()),
+            ("owner_email", "boss@example.com"),
+            ("smtp_host", "broken.invalid"),
+            ("smtp_port", "1025"),
+            ("smtp_from", "deployer@example.com"),
+            ("smtp_tls", "none"),
+        ],
+    )
+    .await;
+    assert_eq!(bad_smtp.status(), StatusCode::SEE_OTHER);
+    assert!(
+        bad_smtp
+            .headers()
+            .get("location")
+            .expect("location")
+            .to_str()
+            .expect("str")
+            .contains("SMTP+delivery+failed")
+    );
+    assert!(!h.app.store.has_owner().expect("has_owner"));
+
+    // Valid token + working SMTP sends the 6-digit OTP using the candidate SMTP config.
+    let start_ok = post_form(
+        &h,
+        "/setup/start",
+        None,
+        &[
+            ("setup_token", setup_token.as_str()),
+            ("owner_email", "Boss@Example.com"),
+            ("smtp_host", "127.0.0.1"),
+            ("smtp_port", "1025"),
+            ("smtp_from", "noreply@example.com"),
+            ("smtp_tls", "none"),
+        ],
+    )
+    .await;
+    assert_eq!(start_ok.status(), StatusCode::SEE_OTHER);
+    let code = h
+        .app
+        .mailer
+        .last_code("boss@example.com")
+        .expect("setup OTP sent");
+    let used_smtp = h.app.mailer.last_smtp().expect("smtp recorded");
+    assert_eq!(used_smtp.host, "127.0.0.1");
+    assert_eq!(used_smtp.port, 1025);
+    assert_eq!(used_smtp.from, "noreply@example.com");
+    // Still no owner persisted until OTP is verified.
+    assert!(!h.app.store.has_owner().expect("still no owner"));
+
+    // Wrong OTP is rejected.
+    let wrong_code = if code == "000000" { "111111" } else { "000000" };
+    let bad_otp = post_form(&h, "/setup/verify", None, &[("code", wrong_code)]).await;
+    assert_eq!(bad_otp.status(), StatusCode::SEE_OTHER);
+    assert!(!h.app.store.has_owner().expect("still no owner"));
+
+    // Correct OTP persists owner + SMTP, exits setup mode, and signs the owner in.
+    let verify_ok = post_form(&h, "/setup/verify", None, &[("code", code.as_str())]).await;
+    assert_eq!(verify_ok.status(), StatusCode::SEE_OTHER);
+    let cookie = extract_cookie_header(&verify_ok).expect("owner session cookie");
+    assert!(h.app.setup_token().is_none());
+    assert!(h.app.store.has_owner().expect("owner created"));
+    let owner = h
+        .app
+        .store
+        .get_admin_user("boss@example.com")
+        .expect("get owner")
+        .expect("exists");
+    assert_eq!(owner.role, AdminRole::Owner);
+    assert!(
+        h.app
+            .store
+            .get_admin_setting("smtp")
+            .expect("smtp setting")
+            .expect("saved")
+            .contains("noreply@example.com")
+    );
+
+    // After setup, `/setup` redirects to `/`, and the owner's session opens the dashboard.
+    let after_setup = h
+        .http
+        .get(format!("{}/setup", h.base))
+        .send()
+        .await
+        .expect("get /setup after");
+    assert_eq!(after_setup.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        after_setup.headers().get("location").expect("location"),
+        "/"
+    );
+
+    let dash = h
+        .http
+        .get(format!("{}/", h.base))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .expect("get /");
+    assert_eq!(dash.status(), StatusCode::OK);
+    let dash_html = dash.text().await.expect("body");
+    assert!(dash_html.contains("boss@example.com"));
+    assert!(dash_html.contains("/users"));
+    assert!(dash_html.contains("/settings"));
+}
+
+#[tokio::test]
+async fn rbac_enforces_owner_admin_and_member_permissions() {
+    let h = start_admin(0).await;
+
+    // Owner (`ops@example.com`) signs in and adds a `member` via `/users/add`.
+    let (owner_cookie, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
+    let owner_users = h
+        .http
+        .get(format!("{}/users", h.base))
+        .header("cookie", &owner_cookie)
+        .send()
+        .await
+        .expect("get /users");
+    assert_eq!(owner_users.status(), StatusCode::OK);
+
+    let add_member = post_form(
+        &h,
+        "/users/add",
+        Some(&owner_cookie),
+        &[
+            ("csrf_token", owner_csrf.as_str()),
+            ("email", "viewer@example.com"),
+            ("role", "member"),
+        ],
+    )
+    .await;
+    assert_eq!(add_member.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        h.app
+            .store
+            .get_admin_user("viewer@example.com")
+            .expect("get")
+            .expect("exists")
+            .role,
+        AdminRole::Member
+    );
+
+    // Owner cannot remove or demote themselves when they are the last owner.
+    let del_last = post_form(
+        &h,
+        "/users/delete",
+        Some(&owner_cookie),
+        &[
+            ("csrf_token", owner_csrf.as_str()),
+            ("email", "ops@example.com"),
+        ],
+    )
+    .await;
+    assert_eq!(del_last.status(), StatusCode::SEE_OTHER);
+    assert!(
+        del_last
+            .headers()
+            .get("location")
+            .expect("location")
+            .to_str()
+            .expect("str")
+            .contains("last+remaining+owner")
+    );
+    assert!(h.app.store.has_owner().expect("still has owner"));
+
+    // Owner can update SMTP settings via `/settings/smtp`.
+    let update_smtp = post_form(
+        &h,
+        "/settings/smtp",
+        Some(&owner_cookie),
+        &[
+            ("csrf_token", owner_csrf.as_str()),
+            ("smtp_host", "mail.internal"),
+            ("smtp_port", "2525"),
+            ("smtp_from", "deploy@internal.example"),
+            ("smtp_tls", "none"),
+        ],
+    )
+    .await;
+    assert_eq!(update_smtp.status(), StatusCode::SEE_OTHER);
+    assert!(
+        h.app
+            .store
+            .get_admin_setting("smtp")
+            .expect("get")
+            .expect("exists")
+            .contains("mail.internal")
+    );
+
+    // Seed a queued deploy and a succeeded deploy to test cancel/rollback permissions.
+    let queued_id = h
+        .app
+        .store
+        .create_deploy(&NewDeploy {
+            project: "app",
+            environment: "production",
+            version: "v2.0.0",
+            issuer: "github",
+            subject: Some("repo:owner/app"),
+            claims: &json!({}),
+            requested_at: 100,
+        })
+        .expect("queued");
+    let ok_id = h
+        .app
+        .store
+        .create_deploy(&NewDeploy {
+            project: "app",
+            environment: "production",
+            version: "v1.0.0",
+            issuer: "github",
+            subject: Some("repo:owner/app"),
+            claims: &json!({}),
+            requested_at: 90,
+        })
+        .expect("ok");
+    h.app
+        .store
+        .set_digest(ok_id, &digest_for("v1.0.0"))
+        .expect("digest");
+    h.app.store.finish(ok_id, None, 95).expect("finish");
+
+    // `member` (`viewer@example.com`): can view `/` and `/passkeys`, denied (403) on cancel, rollback, `/users`, `/settings`.
+    let (member_cookie, member_csrf) = login_with_otp(&h, "viewer@example.com").await;
+    let member_dash = h
+        .http
+        .get(format!("{}/", h.base))
+        .header("cookie", &member_cookie)
+        .send()
+        .await
+        .expect("member dash");
+    assert_eq!(member_dash.status(), StatusCode::OK);
+    let member_html = member_dash.text().await.expect("body");
+    assert!(!member_html.contains("/users"));
+    assert!(!member_html.contains("/settings"));
+    assert!(!member_html.contains("/cancel"));
+    assert!(!member_html.contains("/rollback"));
+
+    for path in ["/users", "/settings"] {
+        let res = h
+            .http
+            .get(format!("{}{path}", h.base))
+            .header("cookie", &member_cookie)
+            .send()
+            .await
+            .expect("get owner route");
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "member on {path}");
+    }
+    let member_cancel = post_form(
+        &h,
+        &format!("/deploys/{queued_id}/cancel"),
+        Some(&member_cookie),
+        &[("csrf_token", member_csrf.as_str())],
+    )
+    .await;
+    assert_eq!(member_cancel.status(), StatusCode::FORBIDDEN);
+    let member_rollback = post_form(
+        &h,
+        &format!("/deploys/{ok_id}/rollback"),
+        Some(&member_cookie),
+        &[("csrf_token", member_csrf.as_str())],
+    )
+    .await;
+    assert_eq!(member_rollback.status(), StatusCode::FORBIDDEN);
+
+    // `admin` (`second@example.com`): can cancel & rollback, denied (403) on `/users` & `/settings`.
+    let (admin_cookie, admin_csrf) = login_with_otp(&h, "second@example.com").await;
+    let admin_dash = h
+        .http
+        .get(format!("{}/", h.base))
+        .header("cookie", &admin_cookie)
+        .send()
+        .await
+        .expect("admin dash");
+    assert_eq!(admin_dash.status(), StatusCode::OK);
+    let admin_html = admin_dash.text().await.expect("body");
+    assert!(!admin_html.contains("/users"));
+    assert!(!admin_html.contains("/settings"));
+    assert!(admin_html.contains("/cancel"));
+
+    for path in ["/users", "/settings"] {
+        let res = h
+            .http
+            .get(format!("{}{path}", h.base))
+            .header("cookie", &admin_cookie)
+            .send()
+            .await
+            .expect("get owner route");
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "admin on {path}");
+    }
+    let admin_cancel = post_form(
+        &h,
+        &format!("/deploys/{queued_id}/cancel"),
+        Some(&admin_cookie),
+        &[("csrf_token", admin_csrf.as_str())],
+    )
+    .await;
+    assert_eq!(admin_cancel.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        h.app
+            .store
+            .get(queued_id)
+            .expect("get")
+            .expect("exists")
+            .status,
+        Status::Canceled
     );
 }

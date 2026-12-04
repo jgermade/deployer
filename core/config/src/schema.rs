@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::types::{Name, VersionPattern};
 
@@ -123,19 +123,54 @@ fn default_github_api_base() -> String {
     DEFAULT_GITHUB_API_BASE.to_owned()
 }
 
+/// Role of a user in the admin panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdminRole {
+    /// Read-only access to the dashboard and management of own passkeys.
+    Member,
+    /// Member permissions plus operational actions (cancel queued deploys, rollback).
+    Admin,
+    /// Full control: admin permissions plus user management and SMTP settings.
+    Owner,
+}
+
+impl AdminRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Member => "member",
+            Self::Admin => "admin",
+            Self::Owner => "owner",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "member" => Some(Self::Member),
+            "admin" => Some(Self::Admin),
+            "owner" => Some(Self::Owner),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminConfig {
     /// Public origin URL where the admin panel is served (e.g. `https://deploy.example.com`).
     /// Used as the WebAuthn RP origin and RP ID (host), and controls the cookie `Secure` flag.
     pub public_url: String,
-    /// Email addresses allowed to sign in to the admin panel (matched case-insensitively).
+    /// Optional legacy/bootstrap email list (matched case-insensitively).
+    /// When omitted, users are managed in SQLite starting from interactive setup mode.
+    #[serde(default)]
     pub emails: Vec<String>,
     /// Admin session lifetime in seconds. Defaults to 28800 (8 hours).
     #[serde(default = "default_admin_session_ttl_secs")]
     pub session_ttl_secs: u64,
-    /// SMTP relay used to deliver one-time login codes.
-    pub smtp: SmtpConfig,
+    /// Optional default SMTP relay configuration. Can also be configured interactively
+    /// during first-boot setup and stored in SQLite.
+    #[serde(default)]
+    pub smtp: Option<SmtpConfig>,
 }
 
 impl AdminConfig {
@@ -185,7 +220,7 @@ fn default_smtp_port() -> u16 {
     DEFAULT_SMTP_PORT
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SmtpTls {
     #[default]

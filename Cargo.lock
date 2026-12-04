@@ -1144,9 +1144,11 @@ dependencies = [
 name = "deployer-artifact"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "deployer-config",
  "oci-client",
  "regex",
+ "serde_json",
  "serde_yaml_ng",
  "thiserror 2.0.21",
  "tokio",
@@ -1192,6 +1194,7 @@ dependencies = [
 name = "deployer-store"
 version = "0.1.0"
 dependencies = [
+ "deployer-config",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1206,6 +1209,7 @@ dependencies = [
  "aws-sdk-cloudfront",
  "aws-sdk-s3",
  "axum",
+ "deployer-artifact",
  "deployer-config",
  "oci-client",
  "regex",

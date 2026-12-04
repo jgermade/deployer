@@ -5,7 +5,10 @@
 
 use std::fmt::Write as _;
 
-use deployer_store::{AdminPasskeyRecord, DenialRecord, DeployRecord, Status};
+use deployer_config::{AdminRole, SmtpTls};
+use deployer_store::{AdminPasskeyRecord, AdminUser, DenialRecord, DeployRecord, Status};
+
+use crate::mailer::SmtpSettings;
 
 pub(crate) const ADMIN_CSS: &str = r#"
 :root {
@@ -78,6 +81,8 @@ code {
 .topbar-user { color: var(--muted); font-size: 0.9rem; }
 .container { max-width: 1120px; margin: 1.5rem auto; padding: 0 1.25rem; }
 .login-wrap { max-width: 440px; margin: 3rem auto; padding: 0 1rem; }
+.setup-wrap { max-width: 560px; margin: 2.5rem auto; padding: 0 1rem; }
+.form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
 .card {
   background: var(--card);
   border: 1px solid var(--border);
@@ -131,8 +136,11 @@ th { color: var(--muted); font-weight: 600; font-size: 0.82rem; text-transform: 
 .pill-failed { background: var(--err-bg); color: var(--err-fg); }
 .pill-canceled { background: var(--neutral-bg); color: var(--neutral-fg); }
 .pill-active { background: var(--warn-bg); color: var(--warn-fg); }
+.pill-owner { background: var(--ok-bg); color: var(--ok-fg); }
+.pill-admin { background: var(--warn-bg); color: var(--warn-fg); }
+.pill-member { background: var(--neutral-bg); color: var(--neutral-fg); }
 label { display: block; font-size: 0.88rem; font-weight: 600; margin-bottom: 0.3rem; }
-input[type="email"], input[type="text"] {
+input[type="email"], input[type="text"], input[type="password"], input[type="number"], select {
   width: 100%;
   padding: 0.55rem 0.7rem;
   border: 1px solid var(--border);
@@ -143,7 +151,7 @@ input[type="email"], input[type="text"] {
   margin-bottom: 0.75rem;
 }
 .inline-form { display: inline-flex; align-items: center; gap: 0.4rem; margin: 0; }
-.inline-form input[type="text"] { width: auto; min-width: 140px; margin: 0; padding: 0.3rem 0.5rem; font-size: 0.85rem; }
+.inline-form input[type="text"], .inline-form select { width: auto; min-width: 120px; margin: 0; padding: 0.3rem 0.5rem; font-size: 0.85rem; }
 button, .btn {
   display: inline-block;
   padding: 0.5rem 0.9rem;
@@ -419,21 +427,63 @@ fn layout(title: &str, body: &str) -> String {
     )
 }
 
-fn topbar(email: &str, csrf_token: &str) -> String {
+fn role_pill(role: AdminRole) -> &'static str {
+    match role {
+        AdminRole::Owner => "<span class=\"pill pill-owner\">owner</span>",
+        AdminRole::Admin => "<span class=\"pill pill-admin\">admin</span>",
+        AdminRole::Member => "<span class=\"pill pill-member\">member</span>",
+    }
+}
+
+fn tls_options(selected: SmtpTls) -> String {
+    let mut out = String::new();
+    for (val, label, tls) in [
+        ("starttls", "STARTTLS (587)", SmtpTls::Starttls),
+        ("tls", "Implicit TLS (465)", SmtpTls::Tls),
+        ("none", "None (local / Mailpit)", SmtpTls::None),
+    ] {
+        let sel = if tls == selected { " selected" } else { "" };
+        let _ = write!(out, "<option value=\"{val}\"{sel}>{label}</option>");
+    }
+    out
+}
+
+fn role_options(selected: AdminRole) -> String {
+    let mut out = String::new();
+    for (val, label, role) in [
+        ("member", "member", AdminRole::Member),
+        ("admin", "admin", AdminRole::Admin),
+        ("owner", "owner", AdminRole::Owner),
+    ] {
+        let sel = if role == selected { " selected" } else { "" };
+        let _ = write!(out, "<option value=\"{val}\"{sel}>{label}</option>");
+    }
+    out
+}
+
+fn topbar(email: &str, role: AdminRole, csrf_token: &str) -> String {
+    let owner_links = if role == AdminRole::Owner {
+        "<a href=\"/users\">Users</a>\n<a href=\"/settings\">Settings</a>\n"
+    } else {
+        ""
+    };
     format!(
         "<header class=\"topbar\">\n\
            <a class=\"topbar-brand\" href=\"/\">deployer</a>\n\
            <nav class=\"topbar-nav\">\n\
              <a href=\"/\">Dashboard</a>\n\
              <a href=\"/passkeys\">Passkeys</a>\n\
-             <span class=\"topbar-user\">{email}</span>\n\
+             {owner_links}\
+             <span class=\"topbar-user\">{email} {role_badge}</span>\n\
              <form class=\"inline-form\" method=\"post\" action=\"/auth/logout\">\n\
                <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\n\
                <button type=\"submit\" class=\"secondary sm\">Sign out</button>\n\
              </form>\n\
            </nav>\n\
          </header>\n",
+        owner_links = owner_links,
         email = escape_html(email),
+        role_badge = role_pill(role),
         csrf = escape_html(csrf_token)
     )
 }
@@ -452,7 +502,7 @@ pub(crate) fn login_page(
              <p class=\"muted\">Sign in with a passkey or request a one-time code by email.</p>\n\
              {flash}\n\
              <form method=\"post\" action=\"/auth/otp/request\">\n\
-               <label for=\"login-email\">Admin email</label>\n\
+               <label for=\"login-email\">Email</label>\n\
                <input id=\"login-email\" name=\"email\" type=\"email\" required autocomplete=\"username webauthn\" value=\"{email}\" placeholder=\"ops@example.com\">\n\
                <div class=\"row-actions\">\n\
                  <button type=\"button\" id=\"passkey-login-btn\">Sign in with passkey</button>\n\
@@ -463,7 +513,7 @@ pub(crate) fn login_page(
              <hr class=\"divider\">\n\
              <form method=\"post\" action=\"/auth/otp/verify\">\n\
                <h2>Have a one-time code?</h2>\n\
-               <label for=\"otp-email\">Admin email</label>\n\
+               <label for=\"otp-email\">Email</label>\n\
                <input id=\"otp-email\" name=\"email\" type=\"email\" required autocomplete=\"username\" value=\"{email}\" placeholder=\"ops@example.com\">\n\
                <label for=\"otp-code\">6-digit code</label>\n\
                <input id=\"otp-code\" name=\"code\" type=\"text\" required inputmode=\"numeric\" autocomplete=\"one-time-code\" placeholder=\"123456\">\n\
@@ -475,6 +525,94 @@ pub(crate) fn login_page(
     layout("Sign in", &body)
 }
 
+pub(crate) struct SetupView<'a> {
+    pub pending_email: Option<&'a str>,
+    pub owner_email: &'a str,
+    pub smtp_host: &'a str,
+    pub smtp_port: u16,
+    pub smtp_from: &'a str,
+    pub smtp_username: &'a str,
+    pub smtp_tls: SmtpTls,
+    pub msg: Option<&'a str>,
+    pub err: Option<&'a str>,
+}
+
+pub(crate) fn setup_page(view: &SetupView<'_>) -> String {
+    let flash = render_flash(view.msg, view.err);
+    let verify_card = match view.pending_email {
+        Some(email) => format!(
+            "<div class=\"card\">\n\
+               <h2>Step 2: Verify owner email &amp; SMTP</h2>\n\
+               <p class=\"muted\">Enter the 6-digit code sent to <strong>{email}</strong> to confirm SMTP delivery and activate your owner account.</p>\n\
+               <form method=\"post\" action=\"/setup/verify\">\n\
+                 <label for=\"setup-code\">6-digit verification code</label>\n\
+                 <input id=\"setup-code\" name=\"code\" type=\"text\" required inputmode=\"numeric\" autocomplete=\"one-time-code\" placeholder=\"123456\">\n\
+                 <button type=\"submit\">Verify &amp; complete setup</button>\n\
+               </form>\n\
+             </div>\n",
+            email = escape_html(email),
+        ),
+        None => String::new(),
+    };
+
+    let body = format!(
+        "<main class=\"setup-wrap\">\n\
+           {flash}\n\
+           {verify_card}\n\
+           <div class=\"card\">\n\
+             <h1>Initial setup</h1>\n\
+             <p class=\"muted\">No owner account exists yet. Enter the one-time setup token printed in the server terminal, your owner email, and the SMTP relay settings. Deployer will send a 6-digit code to verify SMTP delivery before activating the owner account.</p>\n\
+             <form method=\"post\" action=\"/setup/start\">\n\
+               <label for=\"setup-token\">Setup token (from terminal)</label>\n\
+               <input id=\"setup-token\" name=\"setup_token\" type=\"text\" required autocomplete=\"off\" placeholder=\"Paste token from server logs\">\n\
+               <label for=\"owner-email\">Owner email</label>\n\
+               <input id=\"owner-email\" name=\"owner_email\" type=\"email\" required value=\"{owner_email}\" placeholder=\"owner@example.com\">\n\
+               <hr class=\"divider\">\n\
+               <h2>SMTP settings</h2>\n\
+               <div class=\"form-row\">\n\
+                 <div>\n\
+                   <label for=\"smtp-host\">SMTP host</label>\n\
+                   <input id=\"smtp-host\" name=\"smtp_host\" type=\"text\" required value=\"{host}\" placeholder=\"127.0.0.1\">\n\
+                 </div>\n\
+                 <div>\n\
+                   <label for=\"smtp-port\">SMTP port</label>\n\
+                   <input id=\"smtp-port\" name=\"smtp_port\" type=\"number\" min=\"1\" max=\"65535\" required value=\"{port}\">\n\
+                 </div>\n\
+               </div>\n\
+               <div class=\"form-row\">\n\
+                 <div>\n\
+                   <label for=\"smtp-tls\">TLS mode</label>\n\
+                   <select id=\"smtp-tls\" name=\"smtp_tls\">{tls_opts}</select>\n\
+                 </div>\n\
+                 <div>\n\
+                   <label for=\"smtp-from\">From address</label>\n\
+                   <input id=\"smtp-from\" name=\"smtp_from\" type=\"email\" required value=\"{from}\" placeholder=\"deployer@example.com\">\n\
+                 </div>\n\
+               </div>\n\
+               <div class=\"form-row\">\n\
+                 <div>\n\
+                   <label for=\"smtp-username\">SMTP username (optional)</label>\n\
+                   <input id=\"smtp-username\" name=\"smtp_username\" type=\"text\" autocomplete=\"off\" value=\"{username}\">\n\
+                 </div>\n\
+                 <div>\n\
+                   <label for=\"smtp-password\">SMTP password (optional)</label>\n\
+                   <input id=\"smtp-password\" name=\"smtp_password\" type=\"password\" autocomplete=\"new-password\">\n\
+                 </div>\n\
+               </div>\n\
+               <button type=\"submit\">Send verification code</button>\n\
+             </form>\n\
+           </div>\n\
+         </main>",
+        owner_email = escape_html(view.owner_email),
+        host = escape_html(view.smtp_host),
+        port = view.smtp_port,
+        tls_opts = tls_options(view.smtp_tls),
+        from = escape_html(view.smtp_from),
+        username = escape_html(view.smtp_username),
+    );
+    layout("Setup", &body)
+}
+
 pub(crate) struct EnvironmentSummary {
     pub project: String,
     pub environment: String,
@@ -483,6 +621,7 @@ pub(crate) struct EnvironmentSummary {
 
 pub(crate) struct DashboardView<'a> {
     pub email: &'a str,
+    pub role: AdminRole,
     pub csrf_token: &'a str,
     pub environments: &'a [EnvironmentSummary],
     pub deploys: &'a [DeployRecord],
@@ -495,6 +634,7 @@ pub(crate) struct DashboardView<'a> {
 pub(crate) fn dashboard_page(view: &DashboardView<'_>) -> String {
     let DashboardView {
         email,
+        role,
         csrf_token,
         environments,
         deploys,
@@ -503,7 +643,8 @@ pub(crate) fn dashboard_page(view: &DashboardView<'_>) -> String {
         msg,
         err,
     } = *view;
-    let mut body = topbar(email, csrf_token);
+    let can_operate = role >= AdminRole::Admin;
+    let mut body = topbar(email, role, csrf_token);
     body.push_str("<main class=\"container\">");
     body.push_str(&render_flash(msg, err));
 
@@ -578,22 +719,24 @@ pub(crate) fn dashboard_page(view: &DashboardView<'_>) -> String {
                     .unwrap_or_default(),
                 escape_html(actor),
             );
-            if d.status == Status::Queued {
-                let _ = write!(
-                    body,
-                    "<form class=\"inline-form\" method=\"post\" action=\"/deploys/{}/cancel\">\
-                     <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf_escaped}\">\
-                     <button type=\"submit\" class=\"danger sm\">Cancel</button></form>",
-                    d.id
-                );
-            } else if d.status == Status::Succeeded && d.digest.is_some() {
-                let _ = write!(
-                    body,
-                    "<form class=\"inline-form\" method=\"post\" action=\"/deploys/{}/rollback\">\
-                     <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf_escaped}\">\
-                     <button type=\"submit\" class=\"secondary sm\">Rollback</button></form>",
-                    d.id
-                );
+            if can_operate {
+                if d.status == Status::Queued {
+                    let _ = write!(
+                        body,
+                        "<form class=\"inline-form\" method=\"post\" action=\"/deploys/{}/cancel\">\
+                         <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf_escaped}\">\
+                         <button type=\"submit\" class=\"danger sm\">Cancel</button></form>",
+                        d.id
+                    );
+                } else if d.status == Status::Succeeded && d.digest.is_some() {
+                    let _ = write!(
+                        body,
+                        "<form class=\"inline-form\" method=\"post\" action=\"/deploys/{}/rollback\">\
+                         <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf_escaped}\">\
+                         <button type=\"submit\" class=\"secondary sm\">Rollback</button></form>",
+                        d.id
+                    );
+                }
             }
             body.push_str("</div></td></tr>");
         }
@@ -639,12 +782,13 @@ pub(crate) fn dashboard_page(view: &DashboardView<'_>) -> String {
 
 pub(crate) fn passkeys_page(
     email: &str,
+    role: AdminRole,
     csrf_token: &str,
     passkeys: &[AdminPasskeyRecord],
     msg: Option<&str>,
     err: Option<&str>,
 ) -> String {
-    let mut body = topbar(email, csrf_token);
+    let mut body = topbar(email, role, csrf_token);
     let csrf_escaped = escape_html(csrf_token);
     body.push_str("<main class=\"container\">");
     body.push_str(&render_flash(msg, err));
@@ -707,4 +851,155 @@ pub(crate) fn passkeys_page(
     body.push_str("</tbody></table></div></section></main>");
 
     layout("Passkeys", &body)
+}
+
+pub(crate) fn users_page(
+    email: &str,
+    role: AdminRole,
+    csrf_token: &str,
+    users: &[AdminUser],
+    msg: Option<&str>,
+    err: Option<&str>,
+) -> String {
+    let mut body = topbar(email, role, csrf_token);
+    let csrf_escaped = escape_html(csrf_token);
+    body.push_str("<main class=\"container\">");
+    body.push_str(&render_flash(msg, err));
+
+    let _ = write!(
+        body,
+        "<section class=\"card\">\
+           <h1>Users</h1>\
+           <p class=\"muted\"><strong>owner</strong>: full access including users and SMTP settings. \
+           <strong>admin</strong>: cancel queued deploys and roll back. \
+           <strong>member</strong>: read-only dashboard and own passkeys.</p>\
+           <form method=\"post\" action=\"/users/add\">\
+             <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf_escaped}\">\
+             <div class=\"form-row\">\
+               <div>\
+                 <label for=\"user-email\">Email</label>\
+                 <input id=\"user-email\" name=\"email\" type=\"email\" required placeholder=\"teammate@example.com\">\
+               </div>\
+               <div>\
+                 <label for=\"user-role\">Role</label>\
+                 <select id=\"user-role\" name=\"role\">{role_opts}</select>\
+               </div>\
+             </div>\
+             <button type=\"submit\">Add user</button>\
+           </form>\
+         </section>",
+        role_opts = role_options(AdminRole::Member),
+    );
+
+    body.push_str(
+        "<section class=\"card\"><h2>Authorized users</h2>\
+         <div class=\"table-wrap\"><table><thead><tr>\
+         <th>Email</th><th>Role</th><th>Added by</th><th>Actions</th>\
+         </tr></thead><tbody>",
+    );
+    for u in users {
+        let user_email = escape_html(&u.email);
+        let created_by = escape_html(u.created_by.as_deref().unwrap_or("initial setup"));
+        let _ = write!(
+            body,
+            "<tr>\
+             <td><strong>{user_email}</strong></td>\
+             <td>{}</td>\
+             <td class=\"muted\">{created_by}</td>\
+             <td><div class=\"row-actions\">\
+               <form class=\"inline-form\" method=\"post\" action=\"/users/role\">\
+                 <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf_escaped}\">\
+                 <input type=\"hidden\" name=\"email\" value=\"{user_email}\">\
+                 <select name=\"role\">{}</select>\
+                 <button type=\"submit\" class=\"secondary sm\">Update role</button>\
+               </form>\
+               <form class=\"inline-form\" method=\"post\" action=\"/users/delete\">\
+                 <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf_escaped}\">\
+                 <input type=\"hidden\" name=\"email\" value=\"{user_email}\">\
+                 <button type=\"submit\" class=\"danger sm\">Remove</button>\
+               </form>\
+             </div></td></tr>",
+            role_pill(u.role),
+            role_options(u.role),
+        );
+    }
+    body.push_str("</tbody></table></div></section></main>");
+
+    layout("Users", &body)
+}
+
+pub(crate) fn settings_page(
+    email: &str,
+    role: AdminRole,
+    csrf_token: &str,
+    smtp: Option<&SmtpSettings>,
+    msg: Option<&str>,
+    err: Option<&str>,
+) -> String {
+    let mut body = topbar(email, role, csrf_token);
+    let csrf_escaped = escape_html(csrf_token);
+    body.push_str("<main class=\"container\">");
+    body.push_str(&render_flash(msg, err));
+
+    let host = smtp.map(|s| s.host.as_str()).unwrap_or("");
+    let port = smtp.map(|s| s.port).unwrap_or(587);
+    let from = smtp.map(|s| s.from.as_str()).unwrap_or("");
+    let username = smtp.and_then(|s| s.username.as_deref()).unwrap_or("");
+    let tls = smtp.map(|s| s.tls).unwrap_or(SmtpTls::Starttls);
+    let has_password = smtp.and_then(|s| s.password.as_ref()).is_some();
+    let password_placeholder = if has_password {
+        "Leave blank to keep existing password"
+    } else {
+        "Optional SMTP password"
+    };
+
+    let _ = write!(
+        body,
+        "<section class=\"card\">\
+           <h1>SMTP settings</h1>\
+           <p class=\"muted\">Used to deliver one-time sign-in codes. Stored in the local SQLite database.</p>\
+           <form method=\"post\" action=\"/settings/smtp\">\
+             <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf_escaped}\">\
+             <div class=\"form-row\">\
+               <div>\
+                 <label for=\"smtp-host\">SMTP host</label>\
+                 <input id=\"smtp-host\" name=\"smtp_host\" type=\"text\" required value=\"{host}\">\
+               </div>\
+               <div>\
+                 <label for=\"smtp-port\">SMTP port</label>\
+                 <input id=\"smtp-port\" name=\"smtp_port\" type=\"number\" min=\"1\" max=\"65535\" required value=\"{port}\">\
+               </div>\
+             </div>\
+             <div class=\"form-row\">\
+               <div>\
+                 <label for=\"smtp-tls\">TLS mode</label>\
+                 <select id=\"smtp-tls\" name=\"smtp_tls\">{tls_opts}</select>\
+               </div>\
+               <div>\
+                 <label for=\"smtp-from\">From address</label>\
+                 <input id=\"smtp-from\" name=\"smtp_from\" type=\"email\" required value=\"{from}\">\
+               </div>\
+             </div>\
+             <div class=\"form-row\">\
+               <div>\
+                 <label for=\"smtp-username\">SMTP username (optional)</label>\
+                 <input id=\"smtp-username\" name=\"smtp_username\" type=\"text\" autocomplete=\"off\" value=\"{username}\">\
+               </div>\
+               <div>\
+                 <label for=\"smtp-password\">SMTP password (optional)</label>\
+                 <input id=\"smtp-password\" name=\"smtp_password\" type=\"password\" autocomplete=\"new-password\" placeholder=\"{pw_ph}\">\
+               </div>\
+             </div>\
+             <button type=\"submit\">Save SMTP settings</button>\
+           </form>\
+         </section></main>",
+        host = escape_html(host),
+        port = port,
+        tls_opts = tls_options(tls),
+        from = escape_html(from),
+        username = escape_html(username),
+        pw_ph = escape_html(password_placeholder),
+    );
+
+    layout("Settings", &body)
 }

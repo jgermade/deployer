@@ -321,3 +321,155 @@ fn admin_otp_session_and_passkey_lifecycle() {
             .is_empty()
     );
 }
+
+#[test]
+fn initial_setup_and_admin_user_lifecycle() {
+    use deployer_config::AdminRole;
+    use deployer_store::{AdminSession, StoreError};
+
+    let store = Store::open_in_memory().expect("open");
+    assert!(!store.has_owner().expect("has_owner"));
+    assert!(store.get_admin_setting("smtp").expect("setting").is_none());
+
+    // Complete initial setup atomically.
+    store
+        .complete_initial_setup("owner@example.com", r#"{"host":"127.0.0.1"}"#, 100)
+        .expect("complete setup");
+    assert!(store.has_owner().expect("has_owner"));
+    assert_eq!(
+        store
+            .get_admin_user("owner@example.com")
+            .expect("get owner")
+            .expect("exists")
+            .role,
+        AdminRole::Owner
+    );
+    assert_eq!(
+        store
+            .get_admin_setting("smtp")
+            .expect("get smtp")
+            .as_deref(),
+        Some(r#"{"host":"127.0.0.1"}"#)
+    );
+
+    // Repeating initial setup is rejected once an owner exists.
+    assert!(matches!(
+        store.complete_initial_setup("attacker@example.com", "{}", 101),
+        Err(StoreError::SetupAlreadyCompleted)
+    ));
+
+    // Cannot demote or delete the last owner.
+    assert!(matches!(
+        store.set_admin_user_role("owner@example.com", AdminRole::Admin),
+        Err(StoreError::LastOwner)
+    ));
+    assert!(matches!(
+        store.upsert_admin_user(
+            "owner@example.com",
+            AdminRole::Member,
+            Some("owner@example.com"),
+            102
+        ),
+        Err(StoreError::LastOwner)
+    ));
+    assert!(matches!(
+        store.delete_admin_user("owner@example.com"),
+        Err(StoreError::LastOwner)
+    ));
+
+    // Add admin and member, plus a second owner.
+    store
+        .upsert_admin_user(
+            "admin@example.com",
+            AdminRole::Admin,
+            Some("owner@example.com"),
+            110,
+        )
+        .expect("add admin");
+    store
+        .upsert_admin_user(
+            "member@example.com",
+            AdminRole::Member,
+            Some("owner@example.com"),
+            111,
+        )
+        .expect("add member");
+    store
+        .upsert_admin_user(
+            "owner2@example.com",
+            AdminRole::Owner,
+            Some("owner@example.com"),
+            112,
+        )
+        .expect("add owner2");
+
+    let users = store.list_admin_users().expect("list");
+    assert_eq!(users.len(), 4);
+    assert_eq!(users[0].role, AdminRole::Owner);
+    assert_eq!(users[1].role, AdminRole::Owner);
+    assert_eq!(users[2].role, AdminRole::Admin);
+    assert_eq!(users[3].role, AdminRole::Member);
+
+    // With two owners, one can be demoted and the remaining one is still protected.
+    store
+        .set_admin_user_role("owner2@example.com", AdminRole::Admin)
+        .expect("demote owner2");
+    assert!(matches!(
+        store.delete_admin_user("owner@example.com"),
+        Err(StoreError::LastOwner)
+    ));
+
+    // Deleting a user removes their active sessions and passkeys.
+    store
+        .create_admin_session(&AdminSession {
+            token_hash: "member-sess".into(),
+            email: "member@example.com".into(),
+            csrf_token: "csrf".into(),
+            created_at: 120,
+            expires_at: 500,
+        })
+        .expect("create session");
+    store
+        .insert_admin_passkey(
+            "member@example.com",
+            "00000000-0000-0000-0000-000000000002",
+            "cred-member",
+            "Key",
+            "{}",
+            120,
+        )
+        .expect("insert passkey");
+    store
+        .delete_admin_user("member@example.com")
+        .expect("delete member");
+    assert!(
+        store
+            .get_admin_user("member@example.com")
+            .expect("get")
+            .is_none()
+    );
+    assert!(
+        store
+            .get_admin_session("member-sess")
+            .expect("sess")
+            .is_none()
+    );
+    assert!(
+        store
+            .list_admin_passkeys("member@example.com")
+            .expect("passkeys")
+            .is_empty()
+    );
+
+    // Settings can be updated.
+    store
+        .set_admin_setting("smtp", r#"{"host":"smtp.example.com"}"#, 200)
+        .expect("update smtp");
+    assert_eq!(
+        store
+            .get_admin_setting("smtp")
+            .expect("get smtp")
+            .as_deref(),
+        Some(r#"{"host":"smtp.example.com"}"#)
+    );
+}

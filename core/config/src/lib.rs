@@ -15,11 +15,12 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub use schema::{
-    AdminConfig, AllowRule, Artifact, Config, CosignIdentity, Environment, GitHubAppConfig,
-    GitHubDeploymentRule, Issuer, Notification, NotificationEvent, Project, RegistryAuthConfig,
-    ServerConfig, SmtpConfig, SmtpTls, Target,
+    AdminConfig, AdminRole, AllowRule, Artifact, Config, CosignIdentity, Environment,
+    GitHubAppConfig, GitHubDeploymentRule, Issuer, Notification, NotificationEvent, Project,
+    RegistryAuthConfig, ServerConfig, SmtpConfig, SmtpTls, Target,
 };
 pub use types::{Name, VersionPattern};
+pub use validate::{is_valid_email, is_valid_host};
 
 /// A single cross-field validation failure, located by its path in the document.
 #[derive(Debug, Clone, PartialEq, Eq)]

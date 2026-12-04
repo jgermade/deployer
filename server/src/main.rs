@@ -134,13 +134,10 @@ async fn run(path: &Path) -> Result<(), String> {
         OciArtifactSource::with_credentials(registry_creds.clone()),
         object_store,
     );
-    let mailer = OptionalSmtpMailer::from_config(config.admin.as_ref())?;
+    let mailer = OptionalSmtpMailer::from_config(config.admin.as_ref());
+    let admin_public_url = config.admin.as_ref().map(|a| a.public_url.clone());
     if let Some(admin) = &config.admin {
-        tracing::info!(
-            public_url = %admin.public_url,
-            admins = admin.emails.len(),
-            "admin panel enabled"
-        );
+        tracing::info!(public_url = %admin.public_url, "admin panel enabled");
     }
     let reporter = OptionalGitHubReporter::from_config(config.github.as_ref())?;
     if let Some(gh) = &config.github {
@@ -191,12 +188,22 @@ async fn run(path: &Path) -> Result<(), String> {
     if let Some(secret) = webhook_secret {
         app = app.with_github_webhook_secret(secret);
     }
+    let setup_token = app.setup_token();
     let app = Arc::new(app);
 
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .map_err(|e| format!("cannot listen on {listen}: {e}"))?;
     tracing::info!(%listen, "deployer listening");
+    if let (Some(token), Some(public_url)) = (setup_token, admin_public_url) {
+        eprintln!(
+            "\n============================================================\n\
+             SETUP MODE — no owner account exists yet\n\
+             Open:  {public_url}/setup\n\
+             Token: {token}\n\
+             ============================================================\n"
+        );
+    }
     axum::serve(listener, router(app))
         .with_graceful_shutdown(shutdown_signal())
         .await
