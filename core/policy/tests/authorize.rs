@@ -362,3 +362,128 @@ fn claims_require_registered_fields() {
         );
     }
 }
+
+// --- Admin policy ---------------------------------------------------------
+
+fn config_with_admin() -> Config {
+    let yaml = format!(
+        "{CONFIG}\nadmin:\n  public_url: https://deploy.example.com\n  emails:\n    - Ops@Example.com\n  smtp:\n    host: smtp.example.com\n    from: deployer@example.com\n"
+    );
+    Config::from_yaml(&yaml).expect("valid config with admin")
+}
+
+#[test]
+fn admin_login_rejects_when_disabled_or_unknown() {
+    use deployer_policy::{AdminDenial, authorize_admin_login};
+
+    assert_eq!(
+        authorize_admin_login(&config(), "ops@example.com"),
+        Err(AdminDenial::AdminDisabled)
+    );
+    assert_eq!(
+        authorize_admin_login(&config_with_admin(), "attacker@example.com"),
+        Err(AdminDenial::UnknownAdmin("attacker@example.com".into()))
+    );
+    assert_eq!(
+        authorize_admin_login(&config_with_admin(), "   "),
+        Err(AdminDenial::UnknownAdmin(String::new()))
+    );
+    assert_eq!(
+        authorize_admin_login(&config_with_admin(), "  OPS@example.com "),
+        Ok("ops@example.com".into())
+    );
+}
+
+#[test]
+fn admin_action_checks_session_expiry_and_target() {
+    use deployer_policy::{AdminAction, AdminDenial, authorize_admin};
+
+    let cfg = config_with_admin();
+    let expires = NOW + 600;
+
+    let grant = authorize_admin(
+        &cfg,
+        "ops@example.com",
+        expires,
+        AdminAction::ViewDashboard,
+        NOW,
+    )
+    .expect("dashboard allowed");
+    assert_eq!(grant.email, "ops@example.com");
+    assert!(grant.project.is_none());
+
+    assert_eq!(
+        authorize_admin(
+            &cfg,
+            "ops@example.com",
+            NOW,
+            AdminAction::ViewDashboard,
+            NOW
+        ),
+        Err(AdminDenial::SessionExpired)
+    );
+    assert_eq!(
+        authorize_admin(
+            &cfg,
+            "ops@example.com",
+            NOW - 1,
+            AdminAction::ManageOwnPasskeys,
+            NOW
+        ),
+        Err(AdminDenial::SessionExpired)
+    );
+    assert_eq!(
+        authorize_admin(
+            &cfg,
+            "removed@example.com",
+            expires,
+            AdminAction::ViewDashboard,
+            NOW
+        ),
+        Err(AdminDenial::UnknownAdmin("removed@example.com".into()))
+    );
+
+    let rollback = authorize_admin(
+        &cfg,
+        "ops@example.com",
+        expires,
+        AdminAction::Rollback {
+            project: "app",
+            environment: "production",
+        },
+        NOW,
+    )
+    .expect("rollback allowed");
+    assert_eq!(rollback.project.as_ref().map(|n| n.as_str()), Some("app"));
+    assert_eq!(
+        rollback.environment.as_ref().map(|n| n.as_str()),
+        Some("production")
+    );
+
+    assert_eq!(
+        authorize_admin(
+            &cfg,
+            "ops@example.com",
+            expires,
+            AdminAction::Rollback {
+                project: "missing",
+                environment: "production",
+            },
+            NOW
+        ),
+        Err(AdminDenial::UnknownProject("missing".into()))
+    );
+    assert_eq!(
+        authorize_admin(
+            &cfg,
+            "ops@example.com",
+            expires,
+            AdminAction::CancelQueuedDeploy {
+                project: "app",
+                environment: "missing",
+            },
+            NOW
+        ),
+        Err(AdminDenial::UnknownEnvironment("missing".into()))
+    );
+}
