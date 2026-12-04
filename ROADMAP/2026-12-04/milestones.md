@@ -28,7 +28,7 @@
 - Until phase 2, the target step fails with "not implemented" after the
   artifact has been resolved and verified.
 
-## Phase 2 — targets (next)
+## Phase 2 — targets (done)
 
 Target is a trait; each implementation receives only validated, typed input.
 
@@ -38,13 +38,38 @@ Target is a trait; each implementation receives only validated, typed input.
 - **s3**: download artifact (cosign-verified blob or signed checksum), sync to
   bucket, optional CloudFront invalidation. AWS credentials come from the host
   (instance role), never from CI.
-- **script / webhook**: escape hatch with fixed argv.
-- **k8s/helm**: later, or via GitOps tag bump.
+- **script**: escape hatch with fixed argv.
+- **s3 artifact format**: ORAS-style OCI artifact, one layer per file named by
+  `org.opencontainers.image.title`; packed directories are refused.
+- Not done: outbound webhook target (needs a config schema change), k8s/helm
+  (later, or via GitOps tag bump).
 
-## Phase 3 — later
+## Phase 3 — proposed (pending decisions)
 
-Rollback from digest history, own approvals, notifications (Slack/webhook),
-status dashboard, pull mode, native Sigstore verification instead of the binary.
+### Admin panel
+
+- Login with email + one-time code (OTP sent by email) and passkeys (WebAuthn).
+  Likely flow: first login by email OTP, then register a passkey; passkey becomes
+  the normal login, email OTP the recovery path.
+- Open questions: who is an admin (list in config?), what admins can do (read-only
+  history and denials, rollback, cancel queued deploys, manage passkeys), how email
+  is sent (SMTP relay), UI technology.
+- New dependencies to approve: WebAuthn (e.g. `webauthn-rs`), SMTP (e.g. `lettre`),
+  and a config schema change (`admin` section).
+
+### GitHub Deployments integration
+
+- Report status back: deployer creates `deployment_status` entries so GitHub shows
+  each deploy and its state per environment (needs a GitHub App).
+- Optionally react to `deployment` webhook events (HMAC-verified) as an
+  alternative to calling the API from a workflow, with policy rules for that source.
+- Optionally act as a custom deployment protection rule (GitHub App gate).
+- Open questions: which of the three, and GitHub App vs repository webhook.
+
+### Other
+
+Rollback from digest history, notifications (Slack/webhook), pull mode, native
+Sigstore verification instead of the binary, private registry auth.
 
 ## Risks
 

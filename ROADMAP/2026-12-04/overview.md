@@ -32,8 +32,9 @@ CI (OIDC JWT + {project, env, version}) ──► deployer
 
 ## Non-goals (for now)
 
-Rollback, own approval flow, web dashboard, notifications, pull/polling mode.
-They are tracked as phase 3 in [milestones.md](milestones.md).
+Own approval flow, pull/polling mode. Admin panel, GitHub Deployments
+integration, rollback and notifications are proposed for phase 3 in
+[milestones.md](milestones.md).
 
 ## Configuration
 
@@ -57,16 +58,11 @@ gantt
     section Phase 0 — foundations
     Workspace, config schema, CI          :done, p0, 2026-12-04, 1d
     section Phase 1 — secure core
-    core/policy + rejection tests         :done, p1b, 2026-12-04, 1d
-    OIDC/JWKS validation                  :done, p1a, 2026-12-04, 1d
-    Tag to digest, cosign (subprocess)    :done, p1c, 2026-12-04, 1d
-    SQLite audit + per-target queue       :done, p1e, 2026-12-04, 1d
-    HTTP API                              :done, p1f, 2026-12-04, 1d
+    Policy, OIDC, digest, cosign, audit, API :done, p1, 2026-12-04, 1d
     section Phase 2 — targets
-    Compose (local)                       :p2a, 2026-12-07, 3d
-    SSH                                   :p2b, after p2a, 4d
-    S3 (+ CloudFront invalidation)        :p2c, after p2b, 5d
-    Script / outbound webhook             :p2d, after p2c, 2d
-    section Phase 3 — later
-    Rollback, notifications, dashboard    :p3, after p2d, 15d
+    Compose, SSH, script, S3              :done, p2, 2026-12-04, 1d
+    section Phase 3 — proposed (pending decisions)
+    Admin: email + OTP and passkeys       :p3a, 2026-12-07, 10d
+    GitHub Deployments integration        :p3b, after p3a, 7d
+    Rollback, notifications               :p3c, after p3b, 7d
 ```

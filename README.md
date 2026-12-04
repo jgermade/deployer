@@ -5,8 +5,8 @@ GitHub Actions), authorized by a declarative policy, the artifact is verified wi
 cosign and deployed **by digest** to the target declared in the server's own
 configuration (SSH, docker compose, S3, script).
 
-Status: phase 1 done (OIDC, policy, digest resolution, cosign, audit, HTTP
-API); deploy targets come in phase 2. See the
+Status: phases 0–2 done (OIDC, policy, digest resolution, cosign, audit, HTTP
+API, and the compose, ssh, s3 and script targets). See the
 [current plan](ROADMAP/2026-12-04/overview.md).
 
 ```bash
@@ -27,6 +27,28 @@ curl -X POST https://deploy.example.com/v1/deploys \
 ```
 
 The server speaks plain HTTP; put it behind a TLS-terminating reverse proxy.
+
+## Targets
+
+Every target receives the artifact pinned by digest (`image@sha256:…`), never a tag.
+Helper programs (`docker`, `ssh`) are looked up in `/usr/local/bin`, `/usr/bin`
+and `/bin`, not `PATH`.
+
+- **script** — runs `command… <image@digest> <version>` with `DEPLOYER_*`
+  environment variables (`DEPLOYER_IMAGE`, `DEPLOYER_VERSION`, `DEPLOYER_DIGEST`,
+  `DEPLOYER_PROJECT`, `DEPLOYER_ENVIRONMENT`, `DEPLOYER_DEPLOY_ID`).
+- **compose** — the compose file must use `image: ${DEPLOYER_IMAGE}`; deployer checks
+  `docker compose config --images` contains the pinned image, then runs `pull` and
+  `up --detach --wait`.
+- **ssh** — `ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -l <user> -- <host>
+  command… <image@digest> <version>` with the server's own key. Pin the key on the
+  destination with `command="/usr/local/bin/deploy-wrapper"` in `authorized_keys`;
+  the wrapper reads `SSH_ORIGINAL_COMMAND`. Remote words must be shell-safe.
+- **s3** — the artifact is an OCI artifact with one layer per file, e.g.
+  `oras push ghcr.io/owner/site:v1 index.html css/site.css` followed by
+  `cosign sign`. Files are uploaded under `prefix`, objects under `prefix` that are
+  not in the artifact are deleted, and CloudFront is invalidated if configured.
+  AWS credentials come from the host (instance role, environment or profile).
 
 Repository conventions:
 
