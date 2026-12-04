@@ -10,7 +10,7 @@ use deployer_artifact::{CosignVerifier, OciResolver};
 use deployer_config::Config;
 use deployer_oidc::HttpFetcher;
 use deployer_store::Store;
-use deployer_targets::{Runner, Tools};
+use deployer_targets::{AwsObjectStore, OciArtifactSource, Runner, Tools};
 
 const USAGE: &str = "usage: deployer <check-config|serve> <config.yaml>";
 const COSIGN_TIMEOUT: Duration = Duration::from_secs(120);
@@ -21,7 +21,7 @@ impl Backends for Production {
     type Fetcher = HttpFetcher;
     type Resolver = OciResolver;
     type Verifier = CosignVerifier;
-    type Runner = Runner;
+    type Runner = Runner<OciArtifactSource, AwsObjectStore>;
 }
 
 fn main() -> ExitCode {
@@ -105,7 +105,11 @@ async fn run(path: &Path) -> Result<(), String> {
     let verifier = CosignVerifier::new(config.server.cosign_binary.clone(), COSIGN_TIMEOUT);
     let tools = Tools::discover();
     tracing::info!(docker = ?tools.docker, ssh = ?tools.ssh, "helper programs");
-    let runner = Runner::new(tools);
+    let runner = Runner::with_s3(
+        tools,
+        OciArtifactSource::new(),
+        AwsObjectStore::from_env().await,
+    );
     let listen = config.server.listen;
     let app = Arc::new(App::<Production>::new(
         config,

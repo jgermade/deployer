@@ -15,6 +15,9 @@ deployer-oidc = { path = "core/oidc" }
 deployer-policy = { path = "core/policy" }
 deployer-store = { path = "core/store" }
 deployer-targets = { path = "targets" }
+aws-config = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"] }
+aws-sdk-cloudfront = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-sdk-s3 = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 axum = "0.8"
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 oci-client = { version = "0.18", default-features = false, features = ["rustls-tls"] }

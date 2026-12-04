@@ -7,6 +7,7 @@
 
 mod compose;
 pub mod process;
+pub mod s3;
 mod script;
 mod ssh;
 
@@ -15,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use deployer_config::Target;
+
+pub use s3::{ArtifactSource, AwsObjectStore, ObjectStore, OciArtifactSource, Unavailable};
 
 /// One artifact to deploy to one project/environment.
 #[derive(Debug, Clone)]
@@ -104,21 +107,34 @@ impl Default for Timeouts {
 }
 
 /// Dispatches each target type to its implementation.
-pub struct Runner {
+pub struct Runner<A = Unavailable, S = Unavailable> {
     pub tools: Tools,
     pub timeouts: Timeouts,
+    /// Source of artifact files for the `s3` target.
+    pub artifacts: A,
+    /// S3/CloudFront access for the `s3` target.
+    pub objects: S,
 }
 
 impl Runner {
+    /// A runner without S3 support.
     pub fn new(tools: Tools) -> Self {
+        Self::with_s3(tools, Unavailable, Unavailable)
+    }
+}
+
+impl<A: ArtifactSource, S: ObjectStore> Runner<A, S> {
+    pub fn with_s3(tools: Tools, artifacts: A, objects: S) -> Self {
         Self {
             tools,
             timeouts: Timeouts::default(),
+            artifacts,
+            objects,
         }
     }
 }
 
-impl TargetRunner for Runner {
+impl<A: ArtifactSource, S: ObjectStore> TargetRunner for Runner<A, S> {
     async fn run(&self, target: &Target, job: &Job) -> Result<(), String> {
         match target {
             Target::Compose { project_dir } => {
@@ -141,7 +157,22 @@ impl TargetRunner for Runner {
                 ssh::run(ssh, &remote, job, self.timeouts.ssh).await
             }
             Target::Script { command } => script::run(command, job, self.timeouts.script).await,
-            Target::S3 { .. } => Err("target type \"s3\" is not implemented yet".into()),
+            Target::S3 {
+                bucket,
+                prefix,
+                region,
+                cloudfront_distribution_id,
+            } => {
+                let bucket = s3::Bucket {
+                    bucket,
+                    prefix: prefix.as_deref(),
+                    region: region.as_deref(),
+                    cloudfront_distribution_id: cloudfront_distribution_id.as_deref(),
+                };
+                s3::sync(&self.artifacts, &self.objects, bucket, job)
+                    .await
+                    .map(|_| ())
+            }
         }
     }
 }
