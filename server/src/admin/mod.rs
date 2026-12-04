@@ -238,6 +238,34 @@ fn forbidden_response(message: &str) -> Response {
     with_security_headers((StatusCode::FORBIDDEN, message.to_owned()).into_response())
 }
 
+fn too_many_requests_response(retry_after: std::time::Duration) -> Response {
+    let secs = crate::ratelimit::retry_after_secs(retry_after);
+    let mut res = (
+        StatusCode::TOO_MANY_REQUESTS,
+        format!("Too many requests. Try again in {secs} seconds."),
+    )
+        .into_response();
+    if let Ok(val) = HeaderValue::from_str(&secs.to_string()) {
+        res.headers_mut()
+            .insert(axum::http::header::RETRY_AFTER, val);
+    }
+    with_security_headers(res)
+}
+
+fn too_many_requests_json(retry_after: std::time::Duration) -> Response {
+    let secs = crate::ratelimit::retry_after_secs(retry_after);
+    let mut res = (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({ "error": "too many requests", "retry_after_secs": secs })),
+    )
+        .into_response();
+    if let Ok(val) = HeaderValue::from_str(&secs.to_string()) {
+        res.headers_mut()
+            .insert(axum::http::header::RETRY_AFTER, val);
+    }
+    with_security_headers(res)
+}
+
 fn redirect_with_query(path: &str, key: &str, value: &str) -> Response {
     let encoded: String = url::form_urlencoded::Serializer::new(String::new())
         .append_pair(key, value)
@@ -643,6 +671,13 @@ async fn setup_start<B: Backends>(
     let Some(expected_token) = admin_state.setup_token() else {
         return with_security_headers(Redirect::to("/").into_response());
     };
+    if let Err(retry) = app
+        .rate_limiter
+        .check("setup:start", app.rate_limits.setup_start)
+    {
+        tracing::warn!("setup_start rate limit exceeded");
+        return too_many_requests_response(retry);
+    }
     if !constant_time_eq(form.setup_token.trim(), &expected_token) {
         tracing::warn!("invalid setup token submitted");
         return redirect_with_query("/setup", "err", "Invalid setup token.");
@@ -726,6 +761,13 @@ async fn setup_verify<B: Backends>(
     };
     if !admin_state.is_setup_mode() {
         return with_security_headers(Redirect::to("/").into_response());
+    }
+    if let Err(retry) = app
+        .rate_limiter
+        .check("setup:verify", app.rate_limits.setup_verify)
+    {
+        tracing::warn!("setup_verify rate limit exceeded");
+        return too_many_requests_response(retry);
     }
 
     let invalid = "Invalid or expired verification code.";
@@ -846,6 +888,23 @@ async fn otp_request<B: Backends>(
     if is_setup_mode(&app) {
         return with_security_headers(Redirect::to("/setup").into_response());
     }
+    if let Err(retry) = app
+        .rate_limiter
+        .check("otp:req:all", app.rate_limits.otp_request_global)
+    {
+        tracing::warn!("global OTP request rate limit exceeded");
+        return too_many_requests_response(retry);
+    }
+    let normalized_email = normalize_email(&form.email);
+    if !normalized_email.is_empty()
+        && let Err(retry) = app.rate_limiter.check(
+            &format!("otp:req:{normalized_email}"),
+            app.rate_limits.otp_request_per_email,
+        )
+    {
+        tracing::warn!(email = %normalized_email, "per-email OTP request rate limit exceeded");
+        return too_many_requests_response(retry);
+    }
     let generic_msg = "If that email is authorized, a 6-digit sign-in code has been sent.";
     let role = lookup_user_role(&app, &form.email).await;
     let Ok((canonical_email, _)) = authorize_admin_login(&app.config, &form.email, role) else {
@@ -910,6 +969,16 @@ async fn otp_verify<B: Backends>(
 ) -> Response {
     if is_setup_mode(&app) {
         return with_security_headers(Redirect::to("/setup").into_response());
+    }
+    let normalized_email = normalize_email(&form.email);
+    if !normalized_email.is_empty()
+        && let Err(retry) = app.rate_limiter.check(
+            &format!("otp:ver:{normalized_email}"),
+            app.rate_limits.otp_verify_per_email,
+        )
+    {
+        tracing::warn!(email = %normalized_email, "per-email OTP verify rate limit exceeded");
+        return too_many_requests_response(retry);
     }
     let invalid = "Invalid or expired sign-in code.";
     let role = lookup_user_role(&app, &form.email).await;
@@ -1020,6 +1089,16 @@ async fn passkey_login_start<B: Backends>(
     };
     if admin_state.is_setup_mode() {
         return json_error(StatusCode::CONFLICT, "initial setup is required");
+    }
+    let normalized_email = normalize_email(&req.email);
+    if !normalized_email.is_empty()
+        && let Err(retry) = app.rate_limiter.check(
+            &format!("passkey:start:{normalized_email}"),
+            app.rate_limits.passkey_start_per_email,
+        )
+    {
+        tracing::warn!(email = %normalized_email, "passkey login start rate limit exceeded");
+        return too_many_requests_json(retry);
     }
     let role = lookup_user_role(&app, &req.email).await;
     let Ok((canonical_email, _)) = authorize_admin_login(&app.config, &req.email, role) else {

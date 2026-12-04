@@ -56,23 +56,34 @@ pub(crate) enum ApiError {
     TokenReused,
     Forbidden,
     NotFound,
+    TooManyRequests(u64),
     Internal,
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let (status, message) = match self {
-            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
-            Self::TokenReused => (StatusCode::UNAUTHORIZED, "token already used"),
-            Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
-            Self::NotFound => (StatusCode::NOT_FOUND, "not found"),
-            Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal error"),
+        let (status, message, retry_after) = match self {
+            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized", None),
+            Self::TokenReused => (StatusCode::UNAUTHORIZED, "token already used", None),
+            Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden", None),
+            Self::NotFound => (StatusCode::NOT_FOUND, "not found", None),
+            Self::TooManyRequests(secs) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many requests",
+                Some(secs),
+            ),
+            Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal error", None),
         };
         let mut response = (status, Json(json!({ "error": message }))).into_response();
         if status == StatusCode::UNAUTHORIZED {
             response
                 .headers_mut()
                 .insert(header::WWW_AUTHENTICATE, "Bearer".parse().expect("static"));
+        }
+        if let Some(secs) = retry_after
+            && let Ok(val) = header::HeaderValue::from_str(&secs.to_string())
+        {
+            response.headers_mut().insert(header::RETRY_AFTER, val);
         }
         response
     }
@@ -145,6 +156,21 @@ async fn create_deploy<B: Backends>(
             return Err(ApiError::Forbidden);
         }
     };
+
+    let target_key = format!("deploy:{}/{}", grant.project, grant.environment);
+    if let Err(retry) = app
+        .rate_limiter
+        .check(&target_key, app.rate_limits.deploy_per_target)
+    {
+        tracing::warn!(
+            project = %grant.project,
+            environment = %grant.environment,
+            "deploy API rate limit exceeded"
+        );
+        return Err(ApiError::TooManyRequests(
+            crate::ratelimit::retry_after_secs(retry),
+        ));
+    }
 
     // Each token deploys at most once.
     let Some(jti) = claims.jti.clone() else {

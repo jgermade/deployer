@@ -625,5 +625,33 @@ fn check_target(errors: &mut Errors, path: &str, target: &Target) {
         Target::Script { command } => {
             check_command(errors, &format!("{path}.command"), command, true);
         }
+        Target::Webhook {
+            url,
+            secret_env,
+            timeout_secs,
+        } => {
+            if !is_valid_notification_url(url) {
+                errors.push(
+                    format!("{path}.url"),
+                    "must be an https:// URL (http:// is allowed only for localhost/127.0.0.1)",
+                );
+            }
+            if let Some(var) = secret_env
+                && !ENV_VAR_RE.is_match(var)
+            {
+                errors.push(
+                    format!("{path}.secret_env"),
+                    "must be a valid environment variable name",
+                );
+            }
+            if let Some(secs) = timeout_secs
+                && (*secs == 0 || *secs > 3600)
+            {
+                errors.push(
+                    format!("{path}.timeout_secs"),
+                    "must be between 1 and 3600 seconds",
+                );
+            }
+        }
     }
 }

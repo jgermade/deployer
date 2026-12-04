@@ -44,40 +44,37 @@ Target is a trait; each implementation receives only validated, typed input.
 - Not done: outbound webhook target (needs a config schema change), k8s/helm
   (later, or via GitOps tag bump).
 
-## Phase 3 — proposed (pending decisions)
+## Phase 3 — ops & integrations (implemented)
 
-### Admin panel
+### Admin panel (done)
 
-- Login with email + one-time code (OTP sent by email) and passkeys (WebAuthn).
-  Likely flow: first login by email OTP, then register a passkey; passkey becomes
-  the normal login, email OTP the recovery path.
-- Open questions: who is an admin (list in config?), what admins can do (read-only
-  history and denials, rollback, cancel queued deploys, manage passkeys), how email
-  is sent (SMTP relay), UI technology.
-- New dependencies to approve: WebAuthn (e.g. `webauthn-rs`), SMTP (e.g. `lettre`),
-  and a config schema change (`admin` section).
+- Embedded server-rendered UI at `/` with email OTP + WebAuthn passkeys.
+- First-boot setup mode (`/setup`) gated by a one-time terminal bootstrap token
+  and verified via owner email OTP before persisting SMTP settings and the
+  initial `owner` user in SQLite.
+- Three-tier RBAC (`owner`, `admin`, `member`) enforced in `core/policy`, with
+  `/users`, `/settings`, queued-deploy cancellation, digest-pinned rollback,
+  `/deploys/{id}` detail view, and dashboard filtering.
 
-### GitHub Deployments integration
+### GitHub Deployments integration (done)
 
-- Report status back: deployer creates `deployment_status` entries so GitHub shows
-  each deploy and its state per environment (needs a GitHub App).
-- Optionally react to `deployment` webhook events (HMAC-verified) as an
-  alternative to calling the API from a workflow, with policy rules for that source.
-- Optionally act as a custom deployment protection rule (GitHub App gate).
-- Open questions: which of the three, and GitHub App vs repository webhook.
+- Status reporting: deployer creates `deployment_status` entries via GitHub App.
+- Webhook trigger: `POST /v1/webhooks/github` (HMAC-SHA256 verified, replay-protected,
+  and authorized via `core/policy::authorize_github_deployment`).
 
 ### Pre-production hardening
 
-- End-to-end run in a real environment: cosign, ssh, docker compose, S3,
-  CloudFront, ghcr.io (see the status section in overview.md).
-- First CI run on GitHub (PR from the phase 0–2 branch).
-- Private registry authentication (tag resolution, cosign, OCI artifacts).
-- API rate limiting (or document it as the reverse proxy's job).
+- Private registry authentication (`registries:`): done.
+- Outbound notifications (signed webhook + Slack): done.
+- Outbound webhook deploy target (`type: webhook`): implemented (PR #13).
+- Built-in rate limiting for sensitive endpoints: implemented (PR #11).
+- Still pending: end-to-end smoke tests in a real environment (cosign, ssh,
+  docker compose, S3, CloudFront, ghcr.io, SMTP relay, live GitHub App).
 
-### Other
+### Later / optional
 
-Rollback from digest history, notifications (Slack/webhook), pull mode, native
-Sigstore verification instead of the binary, private registry auth.
+Config reload without restart (`SIGHUP`), k8s/helm target, pull mode, native
+Sigstore verification instead of the `cosign` binary.
 
 ## Risks
 

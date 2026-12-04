@@ -359,4 +359,16 @@ pub enum Target {
         /// Fixed argv; the first element must be an absolute path.
         command: Vec<String>,
     },
+    /// Trigger an external deploy endpoint via HTTP POST with the verified digest.
+    Webhook {
+        /// Destination URL (`https://`, or `http://localhost` / `http://127.0.0.1` for local dev).
+        url: String,
+        /// Optional environment variable holding an HMAC-SHA256 signing secret
+        /// (sent in `X-Deployer-Signature: sha256=<hex>`).
+        #[serde(default)]
+        secret_env: Option<String>,
+        /// Optional request timeout in seconds (defaults to 60, max 3600).
+        #[serde(default)]
+        timeout_secs: Option<u64>,
+    },
 }

@@ -319,3 +319,105 @@ async fn ssh_failure_reports_stderr() {
     .expect_err("failed");
     assert!(err.contains("Host key verification failed"), "{err}");
 }
+
+#[tokio::test]
+async fn webhook_target_posts_digest_payload_and_handles_errors() {
+    use std::sync::{Arc, Mutex};
+
+    use axum::Router;
+    use axum::body::Bytes;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::post;
+
+    let received: Arc<Mutex<Vec<(String, String, serde_json::Value)>>> = Arc::default();
+    let captured = Arc::clone(&received);
+
+    let app = Router::new()
+        .route(
+            "/ok",
+            post(move |headers: HeaderMap, body: Bytes| {
+                let captured = Arc::clone(&captured);
+                async move {
+                    let ev = headers
+                        .get("x-deployer-event")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_owned();
+                    let delivery = headers
+                        .get("x-deployer-delivery")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_owned();
+                    let json: serde_json::Value = serde_json::from_slice(&body).expect("json body");
+                    captured.lock().expect("lock").push((ev, delivery, json));
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        )
+        .route(
+            "/fail",
+            post(|| async { (StatusCode::BAD_GATEWAY, "upstream unavailable") }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let ok_target = Target::Webhook {
+        url: format!("http://{addr}/ok"),
+        secret_env: None,
+        timeout_secs: Some(5),
+    };
+    runner(Tools::default())
+        .run(&ok_target, &job())
+        .await
+        .expect("webhook ok");
+
+    {
+        let items = received.lock().expect("lock");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0, "deploy");
+        assert_eq!(items[0].1, "42");
+        assert_eq!(items[0].2["project"], "app");
+        assert_eq!(items[0].2["environment"], "production");
+        assert_eq!(items[0].2["version"], "v1.2.3");
+        assert_eq!(items[0].2["image"], job().reference());
+        assert_eq!(items[0].2["digest"], job().digest);
+    }
+
+    // Non-2xx fails with status + body snippet.
+    let fail_target = Target::Webhook {
+        url: format!("http://{addr}/fail"),
+        secret_env: None,
+        timeout_secs: Some(5),
+    };
+    let err = runner(Tools::default())
+        .run(&fail_target, &job())
+        .await
+        .expect_err("must fail on 502");
+    assert!(err.contains("502"), "{err}");
+    assert!(err.contains("upstream unavailable"), "{err}");
+
+    // Missing secret_env fails before sending any request.
+    let missing_secret = Target::Webhook {
+        url: format!("http://{addr}/ok"),
+        secret_env: Some("DEPLOYER_TEST_UNSET_WEBHOOK_SECRET_9999".into()),
+        timeout_secs: Some(5),
+    };
+    let err = runner(Tools::default())
+        .run(&missing_secret, &job())
+        .await
+        .expect_err("must fail when secret_env missing");
+    assert!(err.contains("is not set"), "{err}");
+
+    // Verify RFC 4231 HMAC-SHA256 test vector.
+    assert_eq!(
+        deployer_targets::webhook::hmac_sha256_hex(
+            b"key",
+            b"The quick brown fox jumps over the lazy dog"
+        ),
+        "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
+    );
+}
