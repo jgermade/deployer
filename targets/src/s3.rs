@@ -79,6 +79,60 @@ pub trait ObjectStore: Send + Sync {
     ) -> impl Future<Output = Result<(), String>> + Send;
 }
 
+impl<S: ObjectStore> ObjectStore for Option<S> {
+    async fn list(
+        &self,
+        region: Option<&str>,
+        bucket: &str,
+        prefix: &str,
+    ) -> Result<Vec<String>, String> {
+        match self {
+            Some(store) => store.list(region, bucket, prefix).await,
+            None => Err("S3 target is not configured".into()),
+        }
+    }
+
+    async fn put(
+        &self,
+        region: Option<&str>,
+        bucket: &str,
+        object: Object<'_>,
+    ) -> Result<(), String> {
+        match self {
+            Some(store) => store.put(region, bucket, object).await,
+            None => Err("S3 target is not configured".into()),
+        }
+    }
+
+    async fn delete(
+        &self,
+        region: Option<&str>,
+        bucket: &str,
+        keys: &[String],
+    ) -> Result<(), String> {
+        match self {
+            Some(store) => store.delete(region, bucket, keys).await,
+            None => Err("S3 target is not configured".into()),
+        }
+    }
+
+    async fn invalidate(
+        &self,
+        distribution_id: &str,
+        path: &str,
+        caller_reference: &str,
+    ) -> Result<(), String> {
+        match self {
+            Some(store) => {
+                store
+                    .invalidate(distribution_id, path, caller_reference)
+                    .await
+            }
+            None => Err("S3 target is not configured".into()),
+        }
+    }
+}
+
 /// An object to upload.
 #[derive(Debug, Clone, Copy)]
 pub struct Object<'a> {
