@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::ValidationError;
-use crate::schema::{AdminConfig, AllowRule, Artifact, Config, Issuer, Target};
+use crate::schema::{AdminConfig, AllowRule, Artifact, Config, GitHubAppConfig, Issuer, Target};
 
 /// Claims checked by dedicated fields or by token validation itself; listing them
 /// under `claims` would be ambiguous.
@@ -58,6 +58,11 @@ static ENV_VAR_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[A-Za-z_][A-Za-z0-9_]{0,127}\z").expect("static regex is valid")
 });
 
+static GITHUB_REPO_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}\z")
+        .expect("static regex is valid")
+});
+
 struct Errors(Vec<ValidationError>);
 
 impl Errors {
@@ -83,6 +88,10 @@ impl Config {
             check_admin(&mut errors, "admin", admin);
         }
 
+        if let Some(github) = &self.github {
+            check_github(&mut errors, "github", github);
+        }
+
         if self.issuers.is_empty() {
             errors.push("issuers", "at least one issuer is required");
         }
@@ -100,6 +109,14 @@ impl Config {
                 &format!("{project_path}.artifact"),
                 &project.artifact,
             );
+            if let Some(repo) = &project.github_repo
+                && !is_valid_github_repo(repo)
+            {
+                errors.push(
+                    format!("{project_path}.github_repo"),
+                    "must be a valid GitHub repository in owner/repo format",
+                );
+            }
 
             if project.environments.is_empty() {
                 errors.push(
@@ -109,6 +126,14 @@ impl Config {
             }
             for (env_name, env) in &project.environments {
                 let env_path = format!("{project_path}.environments.{env_name}");
+                if let Some(gh_env) = &env.github_environment
+                    && (!is_clean(gh_env) || gh_env.len() > 255)
+                {
+                    errors.push(
+                        format!("{env_path}.github_environment"),
+                        "must be 1..255 printable characters",
+                    );
+                }
                 if env.allow.is_empty() {
                     errors.push(format!("{env_path}.allow"), "at least one rule is required");
                 }
@@ -120,6 +145,38 @@ impl Config {
         }
 
         errors.0
+    }
+}
+
+fn is_valid_github_repo(value: &str) -> bool {
+    if !GITHUB_REPO_RE.is_match(value) {
+        return false;
+    }
+    !matches!(value.split_once('/'), Some((_, "." | "..")))
+}
+
+fn check_github(errors: &mut Errors, path: &str, github: &GitHubAppConfig) {
+    if github.app_id == 0 {
+        errors.push(format!("{path}.app_id"), "must be greater than 0");
+    }
+    if github.installation_id == 0 {
+        errors.push(format!("{path}.installation_id"), "must be greater than 0");
+    }
+    if !github.private_key_path.is_absolute() {
+        errors.push(
+            format!("{path}.private_key_path"),
+            "must be an absolute path",
+        );
+    }
+    let valid_base = !github.api_base.ends_with('/')
+        && !github.api_base.contains('?')
+        && !github.api_base.contains('#')
+        && (is_https_url(&github.api_base) || is_valid_admin_origin(&github.api_base));
+    if !valid_base {
+        errors.push(
+            format!("{path}.api_base"),
+            "must be an https:// URL without trailing slash (or http://localhost[:port] / http://127.0.0.1[:port] for local testing)",
+        );
     }
 }
 

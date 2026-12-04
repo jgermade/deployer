@@ -18,6 +18,12 @@ server:
 #     password_env: DEPLOYER_SMTP_PASSWORD
 #     tls: starttls
 
+# Optional GitHub App for reporting GitHub Deployments statuses.
+# github:
+#   app_id: 123456
+#   installation_id: 98765432
+#   private_key_path: /etc/deployer/github-app.pem
+
 issuers:
   github:
     url: https://token.actions.githubusercontent.com
