@@ -12,7 +12,7 @@ mod ratelimit;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use deployer_artifact::{Resolver, SignatureVerifier};
 use deployer_config::Config;
@@ -57,6 +57,7 @@ pub struct App<B: Backends> {
     pub(crate) github_webhook_secret: Option<Vec<u8>>,
     pub(crate) rate_limiter: RateLimiter,
     pub(crate) rate_limits: RateLimits,
+    pub(crate) started_at: Instant,
     locks: std::sync::Mutex<HashMap<(String, String), TargetLock>>,
 }
 
@@ -95,6 +96,7 @@ impl<B: Backends> App<B> {
             github_webhook_secret: None,
             rate_limiter: RateLimiter::new(),
             rate_limits: RateLimits::default(),
+            started_at: Instant::now(),
             locks: std::sync::Mutex::new(HashMap::new()),
         })
     }
