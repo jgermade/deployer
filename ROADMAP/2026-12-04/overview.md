@@ -49,6 +49,16 @@ the schema lives in `core/config`. Highlights:
 
 Audit log and deploy history: SQLite.
 
+## Status (end of 2026-12-04 session)
+
+- Phases 0–2 are implemented on branch `claude/gallant-allen-pw4ty5` (no PR yet).
+  All `STACK.md` verification commands pass locally (138 tests).
+- Work continues in a new session and branch. Start from
+  `RECORD/2026-12-04.phase-3-planning` (open decisions and pending checks).
+- Verified only with fakes so far (need a real environment): cosign binary,
+  ssh, docker daemon (compose up), AWS S3/CloudFront calls, OCI registry
+  resolution against ghcr.io. CI has never run on GitHub.
+
 ## Schedule
 
 ```mermaid

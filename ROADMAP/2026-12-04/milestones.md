@@ -66,6 +66,14 @@ Target is a trait; each implementation receives only validated, typed input.
 - Optionally act as a custom deployment protection rule (GitHub App gate).
 - Open questions: which of the three, and GitHub App vs repository webhook.
 
+### Pre-production hardening
+
+- End-to-end run in a real environment: cosign, ssh, docker compose, S3,
+  CloudFront, ghcr.io (see the status section in overview.md).
+- First CI run on GitHub (PR from the phase 0–2 branch).
+- Private registry authentication (tag resolution, cosign, OCI artifacts).
+- API rate limiting (or document it as the reverse proxy's job).
+
 ### Other
 
 Rollback from digest history, notifications (Slack/webhook), pull mode, native
@@ -77,3 +85,7 @@ Sigstore verification instead of the binary, private registry auth.
   that skips verification.
 - Config schema churn → freeze v0 before targets; changes require approval.
 - Dependency footprint (async HTTP, AWS SDK, SSH) → agree the list up front.
+- Admin panel adds a new attack surface (sessions, email, WebAuthn) → keep it on
+  a separate listener or path, behind the same policy and audit rules.
+- GitHub webhook trigger uses a shared secret instead of a per-job OIDC token →
+  only adopt it with explicit policy rules for that source.
