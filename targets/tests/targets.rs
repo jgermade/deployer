@@ -74,10 +74,16 @@ fn runner(tools: Tools) -> Runner {
     runner
 }
 
+/// Serializes tests that write and execute temporary shell scripts so another
+/// thread cannot `fork()` while a script file descriptor is still open for
+/// writing (which triggers Linux `ETXTBSY`).
+static SCRIPT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 // ---------------------------------------------------------------- script
 
 #[tokio::test]
 async fn script_gets_fixed_args_reference_version_and_env() {
+    let _guard = SCRIPT_LOCK.lock().await;
     let dir = test_dir("script-ok");
     let program = fake(&dir, "deploy", "exit 0");
     let target = Target::Script {
@@ -110,6 +116,7 @@ async fn script_gets_fixed_args_reference_version_and_env() {
 
 #[tokio::test]
 async fn script_failure_reports_stderr() {
+    let _guard = SCRIPT_LOCK.lock().await;
     let dir = test_dir("script-fail");
     let program = fake(&dir, "deploy", "echo 'disk full' >&2; exit 3");
     let target = Target::Script {
@@ -124,6 +131,7 @@ async fn script_failure_reports_stderr() {
 
 #[tokio::test]
 async fn script_timeout_kills_the_program() {
+    let _guard = SCRIPT_LOCK.lock().await;
     let dir = test_dir("script-slow");
     let program = fake(&dir, "deploy", "sleep 5");
     let target = Target::Script {
@@ -165,6 +173,7 @@ fn fake_docker(dir: &Path, images: Option<&str>) -> PathBuf {
 
 #[tokio::test]
 async fn compose_checks_pins_pulls_and_starts() {
+    let _guard = SCRIPT_LOCK.lock().await;
     let dir = test_dir("compose-ok");
     let docker = fake_docker(&dir, None);
     let project_dir = dir.join("project");
@@ -196,6 +205,7 @@ async fn compose_checks_pins_pulls_and_starts() {
 
 #[tokio::test]
 async fn compose_refuses_project_not_using_the_pinned_image() {
+    let _guard = SCRIPT_LOCK.lock().await;
     let dir = test_dir("compose-unpinned");
     let docker = fake_docker(&dir, Some("ghcr.io/owner/app:latest"));
     let target = Target::Compose {
@@ -232,6 +242,7 @@ async fn compose_without_docker_fails() {
 
 #[tokio::test]
 async fn ssh_runs_the_fixed_remote_command() {
+    let _guard = SCRIPT_LOCK.lock().await;
     let dir = test_dir("ssh-ok");
     let ssh = fake(&dir, "ssh", "exit 0");
     let target = Target::Ssh {
@@ -264,6 +275,7 @@ async fn ssh_runs_the_fixed_remote_command() {
 
 #[tokio::test]
 async fn ssh_refuses_unsafe_remote_words_without_connecting() {
+    let _guard = SCRIPT_LOCK.lock().await;
     let dir = test_dir("ssh-unsafe");
     let ssh = fake(&dir, "ssh", "exit 0");
     let target = Target::Ssh {
@@ -285,6 +297,7 @@ async fn ssh_refuses_unsafe_remote_words_without_connecting() {
 
 #[tokio::test]
 async fn ssh_failure_reports_stderr() {
+    let _guard = SCRIPT_LOCK.lock().await;
     let dir = test_dir("ssh-fail");
     let ssh = fake(
         &dir,
