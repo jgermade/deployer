@@ -24,6 +24,7 @@ use crate::pipeline::{self, Accepted};
 use crate::{App, Backends, db_time, now};
 
 const MAX_BODY_BYTES: usize = 16 * 1024;
+const MAX_WEBHOOK_BODY_BYTES: usize = 256 * 1024;
 const HISTORY_LIMIT: u32 = 20;
 
 pub fn router<B: Backends>(app: Arc<App<B>>) -> Router {
@@ -38,8 +39,15 @@ pub fn router<B: Backends>(app: Arc<App<B>>) -> Router {
     if app.admin.is_some() {
         r = r.merge(crate::admin::router::<B>());
     }
-    r.layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .with_state(app)
+    let mut r = r.layer(DefaultBodyLimit::max(MAX_BODY_BYTES));
+    if app.github_webhook_secret.is_some() {
+        r = r.route(
+            "/v1/webhooks/github",
+            post(crate::github::webhook_handler::<B>)
+                .layer(DefaultBodyLimit::max(MAX_WEBHOOK_BODY_BYTES)),
+        );
+    }
+    r.with_state(app)
 }
 
 #[derive(Debug)]

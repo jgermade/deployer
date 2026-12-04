@@ -285,6 +285,7 @@ async fn github_reporter_signs_app_jwt_and_caches_installation_token() {
         installation_id: 9999,
         private_key_path: "/unused.pem".into(),
         api_base,
+        webhook_secret_env: None,
     };
     let reporter =
         GitHubReporter::with_encoding_key(&cfg, EncodingKey::from_rsa_der(KEY)).expect("reporter");
@@ -432,4 +433,179 @@ async fn deploy_pipeline_reports_github_statuses_and_survives_github_outage() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(final_status, Some(deployer_store::Status::Succeeded));
+}
+
+#[tokio::test]
+async fn github_deployment_webhook_verifies_hmac_deduplicates_and_enforces_policy() {
+    let (api_base, mock) = start_mock_github().await;
+    let yaml = format!(
+        r#"
+server:
+  listen: 127.0.0.1:0
+  database: /unused.db
+  cosign_binary: /usr/local/bin/cosign
+github:
+  app_id: 4242
+  installation_id: 9999
+  private_key_path: /unused/app.pem
+  api_base: {api_base}
+  webhook_secret_env: GH_WEBHOOK_SECRET
+issuers:
+  github:
+    url: https://token.actions.githubusercontent.com
+projects:
+  app:
+    github_repo: owner/app
+    artifact:
+      image: ghcr.io/owner/app
+      version_pattern: '^v\d+\.\d+\.\d+$'
+      cosign:
+        identity: https://github.com/owner/app/.github/workflows/build.yml@refs/heads/main
+        issuer: https://token.actions.githubusercontent.com
+    environments:
+      production:
+        github_environment: prod-eu
+        allow_github_deployments:
+          - creators: [octocat]
+        allow:
+          - issuer: github
+            audience: https://deploy.example.com
+            claims:
+              sub: repo:owner/app:environment:production
+        target:
+          type: script
+          command: [/usr/local/bin/deploy, production]
+"#
+    );
+    let config = Config::from_yaml(&yaml).expect("config");
+    let gh_cfg = config.github.clone().expect("github config");
+    let reporter = GitHubReporter::with_encoding_key(&gh_cfg, EncodingKey::from_rsa_der(KEY))
+        .expect("reporter");
+
+    let secret = b"webhook-hmac-secret";
+    let app = Arc::new(
+        App::<GitHubBackends>::new(
+            config,
+            Fetcher,
+            FakeResolver,
+            FakeVerifier,
+            FakeRunner,
+            NoopMailer,
+            reporter,
+            NoopNotifier,
+            Store::open_in_memory().expect("store"),
+        )
+        .expect("app")
+        .with_github_webhook_secret(secret.to_vec()),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let service = router(Arc::clone(&app));
+    tokio::spawn(async move { axum::serve(listener, service).await });
+    let http = reqwest::Client::new();
+    let url = format!("http://{addr}/v1/webhooks/github");
+
+    let sign = |body: &[u8]| format!("sha256={}", deployer::hmac_sha256_hex(secret, body));
+
+    // 1. Bad signature -> 401.
+    let res = http
+        .post(&url)
+        .header("x-github-event", "ping")
+        .header("x-hub-signature-256", "sha256=deadbeef")
+        .body("{}")
+        .send()
+        .await
+        .expect("bad sig");
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Ping with valid signature -> 200.
+    let ping_body = b"{\"zen\":\"keep it simple\"}";
+    let res = http
+        .post(&url)
+        .header("x-github-event", "ping")
+        .header("x-hub-signature-256", sign(ping_body))
+        .body(ping_body.to_vec())
+        .send()
+        .await
+        .expect("ping");
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // 3. Valid deployment event -> 202 + deploys + reports statuses on deployment 888.
+    let deploy_body = serde_json::to_vec(&json!({
+        "action": "created",
+        "repository": { "full_name": "owner/app" },
+        "deployment": {
+            "id": 888,
+            "environment": "prod-eu",
+            "ref": "v3.1.0",
+            "creator": { "login": "octocat" }
+        }
+    }))
+    .expect("json");
+    let res = http
+        .post(&url)
+        .header("x-github-event", "deployment")
+        .header("x-github-delivery", "delivery-001")
+        .header("x-hub-signature-256", sign(&deploy_body))
+        .body(deploy_body.clone())
+        .send()
+        .await
+        .expect("valid deployment");
+    assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+    // 4. Replay of the same delivery ID -> 409 Conflict.
+    let replay = http
+        .post(&url)
+        .header("x-github-event", "deployment")
+        .header("x-github-delivery", "delivery-001")
+        .header("x-hub-signature-256", sign(&deploy_body))
+        .body(deploy_body)
+        .send()
+        .await
+        .expect("replay");
+    assert_eq!(replay.status(), StatusCode::CONFLICT);
+
+    // 5. Unauthorized creator -> 403 Forbidden + recorded in denials table.
+    let denied_body = serde_json::to_vec(&json!({
+        "action": "created",
+        "repository": { "full_name": "owner/app" },
+        "deployment": {
+            "id": 889,
+            "environment": "prod-eu",
+            "ref": "v3.1.0",
+            "creator": { "login": "intruder" }
+        }
+    }))
+    .expect("json");
+    let denied = http
+        .post(&url)
+        .header("x-github-event", "deployment")
+        .header("x-github-delivery", "delivery-002")
+        .header("x-hub-signature-256", sign(&denied_body))
+        .body(denied_body)
+        .send()
+        .await
+        .expect("denied");
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert_eq!(app.store.denial_count().expect("denials"), 1);
+
+    // Wait for deployment 888 to finish and verify GitHub status reports.
+    for _ in 0..100 {
+        if mock
+            .statuses
+            .lock()
+            .expect("lock")
+            .iter()
+            .any(|(_, id, st)| *id == 888 && st == "success")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let statuses = mock.statuses.lock().expect("lock").clone();
+    assert!(statuses.contains(&("owner/app".into(), 888, "queued".into())));
+    assert!(statuses.contains(&("owner/app".into(), 888, "in_progress".into())));
+    assert!(statuses.contains(&("owner/app".into(), 888, "success".into())));
 }

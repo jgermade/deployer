@@ -52,6 +52,7 @@ pub struct App<B: Backends> {
     pub notifier: B::Notifier,
     pub store: Arc<Store>,
     pub(crate) admin: Option<admin::AdminState>,
+    pub(crate) github_webhook_secret: Option<Vec<u8>>,
     locks: std::sync::Mutex<HashMap<(String, String), TargetLock>>,
 }
 
@@ -85,8 +86,15 @@ impl<B: Backends> App<B> {
             notifier,
             store: Arc::new(store),
             admin,
+            github_webhook_secret: None,
             locks: std::sync::Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Enables `POST /v1/webhooks/github` using the given HMAC-SHA256 shared secret.
+    pub fn with_github_webhook_secret(mut self, secret: Vec<u8>) -> Self {
+        self.github_webhook_secret = Some(secret);
+        self
     }
 
     /// The lock that serializes deploys to one project/environment.

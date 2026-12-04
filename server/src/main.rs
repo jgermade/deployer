@@ -147,8 +147,27 @@ async fn run(path: &Path) -> Result<(), String> {
             "outbound notifications enabled"
         );
     }
+    let webhook_secret = match config
+        .github
+        .as_ref()
+        .and_then(|g| g.webhook_secret_env.as_deref())
+    {
+        Some(var) => {
+            let val = std::env::var(var).map_err(|_| {
+                format!("GitHub webhook secret environment variable {var:?} is not set")
+            })?;
+            if val.is_empty() {
+                return Err(format!(
+                    "GitHub webhook secret environment variable {var:?} is empty"
+                ));
+            }
+            tracing::info!("GitHub deployment webhook trigger enabled");
+            Some(val.into_bytes())
+        }
+        None => None,
+    };
     let listen = config.server.listen;
-    let app = Arc::new(App::<Production>::new(
+    let mut app = App::<Production>::new(
         config,
         fetcher,
         OciResolver::with_credentials(registry_creds),
@@ -158,7 +177,11 @@ async fn run(path: &Path) -> Result<(), String> {
         reporter,
         notifier,
         store,
-    )?);
+    )?;
+    if let Some(secret) = webhook_secret {
+        app = app.with_github_webhook_secret(secret);
+    }
+    let app = Arc::new(app);
 
     let listener = tokio::net::TcpListener::bind(listen)
         .await

@@ -359,3 +359,274 @@ impl DeploymentReporter for OptionalGitHubReporter {
         }
     }
 }
+
+// --- Inbound GitHub `deployment` webhook trigger ---------------------------
+
+const WEBHOOK_DELIVERY_TTL_SECS: u64 = 86_400;
+
+#[derive(Deserialize)]
+struct WebhookPayload {
+    #[serde(default)]
+    action: Option<String>,
+    repository: WebhookRepo,
+    deployment: WebhookDeployment,
+    #[serde(default)]
+    sender: Option<WebhookUser>,
+}
+
+#[derive(Deserialize)]
+struct WebhookRepo {
+    full_name: String,
+}
+
+#[derive(Deserialize)]
+struct WebhookDeployment {
+    id: u64,
+    environment: String,
+    #[serde(rename = "ref")]
+    git_ref: String,
+    #[serde(default)]
+    creator: Option<WebhookUser>,
+}
+
+#[derive(Deserialize)]
+struct WebhookUser {
+    login: String,
+}
+
+/// Handles `POST /v1/webhooks/github` with HMAC-SHA256 verification, delivery
+/// replay protection, and centralized authorization in `deployer-policy`.
+pub(crate) async fn webhook_handler<B: crate::Backends>(
+    axum::extract::State(app): axum::extract::State<std::sync::Arc<crate::App<B>>>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use axum::Json;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse as _;
+    use deployer_policy::{GitHubDeploymentEvent, authorize_github_deployment};
+    use deployer_store::{Denial, NewDeploy};
+    use subtle::ConstantTimeEq as _;
+
+    let Some(secret) = app.github_webhook_secret.as_deref() else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response();
+    };
+
+    let provided_sig = headers
+        .get("x-hub-signature-256")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("sha256="));
+    let expected_sig = crate::notify::hmac_sha256_hex(secret, &body);
+    let sig_ok =
+        provided_sig.is_some_and(|sig| bool::from(sig.as_bytes().ct_eq(expected_sig.as_bytes())));
+    if !sig_ok {
+        tracing::warn!("GitHub webhook rejected: invalid signature");
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "unauthorized" })),
+        )
+            .into_response();
+    }
+
+    let event_type = headers
+        .get("x-github-event")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if event_type == "ping" {
+        return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
+    }
+    if event_type != "deployment" {
+        return (StatusCode::OK, Json(json!({ "ignored": true }))).into_response();
+    }
+
+    let Some(delivery) = headers
+        .get("x-github-delivery")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|d| !d.is_empty() && d.len() <= 128 && !d.chars().any(char::is_control))
+        .map(str::to_owned)
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "missing or invalid delivery id" })),
+        )
+            .into_response();
+    };
+
+    let now_secs = now();
+    let delivery_for_store = delivery.clone();
+    let first_delivery = match app
+        .with_store(move |s| {
+            s.consume_token(
+                "github-webhook",
+                &delivery_for_store,
+                crate::db_time(now_secs.saturating_add(WEBHOOK_DELIVERY_TTL_SECS)),
+                crate::db_time(now_secs),
+            )
+        })
+        .await
+    {
+        Ok(ok) => ok,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot record GitHub webhook delivery");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "internal error" })),
+            )
+                .into_response();
+        }
+    };
+    if !first_delivery {
+        tracing::warn!(%delivery, "duplicate GitHub webhook delivery rejected");
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "duplicate delivery" })),
+        )
+            .into_response();
+    }
+
+    let payload: WebhookPayload = match serde_json::from_slice(&body) {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::info!(error = %e, "malformed GitHub deployment webhook payload");
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid payload" })),
+            )
+                .into_response();
+        }
+    };
+    if payload.action.as_deref().is_some_and(|a| a != "created") {
+        return (StatusCode::OK, Json(json!({ "ignored": true }))).into_response();
+    }
+
+    let creator = payload
+        .deployment
+        .creator
+        .or(payload.sender)
+        .map(|u| u.login)
+        .unwrap_or_default();
+
+    let grant = match authorize_github_deployment(
+        &app.config,
+        &GitHubDeploymentEvent {
+            repo: &payload.repository.full_name,
+            environment: &payload.deployment.environment,
+            git_ref: &payload.deployment.git_ref,
+            creator: &creator,
+        },
+    ) {
+        Ok(grant) => grant,
+        Err(denial) => {
+            tracing::warn!(
+                repo = %payload.repository.full_name,
+                environment = %payload.deployment.environment,
+                creator = %creator,
+                reason = %denial,
+                "GitHub deployment webhook denied"
+            );
+            let clip = |s: &str| s.chars().take(128).collect::<String>();
+            let repo = clip(&payload.repository.full_name);
+            let env = clip(&payload.deployment.environment);
+            let git_ref = clip(&payload.deployment.git_ref);
+            let sub = clip(&creator);
+            let reason = denial.to_string();
+            let _ = app
+                .with_store(move |s| {
+                    s.record_denial(&Denial {
+                        at: crate::db_time(now_secs),
+                        issuer: "github-webhook",
+                        subject: (!sub.is_empty()).then_some(sub.as_str()),
+                        project: &repo,
+                        environment: &env,
+                        version: Some(&git_ref),
+                        reason: &reason,
+                    })
+                })
+                .await;
+            return (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden" }))).into_response();
+        }
+    };
+
+    let project = grant.project.to_string();
+    let environment = grant.environment.to_string();
+    let version = payload.deployment.git_ref;
+    let gh_deployment_id = payload.deployment.id;
+    let audit_claims = json!({
+        "github_delivery": delivery,
+        "github_deployment_id": gh_deployment_id,
+        "github_repo": payload.repository.full_name,
+        "github_creator": creator,
+    });
+
+    let id = {
+        let (project, environment, version, creator) = (
+            project.clone(),
+            environment.clone(),
+            version.clone(),
+            creator.clone(),
+        );
+        match app
+            .with_store(move |s| {
+                s.create_deploy(&NewDeploy {
+                    project: &project,
+                    environment: &environment,
+                    version: &version,
+                    issuer: "github-webhook",
+                    subject: (!creator.is_empty()).then_some(creator.as_str()),
+                    claims: &audit_claims,
+                    requested_at: crate::db_time(now_secs),
+                })
+            })
+            .await
+        {
+            Ok(id) => id,
+            Err(e) => {
+                tracing::error!(error = %e, "cannot create deploy from GitHub webhook");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": "internal error" })),
+                )
+                    .into_response();
+            }
+        }
+    };
+
+    tracing::info!(
+        deploy = id,
+        github_deployment = gh_deployment_id,
+        %project,
+        %environment,
+        %version,
+        %creator,
+        "deploy accepted via GitHub webhook"
+    );
+
+    let actor = if creator.is_empty() {
+        "github-webhook".to_owned()
+    } else {
+        creator
+    };
+    tokio::spawn(crate::pipeline::run(
+        std::sync::Arc::clone(&app),
+        crate::pipeline::Accepted {
+            id,
+            project,
+            environment,
+            version,
+            actor,
+            pinned_digest: None,
+            github_deployment_id: Some(gh_deployment_id),
+        },
+    ));
+
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "id": id,
+            "status": "queued",
+            "url": format!("/v1/deploys/{id}"),
+        })),
+    )
+        .into_response()
+}
