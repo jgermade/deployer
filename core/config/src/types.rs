@@ -37,6 +37,14 @@ impl Name {
     }
 }
 
+// Sound because `Name` derives `Eq`, `Ord` and `Hash` from its inner `String`,
+// which agree with `str`. Lets maps keyed by `Name` be queried with `&str`.
+impl std::borrow::Borrow<str> for Name {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
 impl fmt::Display for Name {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)

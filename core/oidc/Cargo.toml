@@ -1,0 +1,21 @@
+[package]
+name = "deployer-oidc"
+description = "OIDC token validation with per-issuer JWKS caching"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+deployer-config.workspace = true
+deployer-policy.workspace = true
+jsonwebtoken.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

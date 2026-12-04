@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core/config", "server"]
+members = ["core/config", "core/policy", "core/oidc", "core/artifact", "core/store", "server"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,11 +9,24 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+deployer-artifact = { path = "core/artifact" }
 deployer-config = { path = "core/config" }
+deployer-oidc = { path = "core/oidc" }
+deployer-policy = { path = "core/policy" }
+deployer-store = { path = "core/store" }
+axum = "0.8"
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
+oci-client = { version = "0.18", default-features = false, features = ["rustls-tls"] }
 regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 serde_yaml_ng = "0.10"
 thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "process", "time", "net", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
