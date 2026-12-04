@@ -456,3 +456,29 @@ fn invalid_github_config_is_rejected() {
         ]
     );
 }
+
+#[test]
+fn valid_notifications_parse_with_defaults() {
+    let yaml = format!(
+        "{BASE}\nnotifications:\n  - type: webhook\n    url: https://hooks.example.com/deploy\n    secret_env: DEPLOYER_WEBHOOK_SECRET\n    projects: [app]\n  - type: slack\n    url: https://hooks.slack.com/services/T000/B000/XXXX\n    events: [failed, canceled]\n"
+    );
+    let config = Config::from_yaml(&yaml).expect("valid notifications");
+    assert_eq!(config.notifications.len(), 2);
+}
+
+#[test]
+fn invalid_notifications_are_rejected() {
+    let yaml = format!(
+        "{BASE}\nnotifications:\n  - type: webhook\n    url: http://hooks.example.com/deploy\n    secret_env: 123BAD\n    events: [succeeded, succeeded]\n    projects: [missing]\n  - type: slack\n    url: https://hooks.slack.com/ok\n    events: []\n"
+    );
+    assert_eq!(
+        invalid_paths(&yaml),
+        [
+            "notifications[0].url",
+            "notifications[0].secret_env",
+            "notifications[0].events[1]",
+            "notifications[0].projects[0]",
+            "notifications[1].events",
+        ]
+    );
+}

@@ -24,6 +24,17 @@ server:
 #   installation_id: 98765432
 #   private_key_path: /etc/deployer/github-app.pem
 
+# Optional outbound deploy notifications (webhooks and Slack).
+# notifications:
+#   - type: webhook
+#     url: https://hooks.example.com/deploy
+#     secret_env: DEPLOYER_WEBHOOK_SECRET
+#     events: [succeeded, failed, canceled]
+#   - type: slack
+#     url: https://hooks.slack.com/services/T000/B000/XXXX
+#     events: [failed]
+#     projects: [my-app]
+
 issuers:
   github:
     url: https://token.actions.githubusercontent.com

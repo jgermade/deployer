@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 pub use schema::{
     AdminConfig, AllowRule, Artifact, Config, CosignIdentity, Environment, GitHubAppConfig, Issuer,
-    Project, ServerConfig, SmtpConfig, SmtpTls, Target,
+    Notification, NotificationEvent, Project, ServerConfig, SmtpConfig, SmtpTls, Target,
 };
 pub use types::{Name, VersionPattern};
 

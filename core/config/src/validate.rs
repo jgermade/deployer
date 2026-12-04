@@ -6,7 +6,9 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::ValidationError;
-use crate::schema::{AdminConfig, AllowRule, Artifact, Config, GitHubAppConfig, Issuer, Target};
+use crate::schema::{
+    AdminConfig, AllowRule, Artifact, Config, GitHubAppConfig, Issuer, Notification, Target,
+};
 
 /// Claims checked by dedicated fields or by token validation itself; listing them
 /// under `claims` would be ambiguous.
@@ -144,7 +146,85 @@ impl Config {
             }
         }
 
+        for (i, notification) in self.notifications.iter().enumerate() {
+            check_notification(
+                &mut errors,
+                &format!("notifications[{i}]"),
+                notification,
+                self,
+            );
+        }
+
         errors.0
+    }
+}
+
+fn is_valid_notification_url(value: &str) -> bool {
+    if is_https_url(value) {
+        return true;
+    }
+    if let Some(rest) = value.strip_prefix("http://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        let host = authority.split(':').next().unwrap_or("");
+        return (host == "localhost" || host == "127.0.0.1")
+            && !value.chars().any(|c| c.is_whitespace() || c.is_control());
+    }
+    false
+}
+
+fn check_notification(
+    errors: &mut Errors,
+    path: &str,
+    notification: &Notification,
+    config: &Config,
+) {
+    let (url, secret_env, events, projects) = match notification {
+        Notification::Webhook {
+            url,
+            secret_env,
+            events,
+            projects,
+        } => (url, secret_env.as_deref(), events, projects),
+        Notification::Slack {
+            url,
+            events,
+            projects,
+        } => (url, None, events, projects),
+    };
+
+    if !is_valid_notification_url(url) {
+        errors.push(
+            format!("{path}.url"),
+            "must be an https:// URL (or http://localhost / http://127.0.0.1 for local testing)",
+        );
+    }
+    if let Some(env_var) = secret_env
+        && !ENV_VAR_RE.is_match(env_var)
+    {
+        errors.push(
+            format!("{path}.secret_env"),
+            "must be a valid environment variable name",
+        );
+    }
+    if events.is_empty() {
+        errors.push(format!("{path}.events"), "at least one event is required");
+    }
+    let mut seen_events = HashSet::new();
+    for (i, ev) in events.iter().enumerate() {
+        if !seen_events.insert(*ev) {
+            errors.push(
+                format!("{path}.events[{i}]"),
+                "duplicate notification event",
+            );
+        }
+    }
+    for (i, project) in projects.iter().enumerate() {
+        if !config.projects.contains_key(project) {
+            errors.push(
+                format!("{path}.projects[{i}]"),
+                format!("unknown project {:?}", project.as_str()),
+            );
+        }
     }
 }
 

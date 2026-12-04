@@ -31,9 +31,57 @@ pub struct Config {
     /// Optional GitHub App configuration for reporting GitHub Deployments statuses.
     #[serde(default)]
     pub github: Option<GitHubAppConfig>,
+    /// Optional outbound notification destinations (webhooks / Slack).
+    #[serde(default)]
+    pub notifications: Vec<Notification>,
     /// Trusted OIDC issuers, referenced by name from allow rules.
     pub issuers: BTreeMap<Name, Issuer>,
     pub projects: BTreeMap<Name, Project>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationEvent {
+    Succeeded,
+    Failed,
+    Canceled,
+}
+
+impl NotificationEvent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Canceled => "canceled",
+        }
+    }
+}
+
+fn default_notification_events() -> Vec<NotificationEvent> {
+    vec![NotificationEvent::Succeeded, NotificationEvent::Failed]
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Notification {
+    /// Generic JSON webhook with optional HMAC-SHA256 signature (`X-Deployer-Signature-256`).
+    Webhook {
+        url: String,
+        #[serde(default)]
+        secret_env: Option<String>,
+        #[serde(default = "default_notification_events")]
+        events: Vec<NotificationEvent>,
+        #[serde(default)]
+        projects: Vec<Name>,
+    },
+    /// Slack Incoming Webhook (`{"text": "..."}`).
+    Slack {
+        url: String,
+        #[serde(default = "default_notification_events")]
+        events: Vec<NotificationEvent>,
+        #[serde(default)]
+        projects: Vec<Name>,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize)]
