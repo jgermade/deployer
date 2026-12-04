@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use deployer::{App, Backends, HttpNotifier, OptionalGitHubReporter, OptionalSmtpMailer, router};
 use deployer_artifact::{CosignVerifier, OciResolver};
-use deployer_config::Config;
+use deployer_config::{Config, Target};
 use deployer_oidc::HttpFetcher;
 use deployer_store::Store;
 use deployer_targets::{AwsObjectStore, OciArtifactSource, Runner, Tools};
@@ -21,7 +21,7 @@ impl Backends for Production {
     type Fetcher = HttpFetcher;
     type Resolver = OciResolver;
     type Verifier = CosignVerifier;
-    type Runner = Runner<OciArtifactSource, AwsObjectStore>;
+    type Runner = Runner<OciArtifactSource, Option<AwsObjectStore>>;
     type Mailer = OptionalSmtpMailer;
     type Reporter = OptionalGitHubReporter;
     type Notifier = HttpNotifier;
@@ -119,10 +119,20 @@ async fn run(path: &Path) -> Result<(), String> {
     );
     let tools = Tools::discover();
     tracing::info!(docker = ?tools.docker, ssh = ?tools.ssh, "helper programs");
+    let has_s3 = config
+        .projects
+        .values()
+        .flat_map(|p| p.environments.values())
+        .any(|e| matches!(e.target, Target::S3 { .. }));
+    let object_store = if has_s3 {
+        Some(AwsObjectStore::from_env().await)
+    } else {
+        None
+    };
     let runner = Runner::with_s3(
         tools,
         OciArtifactSource::with_credentials(registry_creds.clone()),
-        AwsObjectStore::from_env().await,
+        object_store,
     );
     let mailer = OptionalSmtpMailer::from_config(config.admin.as_ref())?;
     if let Some(admin) = &config.admin {

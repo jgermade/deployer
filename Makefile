@@ -111,7 +111,7 @@ up:
 	"$$MAILPIT_BIN" --smtp "$(MAILPIT_SMTP)" --listen "$(MAILPIT_UI)" --quiet & \
 	MAILPIT_PID=$$!; \
 	trap 'kill $$MAILPIT_PID 2>/dev/null || true; wait $$MAILPIT_PID 2>/dev/null || true' INT TERM EXIT; \
-	echo "Starting deployer (Admin panel: http://localhost:8080, login email: admin@example.com)..."; \
+	echo "Starting deployer (Admin panel: http://localhost:8787, login email: admin@example.com)..."; \
 	cargo run -p deployer -- serve "$(CONFIG)"
 
 # Run local verification commands from STACK.md.
