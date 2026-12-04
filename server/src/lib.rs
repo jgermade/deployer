@@ -11,7 +11,7 @@ mod pipeline;
 mod ratelimit;
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use deployer_artifact::{Resolver, SignatureVerifier};
@@ -44,7 +44,7 @@ pub trait Backends: Send + Sync + 'static {
 }
 
 pub struct App<B: Backends> {
-    pub config: Arc<Config>,
+    config: RwLock<Arc<Config>>,
     pub tokens: TokenVerifier<B::Fetcher>,
     pub resolver: B::Resolver,
     pub signatures: B::Verifier,
@@ -83,7 +83,7 @@ impl<B: Backends> App<B> {
         };
         let tokens = TokenVerifier::new(&config, fetcher);
         Ok(Self {
-            config: Arc::new(config),
+            config: RwLock::new(Arc::new(config)),
             tokens,
             resolver,
             signatures,
@@ -99,6 +99,37 @@ impl<B: Backends> App<B> {
             started_at: Instant::now(),
             locks: std::sync::Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Returns a snapshot of the currently active configuration.
+    pub fn config(&self) -> Arc<Config> {
+        Arc::clone(&self.config.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Hot-reloads projects, environments, allow rules, and OIDC issuers from a
+    /// validated [`Config`]. Rejects changes to restart-only settings (`listen`,
+    /// `database`, `cosign_binary`, or `admin.public_url` / enabled state) so
+    /// operators never silently assume a listener or DB path moved.
+    pub fn reload_config(&self, next: Config) -> Result<(), String> {
+        let mut guard = self.config.write().unwrap_or_else(|e| e.into_inner());
+        let cur = &*guard;
+        if next.server.listen != cur.server.listen {
+            return Err("server.listen changed; restart required".into());
+        }
+        if next.server.database != cur.server.database {
+            return Err("server.database changed; restart required".into());
+        }
+        if next.server.cosign_binary != cur.server.cosign_binary {
+            return Err("server.cosign_binary changed; restart required".into());
+        }
+        if next.admin.as_ref().map(|a| a.public_url.as_str())
+            != cur.admin.as_ref().map(|a| a.public_url.as_str())
+        {
+            return Err("admin enabled state or public_url changed; restart required".into());
+        }
+        self.tokens.reload(&next);
+        *guard = Arc::new(next);
+        Ok(())
     }
 
     /// Returns the one-time setup token when the admin panel is in first-boot setup mode.

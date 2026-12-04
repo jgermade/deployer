@@ -536,3 +536,51 @@ async fn metrics_exposes_prometheus_counters_without_leaking_project_names() {
     // Must not leak project or environment names.
     assert!(!text.contains("production"), "{text}");
 }
+
+#[tokio::test]
+async fn reload_config_updates_environments_and_rejects_restart_only_changes() {
+    let h = start(0).await;
+
+    // Before reload, `canary` environment does not exist -> 403.
+    let (status, _) = h
+        .deploy(&token(PROD_SUB), request("canary", "v1.0.0"))
+        .await;
+    assert_eq!(status, 403);
+
+    // Hot-reload config adding `canary` environment.
+    let canary = format!(
+        "      canary:\n\
+        \x20       allow:\n\
+        \x20         - issuer: github\n\
+        \x20           audience: https://deploy.example.com\n\
+        \x20           claims:\n\
+        \x20             sub: {PROD_SUB}\n\
+        \x20       target:\n\
+        \x20         type: script\n\
+        \x20         command: [/usr/local/bin/deploy, canary]\n"
+    );
+    let extended_yaml = format!("{CONFIG}{canary}");
+    let next_cfg = Config::from_yaml(&extended_yaml).expect("valid extended config");
+    h.app.reload_config(next_cfg).expect("reload succeeds");
+
+    // Immediately after reload, deploying to `canary` is accepted and succeeds!
+    let (status, body) = h
+        .deploy(&token(PROD_SUB), request("canary", "v1.0.0"))
+        .await;
+    assert_eq!(status, 202, "{body}");
+    let id = body["id"].as_i64().expect("id");
+    assert_eq!(h.wait(PROD_SUB, id).await["status"], "succeeded");
+
+    // Changing a restart-only field (e.g. server.database) is rejected and keeps previous config.
+    let bad_restart_yaml = extended_yaml.replace("/unused.db", "/other.db");
+    let bad_cfg = Config::from_yaml(&bad_restart_yaml).expect("valid yaml");
+    let err = h
+        .app
+        .reload_config(bad_cfg)
+        .expect_err("must reject database change");
+    assert!(err.contains("restart required"), "{err}");
+    assert_eq!(
+        h.app.config().server.database,
+        std::path::PathBuf::from("/unused.db")
+    );
+}

@@ -176,7 +176,8 @@ fn resolve_github_context<B: Backends>(
     app: &App<B>,
     deploy: &Accepted,
 ) -> Option<(String, String)> {
-    let project = app.config.projects.get(deploy.project.as_str())?;
+    let config = app.config();
+    let project = config.projects.get(deploy.project.as_str())?;
     let repo = project.github_repo.as_ref()?;
     let env = project.environments.get(deploy.environment.as_str())?;
     let gh_env = env
@@ -211,9 +212,8 @@ async fn report_best_effort<B: Backends>(
 
 async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), String> {
     let id = deploy.id;
-    // Policy has already checked that both exist; the config is immutable.
-    let project = app
-        .config
+    let config = app.config();
+    let project = config
         .projects
         .get(deploy.project.as_str())
         .ok_or("project disappeared from configuration")?;

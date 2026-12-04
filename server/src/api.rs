@@ -134,8 +134,9 @@ async fn create_deploy<B: Backends>(
     let claims = authenticate(&app, &headers).await?;
     let now = now();
 
+    let config = app.config();
     let grant = match authorize(
-        &app.config,
+        &config,
         &claims,
         &request.project,
         &request.environment,
@@ -292,19 +293,13 @@ fn authorize_read<B: Backends>(
     project: &str,
     environment: &str,
 ) -> Result<(), ApiError> {
-    authorize(
-        &app.config,
-        claims,
-        project,
-        environment,
-        Action::Read,
-        now(),
-    )
-    .map(|_| ())
-    .map_err(|denial| {
-        tracing::info!(%project, %environment, reason = %denial, "read denied");
-        ApiError::NotFound
-    })
+    let config = app.config();
+    authorize(&config, claims, project, environment, Action::Read, now())
+        .map(|_| ())
+        .map_err(|denial| {
+            tracing::info!(%project, %environment, reason = %denial, "read denied");
+            ApiError::NotFound
+        })
 }
 
 async fn get_deploy<B: Backends>(

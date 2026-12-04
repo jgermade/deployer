@@ -401,7 +401,8 @@ async fn load_session_for<B: Backends>(
     };
     let role = lookup_user_role(app, &session.email).await;
     let expires_at = u64::try_from(session.expires_at).unwrap_or(0);
-    match authorize_admin(&app.config, &session.email, role, expires_at, action, now()) {
+    let config = app.config();
+    match authorize_admin(&config, &session.email, role, expires_at, action, now()) {
         Ok(grant) => SessionAuth::Ok(AuthSession {
             session,
             role: grant.role,
@@ -421,7 +422,8 @@ async fn load_smtp_settings<B: Backends>(app: &App<B>) -> Result<Option<SmtpSett
             serde_json::from_str(&raw).map_err(|e| format!("corrupt SMTP settings in DB: {e}"))?;
         return Ok(Some(settings));
     }
-    if let Some(cfg) = app.config.admin.as_ref().and_then(|a| a.smtp.as_ref()) {
+    let config = app.config();
+    if let Some(cfg) = config.admin.as_ref().and_then(|a| a.smtp.as_ref()) {
         return Ok(Some(SmtpSettings::from_config(cfg)?));
     }
     Ok(None)
@@ -431,8 +433,8 @@ async fn create_session_and_cookie<B: Backends>(
     app: &App<B>,
     email: &str,
 ) -> Result<String, String> {
-    let admin_cfg = app
-        .config
+    let config = app.config();
+    let admin_cfg = config
         .admin
         .as_ref()
         .ok_or_else(|| "admin panel is disabled".to_owned())?;
@@ -620,7 +622,8 @@ async fn setup_get<B: Backends>(
         }
     };
 
-    let yaml_smtp = app.config.admin.as_ref().and_then(|a| a.smtp.as_ref());
+    let config = app.config();
+    let yaml_smtp = config.admin.as_ref().and_then(|a| a.smtp.as_ref());
     let smtp_host = pending_smtp
         .as_ref()
         .map(|s| s.host.clone())
@@ -907,7 +910,7 @@ async fn otp_request<B: Backends>(
     }
     let generic_msg = "If that email is authorized, a 6-digit sign-in code has been sent.";
     let role = lookup_user_role(&app, &form.email).await;
-    let Ok((canonical_email, _)) = authorize_admin_login(&app.config, &form.email, role) else {
+    let Ok((canonical_email, _)) = authorize_admin_login(&app.config(), &form.email, role) else {
         tracing::info!("admin OTP requested for unauthorized email");
         return redirect_with_query("/login", "msg", generic_msg);
     };
@@ -982,7 +985,7 @@ async fn otp_verify<B: Backends>(
     }
     let invalid = "Invalid or expired sign-in code.";
     let role = lookup_user_role(&app, &form.email).await;
-    let Ok((canonical_email, _)) = authorize_admin_login(&app.config, &form.email, role) else {
+    let Ok((canonical_email, _)) = authorize_admin_login(&app.config(), &form.email, role) else {
         tracing::info!("admin OTP verify attempted for unauthorized email");
         return redirect_with_query("/login", "err", invalid);
     };
@@ -1070,7 +1073,11 @@ async fn logout<B: Backends>(
                 .await;
         }
     }
-    let is_https = app.config.admin.as_ref().is_some_and(AdminConfig::is_https);
+    let is_https = app
+        .config()
+        .admin
+        .as_ref()
+        .is_some_and(AdminConfig::is_https);
     let mut res = (StatusCode::SEE_OTHER, [(LOCATION, "/login")]).into_response();
     if let Ok(val) = HeaderValue::from_str(&clear_session_cookie(is_https)) {
         res.headers_mut().insert(SET_COOKIE, val);
@@ -1101,7 +1108,7 @@ async fn passkey_login_start<B: Backends>(
         return too_many_requests_json(retry);
     }
     let role = lookup_user_role(&app, &req.email).await;
-    let Ok((canonical_email, _)) = authorize_admin_login(&app.config, &req.email, role) else {
+    let Ok((canonical_email, _)) = authorize_admin_login(&app.config(), &req.email, role) else {
         return json_error(StatusCode::UNAUTHORIZED, "passkey sign-in unavailable");
     };
 
@@ -1179,7 +1186,7 @@ async fn passkey_login_finish<B: Backends>(
 
     // Re-check policy at completion time.
     let role = lookup_user_role(&app, &email).await;
-    let Ok((canonical_email, _)) = authorize_admin_login(&app.config, &email, role) else {
+    let Ok((canonical_email, _)) = authorize_admin_login(&app.config(), &email, role) else {
         return json_error(StatusCode::FORBIDDEN, "forbidden");
     };
 
@@ -1255,8 +1262,8 @@ async fn dashboard<B: Backends>(
         SessionAuth::Forbidden => return forbidden_response("forbidden"),
     };
 
-    let env_keys: Vec<(String, String)> = app
-        .config
+    let config = app.config();
+    let env_keys: Vec<(String, String)> = config
         .projects
         .iter()
         .flat_map(|(project, pcfg)| {
@@ -1265,14 +1272,8 @@ async fn dashboard<B: Backends>(
                 .map(move |env| (project.to_string(), env.to_string()))
         })
         .collect();
-    let projects: Vec<String> = app
-        .config
-        .projects
-        .keys()
-        .map(ToString::to_string)
-        .collect();
-    let env_names: Vec<String> = app
-        .config
+    let projects: Vec<String> = config.projects.keys().map(ToString::to_string).collect();
+    let env_names: Vec<String> = config
         .projects
         .values()
         .flat_map(|p| p.environments.keys().map(ToString::to_string))
@@ -1434,7 +1435,7 @@ async fn cancel_deploy<B: Backends>(
 
     let expires_at = u64::try_from(auth.session.expires_at).unwrap_or(0);
     if let Err(denial) = authorize_admin(
-        &app.config,
+        &app.config(),
         &auth.session.email,
         Some(auth.role),
         expires_at,
@@ -1516,7 +1517,7 @@ async fn rollback_deploy<B: Backends>(
     let now_secs = now();
     let expires_at = u64::try_from(auth.session.expires_at).unwrap_or(0);
     let grant = match authorize_admin(
-        &app.config,
+        &app.config(),
         &auth.session.email,
         Some(auth.role),
         expires_at,
