@@ -366,56 +366,51 @@ fn claims_require_registered_fields() {
 // --- Admin policy ---------------------------------------------------------
 
 fn config_with_admin() -> Config {
-    let yaml = format!(
-        "{CONFIG}\nadmin:\n  public_url: https://deploy.example.com\n  emails:\n    - Ops@Example.com\n  smtp:\n    host: smtp.example.com\n    from: deployer@example.com\n"
-    );
+    let yaml = format!("{CONFIG}\nadmin:\n  public_url: https://deploy.example.com\n");
     Config::from_yaml(&yaml).expect("valid config with admin")
 }
 
 #[test]
 fn admin_login_rejects_when_disabled_or_unknown() {
+    use deployer_config::AdminRole;
     use deployer_policy::{AdminDenial, authorize_admin_login};
 
     assert_eq!(
-        authorize_admin_login(&config(), "ops@example.com"),
+        authorize_admin_login(&config(), "ops@example.com", Some(AdminRole::Owner)),
         Err(AdminDenial::AdminDisabled)
     );
     assert_eq!(
-        authorize_admin_login(&config_with_admin(), "attacker@example.com"),
+        authorize_admin_login(&config_with_admin(), "attacker@example.com", None),
         Err(AdminDenial::UnknownAdmin("attacker@example.com".into()))
     );
     assert_eq!(
-        authorize_admin_login(&config_with_admin(), "   "),
+        authorize_admin_login(&config_with_admin(), "   ", Some(AdminRole::Owner)),
         Err(AdminDenial::UnknownAdmin(String::new()))
     );
     assert_eq!(
-        authorize_admin_login(&config_with_admin(), "  OPS@example.com "),
-        Ok("ops@example.com".into())
+        authorize_admin_login(
+            &config_with_admin(),
+            "  OPS@example.com ",
+            Some(AdminRole::Admin)
+        ),
+        Ok(("ops@example.com".into(), AdminRole::Admin))
     );
 }
 
 #[test]
-fn admin_action_checks_session_expiry_and_target() {
+fn admin_action_checks_session_expiry_roles_and_target() {
+    use deployer_config::AdminRole;
     use deployer_policy::{AdminAction, AdminDenial, authorize_admin};
 
     let cfg = config_with_admin();
     let expires = NOW + 600;
 
-    let grant = authorize_admin(
-        &cfg,
-        "ops@example.com",
-        expires,
-        AdminAction::ViewDashboard,
-        NOW,
-    )
-    .expect("dashboard allowed");
-    assert_eq!(grant.email, "ops@example.com");
-    assert!(grant.project.is_none());
-
+    // Session expiry and unknown user checks.
     assert_eq!(
         authorize_admin(
             &cfg,
             "ops@example.com",
+            Some(AdminRole::Owner),
             NOW,
             AdminAction::ViewDashboard,
             NOW
@@ -426,6 +421,7 @@ fn admin_action_checks_session_expiry_and_target() {
         authorize_admin(
             &cfg,
             "ops@example.com",
+            Some(AdminRole::Owner),
             NOW - 1,
             AdminAction::ManageOwnPasskeys,
             NOW
@@ -436,6 +432,7 @@ fn admin_action_checks_session_expiry_and_target() {
         authorize_admin(
             &cfg,
             "removed@example.com",
+            None,
             expires,
             AdminAction::ViewDashboard,
             NOW
@@ -443,9 +440,96 @@ fn admin_action_checks_session_expiry_and_target() {
         Err(AdminDenial::UnknownAdmin("removed@example.com".into()))
     );
 
+    // Member: dashboard and own passkeys allowed; deploy actions and owner actions denied.
+    let member_dash = authorize_admin(
+        &cfg,
+        "member@example.com",
+        Some(AdminRole::Member),
+        expires,
+        AdminAction::ViewDashboard,
+        NOW,
+    )
+    .expect("member dashboard");
+    assert_eq!(member_dash.role, AdminRole::Member);
+    assert!(
+        authorize_admin(
+            &cfg,
+            "member@example.com",
+            Some(AdminRole::Member),
+            expires,
+            AdminAction::ManageOwnPasskeys,
+            NOW,
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        authorize_admin(
+            &cfg,
+            "member@example.com",
+            Some(AdminRole::Member),
+            expires,
+            AdminAction::CancelQueuedDeploy {
+                project: "app",
+                environment: "production",
+            },
+            NOW,
+        ),
+        Err(AdminDenial::InsufficientRole {
+            role: AdminRole::Member,
+            required: AdminRole::Admin,
+        })
+    );
+    assert_eq!(
+        authorize_admin(
+            &cfg,
+            "member@example.com",
+            Some(AdminRole::Member),
+            expires,
+            AdminAction::Rollback {
+                project: "app",
+                environment: "production",
+            },
+            NOW,
+        ),
+        Err(AdminDenial::InsufficientRole {
+            role: AdminRole::Member,
+            required: AdminRole::Admin,
+        })
+    );
+    assert_eq!(
+        authorize_admin(
+            &cfg,
+            "member@example.com",
+            Some(AdminRole::Member),
+            expires,
+            AdminAction::ManageUsers,
+            NOW,
+        ),
+        Err(AdminDenial::InsufficientRole {
+            role: AdminRole::Member,
+            required: AdminRole::Owner,
+        })
+    );
+    assert_eq!(
+        authorize_admin(
+            &cfg,
+            "member@example.com",
+            Some(AdminRole::Member),
+            expires,
+            AdminAction::ManageSettings,
+            NOW,
+        ),
+        Err(AdminDenial::InsufficientRole {
+            role: AdminRole::Member,
+            required: AdminRole::Owner,
+        })
+    );
+
+    // Admin: dashboard, passkeys, cancel, rollback allowed; users and settings denied.
     let rollback = authorize_admin(
         &cfg,
-        "ops@example.com",
+        "admin@example.com",
+        Some(AdminRole::Admin),
         expires,
         AdminAction::Rollback {
             project: "app",
@@ -453,17 +537,70 @@ fn admin_action_checks_session_expiry_and_target() {
         },
         NOW,
     )
-    .expect("rollback allowed");
+    .expect("rollback allowed for admin");
+    assert_eq!(rollback.role, AdminRole::Admin);
     assert_eq!(rollback.project.as_ref().map(|n| n.as_str()), Some("app"));
     assert_eq!(
         rollback.environment.as_ref().map(|n| n.as_str()),
         Some("production")
     );
-
     assert_eq!(
         authorize_admin(
             &cfg,
-            "ops@example.com",
+            "admin@example.com",
+            Some(AdminRole::Admin),
+            expires,
+            AdminAction::ManageUsers,
+            NOW,
+        ),
+        Err(AdminDenial::InsufficientRole {
+            role: AdminRole::Admin,
+            required: AdminRole::Owner,
+        })
+    );
+    assert_eq!(
+        authorize_admin(
+            &cfg,
+            "admin@example.com",
+            Some(AdminRole::Admin),
+            expires,
+            AdminAction::ManageSettings,
+            NOW,
+        ),
+        Err(AdminDenial::InsufficientRole {
+            role: AdminRole::Admin,
+            required: AdminRole::Owner,
+        })
+    );
+
+    // Owner: everything allowed, still validates project/environment targets.
+    assert!(
+        authorize_admin(
+            &cfg,
+            "owner@example.com",
+            Some(AdminRole::Owner),
+            expires,
+            AdminAction::ManageUsers,
+            NOW,
+        )
+        .is_ok()
+    );
+    assert!(
+        authorize_admin(
+            &cfg,
+            "owner@example.com",
+            Some(AdminRole::Owner),
+            expires,
+            AdminAction::ManageSettings,
+            NOW,
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        authorize_admin(
+            &cfg,
+            "owner@example.com",
+            Some(AdminRole::Owner),
             expires,
             AdminAction::Rollback {
                 project: "missing",
@@ -476,7 +613,8 @@ fn admin_action_checks_session_expiry_and_target() {
     assert_eq!(
         authorize_admin(
             &cfg,
-            "ops@example.com",
+            "owner@example.com",
+            Some(AdminRole::Owner),
             expires,
             AdminAction::CancelQueuedDeploy {
                 project: "app",

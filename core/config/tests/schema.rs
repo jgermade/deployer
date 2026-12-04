@@ -353,7 +353,14 @@ fn valid_admin_config_parses_and_derives_rp_id() {
     assert_eq!(admin.rp_id(), "deploy.example.com");
     assert!(admin.is_https());
     assert_eq!(admin.session_ttl_secs, 28_800);
-    assert_eq!(admin.smtp.port, 587);
+    assert_eq!(admin.smtp.expect("smtp").port, 587);
+
+    // Minimal admin config (setup mode: no emails or smtp in YAML).
+    let minimal = format!("{BASE}\nadmin:\n  public_url: http://localhost:8787\n");
+    let cfg = Config::from_yaml(&minimal).expect("minimal setup-mode admin config");
+    let admin = cfg.admin.expect("admin");
+    assert!(admin.emails.is_empty());
+    assert!(admin.smtp.is_none());
 }
 
 #[test]

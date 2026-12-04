@@ -6,10 +6,11 @@
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
+use deployer_config::AdminRole;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE deploys (
@@ -83,6 +84,21 @@ CREATE TABLE admin_passkeys (
 CREATE INDEX admin_passkeys_email ON admin_passkeys (email);
 ";
 
+const SCHEMA_V3: &str = "
+CREATE TABLE admin_users (
+    email      TEXT    PRIMARY KEY,
+    role       TEXT    NOT NULL CHECK (role IN ('owner', 'admin', 'member')),
+    created_at INTEGER NOT NULL,
+    created_by TEXT
+);
+
+CREATE TABLE admin_settings (
+    key        TEXT    PRIMARY KEY,
+    value      TEXT    NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+";
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("database error: {0}")]
@@ -91,8 +107,16 @@ pub enum StoreError {
     UnsupportedSchema(i64),
     #[error("invalid status {0:?} in database")]
     InvalidStatus(String),
+    #[error("invalid admin role {0:?} in database")]
+    InvalidRole(String),
     #[error("deploy {0} not found")]
     NotFound(i64),
+    #[error("initial setup has already been completed")]
+    SetupAlreadyCompleted,
+    #[error("cannot remove or demote the last owner")]
+    LastOwner,
+    #[error("admin user {0:?} not found")]
+    UserNotFound(String),
 }
 
 /// Lifecycle of a deploy.
@@ -229,6 +253,15 @@ pub struct AdminPasskeyRecord {
     pub last_used_at: Option<i64>,
 }
 
+/// An admin panel user with a role (`owner`, `admin`, or `member`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AdminUser {
+    pub email: String,
+    pub role: AdminRole,
+    pub created_at: i64,
+    pub created_by: Option<String>,
+}
+
 const RECORD_COLUMNS: &str = "id, project, environment, version, digest, status, error, \
                               issuer, subject, requested_at, finished_at";
 
@@ -283,14 +316,38 @@ fn passkey_record(row: &Row<'_>) -> rusqlite::Result<AdminPasskeyRecord> {
     })
 }
 
+fn admin_user_row(row: &Row<'_>) -> rusqlite::Result<(String, String, i64, Option<String>)> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+}
+
+fn with_role(
+    (email, role, created_at, created_by): (String, String, i64, Option<String>),
+) -> Result<AdminUser, StoreError> {
+    let role = AdminRole::parse(&role).ok_or(StoreError::InvalidRole(role))?;
+    Ok(AdminUser {
+        email,
+        role,
+        created_at,
+        created_by,
+    })
+}
+
 pub struct Store {
     conn: Mutex<Connection>,
 }
 
 impl Store {
     /// Opens (creating if needed) the database at `path`.
+    /// On Unix, restricts the database file permissions to `0600` because
+    /// `admin_settings` may hold SMTP credentials.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        Self::init(Connection::open(path)?)
+        let store = Self::init(Connection::open(path)?)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(store)
     }
 
     /// An in-memory database, for tests.
@@ -306,12 +363,19 @@ impl Store {
         match version {
             0 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} {SCHEMA_V3} \
+                     PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             1 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V2} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V2} {SCHEMA_V3} \
+                     PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                ))?;
+            }
+            2 => {
+                conn.execute_batch(&format!(
+                    "BEGIN; {SCHEMA_V3} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             SCHEMA_VERSION => {}
@@ -741,5 +805,207 @@ impl Store {
             params![id, email],
         )?;
         Ok(changed == 1)
+    }
+
+    // --- Admin users & initial setup ---------------------------------------
+
+    /// Returns `true` if at least one `owner` exists in `admin_users`.
+    pub fn has_owner(&self) -> Result<bool, StoreError> {
+        let count: i64 = self.conn().query_row(
+            "SELECT COUNT(*) FROM admin_users WHERE role = 'owner'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    pub fn get_admin_user(&self, email: &str) -> Result<Option<AdminUser>, StoreError> {
+        self.conn()
+            .query_row(
+                "SELECT email, role, created_at, created_by FROM admin_users WHERE email = ?1",
+                params![email],
+                admin_user_row,
+            )
+            .optional()?
+            .map(with_role)
+            .transpose()
+    }
+
+    /// Lists all admin users ordered by role (owners first) then email.
+    pub fn list_admin_users(&self) -> Result<Vec<AdminUser>, StoreError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT email, role, created_at, created_by FROM admin_users \
+             ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, email ASC",
+        )?;
+        let rows = stmt.query_map([], admin_user_row)?;
+        rows.map(|row| with_role(row?)).collect()
+    }
+
+    /// Inserts a new admin user or updates an existing user's role.
+    /// Refuses to demote the last remaining `owner`.
+    pub fn upsert_admin_user(
+        &self,
+        email: &str,
+        role: AdminRole,
+        created_by: Option<&str>,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT role FROM admin_users WHERE email = ?1",
+                params![email],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        if let Some(current_role) = existing {
+            if current_role == "owner" && role != AdminRole::Owner {
+                let owners: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM admin_users WHERE role = 'owner'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if owners <= 1 {
+                    return Err(StoreError::LastOwner);
+                }
+            }
+            tx.execute(
+                "UPDATE admin_users SET role = ?2 WHERE email = ?1",
+                params![email, role.as_str()],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO admin_users (email, role, created_at, created_by) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![email, role.as_str(), now, created_by],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Changes an existing user's role. Refuses to demote the last remaining `owner`.
+    pub fn set_admin_user_role(&self, email: &str, role: AdminRole) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current_role: String = tx
+            .query_row(
+                "SELECT role FROM admin_users WHERE email = ?1",
+                params![email],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::UserNotFound(email.to_owned()))?;
+
+        if current_role == "owner" && role != AdminRole::Owner {
+            let owners: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM admin_users WHERE role = 'owner'",
+                [],
+                |r| r.get(0),
+            )?;
+            if owners <= 1 {
+                return Err(StoreError::LastOwner);
+            }
+        }
+        tx.execute(
+            "UPDATE admin_users SET role = ?2 WHERE email = ?1",
+            params![email, role.as_str()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Deletes an admin user along with their active sessions, OTPs, and passkeys.
+    /// Refuses to delete the last remaining `owner`.
+    pub fn delete_admin_user(&self, email: &str) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current_role: String = tx
+            .query_row(
+                "SELECT role FROM admin_users WHERE email = ?1",
+                params![email],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::UserNotFound(email.to_owned()))?;
+
+        if current_role == "owner" {
+            let owners: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM admin_users WHERE role = 'owner'",
+                [],
+                |r| r.get(0),
+            )?;
+            if owners <= 1 {
+                return Err(StoreError::LastOwner);
+            }
+        }
+        tx.execute(
+            "DELETE FROM admin_sessions WHERE email = ?1",
+            params![email],
+        )?;
+        tx.execute(
+            "DELETE FROM admin_passkeys WHERE email = ?1",
+            params![email],
+        )?;
+        tx.execute("DELETE FROM admin_otps WHERE email = ?1", params![email])?;
+        tx.execute("DELETE FROM admin_users WHERE email = ?1", params![email])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Atomically completes first-boot setup by creating the initial `owner` and
+    /// saving the verified SMTP configuration. Fails if an `owner` already exists.
+    pub fn complete_initial_setup(
+        &self,
+        owner_email: &str,
+        smtp_json: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let owners: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM admin_users WHERE role = 'owner'",
+            [],
+            |r| r.get(0),
+        )?;
+        if owners > 0 {
+            return Err(StoreError::SetupAlreadyCompleted);
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO admin_users (email, role, created_at, created_by) \
+             VALUES (?1, 'owner', ?2, NULL)",
+            params![owner_email, now],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO admin_settings (key, value, updated_at) \
+             VALUES ('smtp', ?1, ?2)",
+            params![smtp_json, now],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // --- Admin settings ----------------------------------------------------
+
+    pub fn get_admin_setting(&self, key: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT value FROM admin_settings WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_admin_setting(&self, key: &str, value: &str, now: i64) -> Result<(), StoreError> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO admin_settings (key, value, updated_at) VALUES (?1, ?2, ?3)",
+            params![key, value, now],
+        )?;
+        Ok(())
     }
 }

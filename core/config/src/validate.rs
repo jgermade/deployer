@@ -401,8 +401,14 @@ fn is_valid_admin_origin(value: &str) -> bool {
     true
 }
 
-fn is_valid_email(value: &str) -> bool {
+/// Returns `true` if `value` is a valid email address.
+pub fn is_valid_email(value: &str) -> bool {
     value.len() <= 254 && EMAIL_RE.is_match(value)
+}
+
+/// Returns `true` if `value` is a valid hostname or IPv4 address.
+pub fn is_valid_host(value: &str) -> bool {
+    HOST_RE.is_match(value)
 }
 
 fn check_admin(errors: &mut Errors, path: &str, admin: &AdminConfig) {
@@ -410,12 +416,6 @@ fn check_admin(errors: &mut Errors, path: &str, admin: &AdminConfig) {
         errors.push(
             format!("{path}.public_url"),
             "must be an https:// origin without path (or http://localhost[:port] / http://127.0.0.1[:port] for local development)",
-        );
-    }
-    if admin.emails.is_empty() {
-        errors.push(
-            format!("{path}.emails"),
-            "at least one admin email is required",
         );
     }
     let mut seen = HashSet::new();
@@ -443,38 +443,39 @@ fn check_admin(errors: &mut Errors, path: &str, admin: &AdminConfig) {
         );
     }
 
-    let smtp = &admin.smtp;
-    let smtp_path = format!("{path}.smtp");
-    if !HOST_RE.is_match(&smtp.host) {
-        errors.push(
-            format!("{smtp_path}.host"),
-            "must be a hostname or IPv4 address",
-        );
-    }
-    if smtp.port == 0 {
-        errors.push(format!("{smtp_path}.port"), "must not be 0");
-    }
-    if !is_valid_email(&smtp.from) {
-        errors.push(format!("{smtp_path}.from"), "must be a valid email address");
-    }
-    if let Some(username) = &smtp.username
-        && !is_clean(username)
-    {
-        errors.push(format!("{smtp_path}.username"), "must not be empty");
-    }
-    if let Some(password_env) = &smtp.password_env
-        && !ENV_VAR_RE.is_match(password_env)
-    {
-        errors.push(
-            format!("{smtp_path}.password_env"),
-            "must be a valid environment variable name",
-        );
-    }
-    if smtp.username.is_some() != smtp.password_env.is_some() {
-        errors.push(
-            smtp_path,
-            "username and password_env must either both be set or both be omitted",
-        );
+    if let Some(smtp) = &admin.smtp {
+        let smtp_path = format!("{path}.smtp");
+        if !HOST_RE.is_match(&smtp.host) {
+            errors.push(
+                format!("{smtp_path}.host"),
+                "must be a hostname or IPv4 address",
+            );
+        }
+        if smtp.port == 0 {
+            errors.push(format!("{smtp_path}.port"), "must not be 0");
+        }
+        if !is_valid_email(&smtp.from) {
+            errors.push(format!("{smtp_path}.from"), "must be a valid email address");
+        }
+        if let Some(username) = &smtp.username
+            && !is_clean(username)
+        {
+            errors.push(format!("{smtp_path}.username"), "must not be empty");
+        }
+        if let Some(password_env) = &smtp.password_env
+            && !ENV_VAR_RE.is_match(password_env)
+        {
+            errors.push(
+                format!("{smtp_path}.password_env"),
+                "must be a valid environment variable name",
+            );
+        }
+        if smtp.username.is_some() != smtp.password_env.is_some() {
+            errors.push(
+                smtp_path,
+                "username and password_env must either both be set or both be omitted",
+            );
+        }
     }
 }
 
