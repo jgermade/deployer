@@ -411,6 +411,24 @@ pub(crate) async fn webhook_handler<B: crate::Backends>(
     let Some(secret) = app.github_webhook_secret.as_deref() else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response();
     };
+    if let Err(retry) = app
+        .rate_limiter
+        .check("webhook:github", app.rate_limits.github_webhook)
+    {
+        tracing::warn!("GitHub webhook rate limit exceeded");
+        let mut res = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "too many requests" })),
+        )
+            .into_response();
+        if let Ok(val) = axum::http::HeaderValue::from_str(
+            &crate::ratelimit::retry_after_secs(retry).to_string(),
+        ) {
+            res.headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, val);
+        }
+        return res;
+    }
 
     let provided_sig = headers
         .get("x-hub-signature-256")

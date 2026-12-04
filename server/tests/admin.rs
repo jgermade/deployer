@@ -1188,3 +1188,168 @@ async fn rbac_enforces_owner_admin_and_member_permissions() {
         Status::Canceled
     );
 }
+
+#[tokio::test]
+async fn rate_limiting_protects_setup_otp_and_webhook_endpoints() {
+    use deployer::RateLimits;
+
+    let tight_limits = RateLimits {
+        setup_start: (2, Duration::from_secs(60)),
+        otp_request_per_email: (2, Duration::from_secs(60)),
+        github_webhook: (2, Duration::from_secs(60)),
+        ..RateLimits::default()
+    };
+
+    // 1. Setup mode rate limit
+    let app = Arc::new(
+        App::<AdminFakes>::new(
+            Config::from_yaml(CONFIG_WITH_ADMIN).expect("config"),
+            Fetcher,
+            CountingResolver::default(),
+            RecordingVerifier::default(),
+            RecordingRunner::default(),
+            FakeMailer::default(),
+            NoopReporter,
+            NoopNotifier,
+            Store::open_in_memory().expect("store"),
+        )
+        .expect("app")
+        .with_rate_limits(tight_limits)
+        .with_github_webhook_secret(b"test-secret".to_vec()),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(axum::serve(listener, router(Arc::clone(&app))).into_future());
+    let http = reqwest::Client::builder()
+        .redirect(Policy::none())
+        .build()
+        .expect("client");
+    let h = AdminHarness {
+        base: format!("http://{addr}"),
+        http,
+        app,
+    };
+
+    for _ in 0..2 {
+        let res = post_form(
+            &h,
+            "/setup/start",
+            None,
+            &[
+                ("setup_token", "bad"),
+                ("owner_email", "a@example.com"),
+                ("smtp_host", "127.0.0.1"),
+                ("smtp_port", "1025"),
+                ("smtp_from", "deployer@example.com"),
+                ("smtp_tls", "none"),
+            ],
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    }
+    let limited = post_form(
+        &h,
+        "/setup/start",
+        None,
+        &[
+            ("setup_token", "bad"),
+            ("owner_email", "a@example.com"),
+            ("smtp_host", "127.0.0.1"),
+            ("smtp_port", "1025"),
+            ("smtp_from", "deployer@example.com"),
+            ("smtp_tls", "none"),
+        ],
+    )
+    .await;
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(limited.headers().contains_key("retry-after"));
+
+    // 2. GitHub webhook rate limit
+    for _ in 0..2 {
+        let res = h
+            .http
+            .post(format!("{}/v1/webhooks/github", h.base))
+            .body("{}")
+            .send()
+            .await
+            .expect("webhook");
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+    let wh_limited = h
+        .http
+        .post(format!("{}/v1/webhooks/github", h.base))
+        .body("{}")
+        .send()
+        .await
+        .expect("webhook");
+    assert_eq!(wh_limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(wh_limited.headers().contains_key("retry-after"));
+
+    // 3. Per-email OTP request rate limit (independent per email)
+    let store = Store::open_in_memory().expect("store");
+    let smtp_json =
+        r#"{"host":"smtp.example.com","port":587,"from":"deployer@example.com","tls":"starttls"}"#;
+    store
+        .complete_initial_setup("ops@example.com", smtp_json, 1)
+        .expect("seed");
+    let app2 = Arc::new(
+        App::<AdminFakes>::new(
+            Config::from_yaml(CONFIG_WITH_ADMIN).expect("config"),
+            Fetcher,
+            CountingResolver::default(),
+            RecordingVerifier::default(),
+            RecordingRunner::default(),
+            FakeMailer::default(),
+            NoopReporter,
+            NoopNotifier,
+            store,
+        )
+        .expect("app")
+        .with_rate_limits(tight_limits),
+    );
+    let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr2 = listener2.local_addr().expect("addr");
+    tokio::spawn(axum::serve(listener2, router(Arc::clone(&app2))).into_future());
+    let h2 = AdminHarness {
+        base: format!("http://{addr2}"),
+        http: reqwest::Client::builder()
+            .redirect(Policy::none())
+            .build()
+            .expect("client"),
+        app: app2,
+    };
+
+    for _ in 0..2 {
+        let res = post_form(
+            &h2,
+            "/auth/otp/request",
+            None,
+            &[("email", "ops@example.com")],
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    }
+    let otp_limited = post_form(
+        &h2,
+        "/auth/otp/request",
+        None,
+        &[("email", "ops@example.com")],
+    )
+    .await;
+    assert_eq!(otp_limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(otp_limited.headers().contains_key("retry-after"));
+
+    // Another email address is not blocked by ops@example.com's bucket.
+    let other_ok = post_form(
+        &h2,
+        "/auth/otp/request",
+        None,
+        &[("email", "other@example.com")],
+    )
+    .await;
+    assert_eq!(other_ok.status(), StatusCode::SEE_OTHER);
+}
