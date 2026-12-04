@@ -939,6 +939,7 @@ async fn rollback_deploy<B: Backends>(
             project,
             environment,
             version,
+            actor: admin_email,
             pinned_digest: Some(digest),
             github_deployment_id: None,
         },

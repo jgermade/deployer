@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use deployer::{App, Backends, OptionalGitHubReporter, OptionalSmtpMailer, router};
+use deployer::{App, Backends, HttpNotifier, OptionalGitHubReporter, OptionalSmtpMailer, router};
 use deployer_artifact::{CosignVerifier, OciResolver};
 use deployer_config::Config;
 use deployer_oidc::HttpFetcher;
@@ -24,6 +24,7 @@ impl Backends for Production {
     type Runner = Runner<OciArtifactSource, AwsObjectStore>;
     type Mailer = OptionalSmtpMailer;
     type Reporter = OptionalGitHubReporter;
+    type Notifier = HttpNotifier;
 }
 
 fn main() -> ExitCode {
@@ -128,6 +129,13 @@ async fn run(path: &Path) -> Result<(), String> {
             "GitHub Deployments reporting enabled"
         );
     }
+    let notifier = HttpNotifier::from_config(&config.notifications)?;
+    if !config.notifications.is_empty() {
+        tracing::info!(
+            count = config.notifications.len(),
+            "outbound notifications enabled"
+        );
+    }
     let listen = config.server.listen;
     let app = Arc::new(App::<Production>::new(
         config,
@@ -137,6 +145,7 @@ async fn run(path: &Path) -> Result<(), String> {
         runner,
         mailer,
         reporter,
+        notifier,
         store,
     )?);
 

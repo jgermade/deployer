@@ -188,6 +188,10 @@ async fn create_deploy<B: Backends>(
         "deploy accepted"
     );
 
+    let actor = claims
+        .subject()
+        .map(str::to_owned)
+        .unwrap_or_else(|| claims.iss.clone());
     tokio::spawn(pipeline::run(
         Arc::clone(&app),
         Accepted {
@@ -195,6 +199,7 @@ async fn create_deploy<B: Backends>(
             project,
             environment,
             version,
+            actor,
             pinned_digest: None,
             github_deployment_id: request.github_deployment_id,
         },

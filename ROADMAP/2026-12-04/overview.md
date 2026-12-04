@@ -49,15 +49,19 @@ the schema lives in `core/config`. Highlights:
 
 Audit log and deploy history: SQLite.
 
-## Status (end of 2026-12-04 session)
+## Status (2026-12-04)
 
-- Phases 0–2 are implemented on branch `claude/gallant-allen-pw4ty5` (no PR yet).
-  All `STACK.md` verification commands pass locally (138 tests).
-- Work continues in a new session and branch. Start from
-  `RECORD/2026-12-04.phase-3-planning` (open decisions and pending checks).
+- Phases 0–2 are merged on `main` (PR #1) with green CI.
+- Phase 3 implemented across stacked PRs:
+  - PR #2 (`feat/admin-panel`): embedded admin panel at `/` with email OTP,
+    WebAuthn passkeys, queued-deploy cancellation, and digest-pinned rollback.
+  - PR #3 (`feat/github-deployments`): GitHub Deployments status reporting
+    via GitHub App.
+  - PR #4 (`feat/notifications`): outbound signed webhooks and Slack
+    notifications.
 - Verified only with fakes so far (need a real environment): cosign binary,
   ssh, docker daemon (compose up), AWS S3/CloudFront calls, OCI registry
-  resolution against ghcr.io. CI has never run on GitHub.
+  resolution against ghcr.io, SMTP relay, and live GitHub App.
 
 ## Schedule
 
@@ -66,13 +70,14 @@ gantt
     title deployer plan
     dateFormat YYYY-MM-DD
     section Phase 0 — foundations
-    Workspace, config schema, CI          :done, p0, 2026-12-04, 1d
+    Workspace, config schema, CI             :done, p0, 2026-12-04, 1d
     section Phase 1 — secure core
     Policy, OIDC, digest, cosign, audit, API :done, p1, 2026-12-04, 1d
     section Phase 2 — targets
-    Compose, SSH, script, S3              :done, p2, 2026-12-04, 1d
-    section Phase 3 — proposed (pending decisions)
-    Admin: email + OTP and passkeys       :p3a, 2026-12-07, 10d
-    GitHub Deployments integration        :p3b, after p3a, 7d
-    Rollback, notifications               :p3c, after p3b, 7d
+    Compose, SSH, script, S3                 :done, p2, 2026-12-04, 1d
+    section Phase 3 — ops & integrations
+    Admin panel (OTP, passkeys, rollback)    :done, p3a, 2026-12-04, 1d
+    GitHub Deployments status reporting      :done, p3b, 2026-12-04, 1d
+    Outbound notifications (webhook, Slack)  :done, p3c, 2026-12-04, 1d
+    Private registry auth & GH webhooks      :p3d, 2026-12-07, 7d
 ```
