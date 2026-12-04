@@ -34,9 +34,26 @@ pub struct Config {
     /// Optional outbound notification destinations (webhooks / Slack).
     #[serde(default)]
     pub notifications: Vec<Notification>,
+    /// Optional credentials for private OCI registries, keyed by registry `host[:port]`.
+    #[serde(default)]
+    pub registries: BTreeMap<String, RegistryAuthConfig>,
     /// Trusted OIDC issuers, referenced by name from allow rules.
     pub issuers: BTreeMap<Name, Issuer>,
     pub projects: BTreeMap<Name, Project>,
+}
+
+/// Credentials for a private OCI registry. Secrets are always read from environment variables.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegistryAuthConfig {
+    /// Static registry username (mutually exclusive with `username_env`).
+    #[serde(default)]
+    pub username: Option<String>,
+    /// Environment variable holding the registry username (mutually exclusive with `username`).
+    #[serde(default)]
+    pub username_env: Option<String>,
+    /// Environment variable holding the registry password or access token.
+    pub password_env: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]

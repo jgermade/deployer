@@ -7,7 +7,8 @@ use regex::Regex;
 
 use crate::ValidationError;
 use crate::schema::{
-    AdminConfig, AllowRule, Artifact, Config, GitHubAppConfig, Issuer, Notification, Target,
+    AdminConfig, AllowRule, Artifact, Config, GitHubAppConfig, Issuer, Notification,
+    RegistryAuthConfig, Target,
 };
 
 /// Claims checked by dedicated fields or by token validation itself; listing them
@@ -155,7 +156,64 @@ impl Config {
             );
         }
 
+        for (host, auth) in &self.registries {
+            check_registry(&mut errors, &format!("registries.{host}"), host, auth);
+        }
+
         errors.0
+    }
+}
+
+fn is_valid_registry_host(value: &str) -> bool {
+    let (host, port) = match value.split_once(':') {
+        Some((h, p)) => {
+            let Ok(port) = p.parse::<u16>() else {
+                return false;
+            };
+            if port == 0 {
+                return false;
+            }
+            (h, Some(port))
+        }
+        None => (value, None),
+    };
+    let _ = port;
+    !host.is_empty() && host == host.to_ascii_lowercase() && HOST_RE.is_match(host)
+}
+
+fn check_registry(errors: &mut Errors, path: &str, host: &str, auth: &RegistryAuthConfig) {
+    if !is_valid_registry_host(host) {
+        errors.push(path, "registry key must be a lowercase host or host:port");
+    }
+    match (&auth.username, &auth.username_env) {
+        (Some(user), None) => {
+            if !is_clean(user) || user.contains(':') {
+                errors.push(
+                    format!("{path}.username"),
+                    "must be non-empty, printable, and contain no ':'",
+                );
+            }
+        }
+        (None, Some(env_var)) => {
+            if !ENV_VAR_RE.is_match(env_var) {
+                errors.push(
+                    format!("{path}.username_env"),
+                    "must be a valid environment variable name",
+                );
+            }
+        }
+        (Some(_), Some(_)) => {
+            errors.push(path, "username and username_env are mutually exclusive");
+        }
+        (None, None) => {
+            errors.push(path, "either username or username_env is required");
+        }
+    }
+    if !ENV_VAR_RE.is_match(&auth.password_env) {
+        errors.push(
+            format!("{path}.password_env"),
+            "must be a valid environment variable name",
+        );
     }
 }
 
