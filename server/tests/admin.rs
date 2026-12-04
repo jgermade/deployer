@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use deployer::{App, Backends, Job, Mailer, NoopMailer, TargetRunner, router};
+use deployer::{App, Backends, Job, Mailer, NoopMailer, NoopReporter, TargetRunner, router};
 use deployer_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
 use deployer_config::{Config, Target};
 use deployer_oidc::{JwksFetcher, OidcError};
@@ -185,6 +185,7 @@ impl Backends for AdminFakes {
     type Verifier = RecordingVerifier;
     type Runner = RecordingRunner;
     type Mailer = FakeMailer;
+    type Reporter = NoopReporter;
 }
 
 struct DisabledFakes;
@@ -194,6 +195,7 @@ impl Backends for DisabledFakes {
     type Verifier = RecordingVerifier;
     type Runner = RecordingRunner;
     type Mailer = NoopMailer;
+    type Reporter = NoopReporter;
 }
 
 struct AdminHarness {
@@ -214,6 +216,7 @@ async fn start_admin(delay_ms: u64) -> AdminHarness {
                 ..Default::default()
             },
             FakeMailer::default(),
+            NoopReporter,
             Store::open_in_memory().expect("store"),
         )
         .expect("app"),
@@ -330,6 +333,7 @@ async fn admin_routes_are_not_mounted_when_disabled() {
             RecordingVerifier::default(),
             RecordingRunner::default(),
             NoopMailer,
+            NoopReporter,
             Store::open_in_memory().expect("store"),
         )
         .expect("app"),

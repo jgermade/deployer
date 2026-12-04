@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use deployer::{App, Backends, Job, NoopMailer, TargetRunner, router};
+use deployer::{App, Backends, Job, NoopMailer, NoopReporter, TargetRunner, router};
 use deployer_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
 use deployer_config::{Config, Target};
 use deployer_oidc::{JwksFetcher, OidcError};
@@ -158,6 +158,7 @@ impl Backends for Fakes {
     type Verifier = FakeVerifier;
     type Runner = FakeRunner;
     type Mailer = NoopMailer;
+    type Reporter = NoopReporter;
 }
 
 // ---------------------------------------------------------------- harness
@@ -184,6 +185,7 @@ async fn start(delay_ms: u64) -> Harness {
             verifier,
             runner,
             NoopMailer,
+            NoopReporter,
             Store::open_in_memory().expect("store"),
         )
         .expect("app"),

@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use deployer::{App, Backends, OptionalSmtpMailer, router};
+use deployer::{App, Backends, OptionalGitHubReporter, OptionalSmtpMailer, router};
 use deployer_artifact::{CosignVerifier, OciResolver};
 use deployer_config::Config;
 use deployer_oidc::HttpFetcher;
@@ -23,6 +23,7 @@ impl Backends for Production {
     type Verifier = CosignVerifier;
     type Runner = Runner<OciArtifactSource, AwsObjectStore>;
     type Mailer = OptionalSmtpMailer;
+    type Reporter = OptionalGitHubReporter;
 }
 
 fn main() -> ExitCode {
@@ -119,6 +120,14 @@ async fn run(path: &Path) -> Result<(), String> {
             "admin panel enabled"
         );
     }
+    let reporter = OptionalGitHubReporter::from_config(config.github.as_ref())?;
+    if let Some(gh) = &config.github {
+        tracing::info!(
+            app_id = gh.app_id,
+            installation_id = gh.installation_id,
+            "GitHub Deployments reporting enabled"
+        );
+    }
     let listen = config.server.listen;
     let app = Arc::new(App::<Production>::new(
         config,
@@ -127,6 +136,7 @@ async fn run(path: &Path) -> Result<(), String> {
         verifier,
         runner,
         mailer,
+        reporter,
         store,
     )?);
 

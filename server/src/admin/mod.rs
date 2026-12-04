@@ -940,6 +940,7 @@ async fn rollback_deploy<B: Backends>(
             environment,
             version,
             pinned_digest: Some(digest),
+            github_deployment_id: None,
         },
     ));
 

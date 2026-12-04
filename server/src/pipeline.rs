@@ -5,6 +5,7 @@ use std::sync::Arc;
 use deployer_artifact::{Digest, Resolver, SignatureVerifier};
 use deployer_store::Status;
 
+use crate::github::{DeploymentReporter, DeploymentState, DeploymentTarget};
 use crate::{App, Backends, Job, TargetRunner, db_time, now};
 
 /// A deploy accepted by the API or admin rollback, waiting to run.
@@ -15,14 +16,50 @@ pub(crate) struct Accepted {
     pub version: String,
     /// When set (admin rollback), skips tag resolution and verifies/deploys this exact digest.
     pub pinned_digest: Option<Digest>,
+    /// Optional existing GitHub Deployment ID supplied by the caller.
+    pub github_deployment_id: Option<u64>,
 }
 
 /// Runs one accepted deploy to completion and records the outcome.
 pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
+    let id = deploy.id;
+    let gh_context = resolve_github_context(&app, &deploy);
+    let gh_deployment_id = match (&gh_context, deploy.github_deployment_id) {
+        (Some((repo, gh_env)), None) => {
+            let target = DeploymentTarget {
+                repo,
+                environment: gh_env,
+                git_ref: &deploy.version,
+                deploy_id: id,
+            };
+            let desc = format!("Deploy #{id} ({})", deploy.version);
+            match app.reporter.create_deployment(&target, &desc).await {
+                Ok(created_id) => created_id,
+                Err(e) => {
+                    tracing::warn!(deploy = id, repo = %repo, error = %e, "GitHub create deployment failed");
+                    None
+                }
+            }
+        }
+        (Some(_), Some(existing)) => Some(existing),
+        (None, _) => None,
+    };
+
+    if let (Some((repo, _)), Some(gh_id)) = (&gh_context, gh_deployment_id) {
+        report_best_effort(
+            &app,
+            id,
+            repo,
+            gh_id,
+            DeploymentState::Queued,
+            &format!("Deploy #{id} queued"),
+        )
+        .await;
+    }
+
     let lock = app.target_lock(&deploy.project, &deploy.environment);
     let _guard = lock.lock().await;
 
-    let id = deploy.id;
     let first_status = if deploy.pinned_digest.is_some() {
         Status::Verifying
     } else {
@@ -35,12 +72,35 @@ pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
         Ok(true) => {}
         Ok(false) => {
             tracing::info!(deploy = id, "queued deploy was canceled before starting");
+            if let (Some((repo, _)), Some(gh_id)) = (&gh_context, gh_deployment_id) {
+                report_best_effort(
+                    &app,
+                    id,
+                    repo,
+                    gh_id,
+                    DeploymentState::Inactive,
+                    &format!("Deploy #{id} canceled"),
+                )
+                .await;
+            }
             return;
         }
         Err(e) => {
             tracing::error!(deploy = id, error = %e, "cannot claim queued deploy");
             return;
         }
+    }
+
+    if let (Some((repo, _)), Some(gh_id)) = (&gh_context, gh_deployment_id) {
+        report_best_effort(
+            &app,
+            id,
+            repo,
+            gh_id,
+            DeploymentState::InProgress,
+            &format!("Deploy #{id} in progress"),
+        )
+        .await;
     }
 
     let result = execute(&app, &deploy).await;
@@ -50,11 +110,63 @@ pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
         Some(e) => tracing::warn!(deploy = id, error = %e, "deploy failed"),
     }
     let finished_at = db_time(now());
+    let store_error = error.clone();
     if let Err(e) = app
-        .with_store(move |s| s.finish(id, error.as_deref(), finished_at))
+        .with_store(move |s| s.finish(id, store_error.as_deref(), finished_at))
         .await
     {
         tracing::error!(deploy = id, error = %e, "cannot record deploy result");
+    }
+
+    if let (Some((repo, _)), Some(gh_id)) = (&gh_context, gh_deployment_id) {
+        let (state, desc) = match &error {
+            None => (
+                DeploymentState::Success,
+                format!("Deploy #{id} ({}) succeeded", deploy.version),
+            ),
+            Some(e) => (
+                DeploymentState::Failure,
+                format!("Deploy #{id} failed: {e}"),
+            ),
+        };
+        report_best_effort(&app, id, repo, gh_id, state, &desc).await;
+    }
+}
+
+fn resolve_github_context<B: Backends>(
+    app: &App<B>,
+    deploy: &Accepted,
+) -> Option<(String, String)> {
+    let project = app.config.projects.get(deploy.project.as_str())?;
+    let repo = project.github_repo.as_ref()?;
+    let env = project.environments.get(deploy.environment.as_str())?;
+    let gh_env = env
+        .github_environment
+        .clone()
+        .unwrap_or_else(|| deploy.environment.clone());
+    Some((repo.clone(), gh_env))
+}
+
+async fn report_best_effort<B: Backends>(
+    app: &App<B>,
+    deploy_id: i64,
+    repo: &str,
+    gh_id: u64,
+    state: DeploymentState,
+    description: &str,
+) {
+    if let Err(e) = app
+        .reporter
+        .report_status(repo, gh_id, state, description)
+        .await
+    {
+        tracing::warn!(
+            deploy = deploy_id,
+            github_deployment = gh_id,
+            state = state.as_str(),
+            error = %e,
+            "GitHub deployment status report failed"
+        );
     }
 }
 

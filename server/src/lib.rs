@@ -4,6 +4,7 @@
 
 mod admin;
 mod api;
+mod github;
 mod mailer;
 mod pipeline;
 
@@ -18,6 +19,10 @@ use deployer_store::Store;
 
 pub use api::router;
 pub use deployer_targets::{Job, TargetRunner};
+pub use github::{
+    DeploymentReporter, DeploymentState, DeploymentTarget, GitHubReporter, NoopReporter,
+    OptionalGitHubReporter,
+};
 pub use mailer::{Mailer, NoopMailer, OptionalSmtpMailer, SmtpMailer};
 
 /// Serializes deploys to one project/environment.
@@ -30,6 +35,7 @@ pub trait Backends: Send + Sync + 'static {
     type Verifier: SignatureVerifier + 'static;
     type Runner: TargetRunner + 'static;
     type Mailer: Mailer + 'static;
+    type Reporter: DeploymentReporter + 'static;
 }
 
 pub struct App<B: Backends> {
@@ -39,12 +45,14 @@ pub struct App<B: Backends> {
     pub signatures: B::Verifier,
     pub runner: B::Runner,
     pub mailer: B::Mailer,
+    pub reporter: B::Reporter,
     pub store: Arc<Store>,
     pub(crate) admin: Option<admin::AdminState>,
     locks: std::sync::Mutex<HashMap<(String, String), TargetLock>>,
 }
 
 impl<B: Backends> App<B> {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: Config,
         fetcher: B::Fetcher,
@@ -52,6 +60,7 @@ impl<B: Backends> App<B> {
         signatures: B::Verifier,
         runner: B::Runner,
         mailer: B::Mailer,
+        reporter: B::Reporter,
         store: Store,
     ) -> Result<Self, String> {
         let admin = config
@@ -67,6 +76,7 @@ impl<B: Backends> App<B> {
             signatures,
             runner,
             mailer,
+            reporter,
             store: Arc::new(store),
             admin,
             locks: std::sync::Mutex::new(HashMap::new()),
