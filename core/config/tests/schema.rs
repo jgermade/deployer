@@ -1,0 +1,340 @@
+//! Schema v0 tests: the example config loads, and every invalid shape is rejected.
+
+use deployer_config::{Config, ConfigError, Target};
+
+const EXAMPLE: &str = include_str!("../../../examples/deployer.yaml");
+
+/// Minimal valid config; tests replace one marked fragment to break it.
+const BASE: &str = r#"
+server:
+  listen: 127.0.0.1:8080
+  database: /var/lib/deployer/deployer.db
+  cosign_binary: /usr/local/bin/cosign
+issuers:
+  github:
+    url: https://token.actions.githubusercontent.com
+projects:
+  app:
+    artifact:
+      image: ghcr.io/owner/app
+      version_pattern: '^v\d+$'
+      cosign:
+        identity: https://github.com/owner/app/.github/workflows/build.yml@refs/heads/main
+        issuer: https://token.actions.githubusercontent.com
+    environments:
+      prod:
+        allow:
+          - issuer: github
+            audience: https://deploy.example.com
+            claims:
+              sub: repo:owner/app:environment:prod
+        target:
+          type: script
+          command: [/usr/local/bin/deploy, app]
+"#;
+
+fn with(from: &str, to: &str) -> String {
+    assert!(BASE.contains(from), "fragment not in BASE: {from}");
+    BASE.replacen(from, to, 1)
+}
+
+fn invalid_paths(yaml: &str) -> Vec<String> {
+    match Config::from_yaml(yaml) {
+        Err(ConfigError::Invalid(errors)) => errors.into_iter().map(|e| e.path).collect(),
+        Err(e) => panic!("expected validation error, got: {e}"),
+        Ok(_) => panic!("expected validation error, config was accepted"),
+    }
+}
+
+fn assert_parse_error(yaml: &str) {
+    match Config::from_yaml(yaml) {
+        Err(ConfigError::Parse(_)) => {}
+        Err(e) => panic!("expected parse error, got: {e}"),
+        Ok(_) => panic!("expected parse error, config was accepted"),
+    }
+}
+
+#[test]
+fn example_config_is_valid() {
+    let config = Config::from_yaml(EXAMPLE).expect("example config is valid");
+    assert_eq!(config.projects.len(), 2);
+    let app = config.projects.values().next().expect("one project");
+    assert!(app.artifact.version_pattern.is_match("v1.2.3"));
+    assert!(!app.artifact.version_pattern.is_match("latest"));
+}
+
+#[test]
+fn base_config_is_valid() {
+    let config = Config::from_yaml(BASE).expect("base config is valid");
+    let issuer = config.issuers.values().next().expect("one issuer");
+    assert_eq!(issuer.max_token_age_secs, 300);
+    let env = config
+        .projects
+        .values()
+        .next()
+        .expect("project")
+        .environments
+        .values()
+        .next()
+        .expect("env");
+    assert!(matches!(env.target, Target::Script { .. }));
+}
+
+#[test]
+fn unknown_fields_are_rejected() {
+    assert_parse_error(&with("        allow:", "        alow:"));
+    assert_parse_error(&with("  github:\n", "  github:\n    extra: 1\n"));
+    assert_parse_error(&with(
+        "          type: script\n",
+        "          type: script\n          shell: true\n",
+    ));
+    assert_parse_error(&format!("{BASE}extra: 1\n"));
+}
+
+#[test]
+fn unknown_target_type_is_rejected() {
+    assert_parse_error(&with("type: script", "type: ftp"));
+}
+
+#[test]
+fn invalid_names_are_rejected() {
+    assert_parse_error(&with("  app:\n", "  My_App:\n"));
+    assert_parse_error(&with("      prod:\n", "      ../prod:\n"));
+}
+
+#[test]
+fn duplicate_keys_are_rejected() {
+    assert_parse_error(&with("  app:\n", "  app:\n    artifact: {}\n  app:\n"));
+}
+
+#[test]
+fn unanchored_version_pattern_is_rejected() {
+    assert_parse_error(&with(r"'^v\d+$'", r"'v\d+'"));
+}
+
+#[test]
+fn allow_rule_requires_sub_claim() {
+    // Issuer + audience alone would let any GitHub repository deploy.
+    let yaml = with(
+        "              sub: repo:owner/app:environment:prod",
+        "              repository: owner/app",
+    );
+    assert_eq!(
+        invalid_paths(&yaml),
+        ["projects.app.environments.prod.allow[0].claims"]
+    );
+}
+
+#[test]
+fn reserved_claims_are_rejected() {
+    let yaml = with(
+        "              sub: repo:owner/app:environment:prod",
+        "              sub: repo:owner/app:environment:prod\n              aud: x",
+    );
+    assert_eq!(
+        invalid_paths(&yaml),
+        ["projects.app.environments.prod.allow[0].claims.aud"]
+    );
+}
+
+#[test]
+fn empty_claim_value_is_rejected() {
+    let yaml = with("sub: repo:owner/app:environment:prod", "sub: ' '");
+    assert_eq!(
+        invalid_paths(&yaml),
+        ["projects.app.environments.prod.allow[0].claims.sub"]
+    );
+}
+
+#[test]
+fn unknown_issuer_reference_is_rejected() {
+    let yaml = with("          - issuer: github", "          - issuer: gitlab");
+    assert_eq!(
+        invalid_paths(&yaml),
+        ["projects.app.environments.prod.allow[0].issuer"]
+    );
+}
+
+#[test]
+fn empty_allow_list_is_rejected() {
+    let yaml = with(
+        "        allow:\n          - issuer: github\n            audience: https://deploy.example.com\n            claims:\n              sub: repo:owner/app:environment:prod\n",
+        "        allow: []\n",
+    );
+    assert_eq!(
+        invalid_paths(&yaml),
+        ["projects.app.environments.prod.allow"]
+    );
+}
+
+#[test]
+fn non_https_urls_are_rejected() {
+    let yaml = with(
+        "    url: https://token.actions.githubusercontent.com",
+        "    url: http://token.actions.githubusercontent.com",
+    );
+    assert_eq!(invalid_paths(&yaml), ["issuers.github.url"]);
+
+    let yaml = with(
+        "        issuer: https://token.actions.githubusercontent.com",
+        "        issuer: token.actions.githubusercontent.com",
+    );
+    assert_eq!(
+        invalid_paths(&yaml),
+        ["projects.app.artifact.cosign.issuer"]
+    );
+}
+
+#[test]
+fn token_age_limits() {
+    for bad in ["0", "3601"] {
+        let yaml = with(
+            "    url: https://token.actions.githubusercontent.com\n",
+            &format!(
+                "    url: https://token.actions.githubusercontent.com\n    max_token_age_secs: {bad}\n"
+            ),
+        );
+        assert_eq!(invalid_paths(&yaml), ["issuers.github.max_token_age_secs"]);
+    }
+}
+
+#[test]
+fn image_with_tag_or_digest_is_rejected() {
+    for bad in [
+        "ghcr.io/owner/app:latest",
+        "ghcr.io/owner/app@sha256:abc",
+        "app",
+        "GHCR.io/owner/app",
+    ] {
+        let yaml = with("image: ghcr.io/owner/app", &format!("image: '{bad}'"));
+        assert_eq!(
+            invalid_paths(&yaml),
+            ["projects.app.artifact.image"],
+            "{bad}"
+        );
+    }
+    let yaml = with(
+        "image: ghcr.io/owner/app",
+        "image: registry.local:5000/team/my_app",
+    );
+    Config::from_yaml(&yaml).expect("registry with port is valid");
+}
+
+#[test]
+fn relative_cosign_binary_is_rejected() {
+    let yaml = with(
+        "cosign_binary: /usr/local/bin/cosign",
+        "cosign_binary: cosign",
+    );
+    assert_eq!(invalid_paths(&yaml), ["server.cosign_binary"]);
+}
+
+#[test]
+fn script_command_must_be_absolute_and_non_empty() {
+    let yaml = with(
+        "command: [/usr/local/bin/deploy, app]",
+        "command: [deploy, app]",
+    );
+    assert_eq!(
+        invalid_paths(&yaml),
+        ["projects.app.environments.prod.target.command[0]"]
+    );
+
+    let yaml = with("command: [/usr/local/bin/deploy, app]", "command: []");
+    assert_eq!(
+        invalid_paths(&yaml),
+        ["projects.app.environments.prod.target.command"]
+    );
+
+    let yaml = with(
+        "command: [/usr/local/bin/deploy, app]",
+        "command: [/usr/local/bin/deploy, \"a\\nb\"]",
+    );
+    assert_eq!(
+        invalid_paths(&yaml),
+        ["projects.app.environments.prod.target.command[1]"]
+    );
+}
+
+#[test]
+fn ssh_target_rejects_option_like_host_and_bad_user() {
+    let target = |host: &str, user: &str| {
+        with(
+            "          type: script\n          command: [/usr/local/bin/deploy, app]",
+            &format!(
+                "          type: ssh\n          host: '{host}'\n          user: '{user}'\n          command: [deploy, app]"
+            ),
+        )
+    };
+    Config::from_yaml(&target("prod1.example.com", "deploy")).expect("valid ssh target");
+    assert_eq!(
+        invalid_paths(&target("-oProxyCommand=x", "deploy")),
+        ["projects.app.environments.prod.target.host"]
+    );
+    assert_eq!(
+        invalid_paths(&target("prod1.example.com", "root@x")),
+        ["projects.app.environments.prod.target.user"]
+    );
+}
+
+#[test]
+fn compose_target_requires_absolute_dir() {
+    let yaml = with(
+        "          type: script\n          command: [/usr/local/bin/deploy, app]",
+        "          type: compose\n          project_dir: srv/app",
+    );
+    assert_eq!(
+        invalid_paths(&yaml),
+        ["projects.app.environments.prod.target.project_dir"]
+    );
+}
+
+#[test]
+fn s3_target_validation() {
+    let target = |extra: &str| {
+        with(
+            "          type: script\n          command: [/usr/local/bin/deploy, app]",
+            &format!("          type: s3\n          bucket: my-bucket\n{extra}"),
+        )
+    };
+    Config::from_yaml(&target(
+        "          prefix: site/v1/\n          region: eu-west-1\n",
+    ))
+    .expect("valid s3 target");
+    assert_eq!(
+        invalid_paths(&target("          prefix: ../other\n")),
+        ["projects.app.environments.prod.target.prefix"]
+    );
+    assert_eq!(
+        invalid_paths(&target("          region: Europe\n")),
+        ["projects.app.environments.prod.target.region"]
+    );
+    let yaml = with(
+        "          type: script\n          command: [/usr/local/bin/deploy, app]",
+        "          type: s3\n          bucket: My_Bucket",
+    );
+    assert_eq!(
+        invalid_paths(&yaml),
+        ["projects.app.environments.prod.target.bucket"]
+    );
+}
+
+#[test]
+fn all_errors_are_reported_together() {
+    let yaml = with(
+        "cosign_binary: /usr/local/bin/cosign",
+        "cosign_binary: cosign",
+    )
+    .replacen("image: ghcr.io/owner/app", "image: app", 1);
+    assert_eq!(
+        invalid_paths(&yaml),
+        ["server.cosign_binary", "projects.app.artifact.image"]
+    );
+}
+
+#[test]
+fn missing_file_is_an_io_error() {
+    let err =
+        Config::load(std::path::Path::new("/nonexistent/deployer.yaml")).expect_err("missing file");
+    assert!(matches!(err, ConfigError::Io { .. }));
+}

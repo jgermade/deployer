@@ -1,0 +1,386 @@
+//! S3 sync logic against an in-memory artifact source and object store.
+
+use std::sync::Mutex;
+
+use deployer_config::Target;
+use deployer_targets::s3::{
+    self, ArtifactFile, ArtifactSource, Bucket, Object, ObjectStore, content_type, key_prefix,
+    validate_path,
+};
+use deployer_targets::{Job, Runner, TargetRunner, Tools};
+
+fn job() -> Job {
+    Job {
+        deploy_id: 9,
+        project: "website".into(),
+        environment: "production".into(),
+        version: "2026.12.04".into(),
+        image: "ghcr.io/owner/website".into(),
+        digest: format!("sha256:{}", "b".repeat(64)),
+    }
+}
+
+struct FakeSource(Result<Vec<ArtifactFile>, String>);
+
+fn files(paths: &[&str]) -> FakeSource {
+    FakeSource(Ok(paths
+        .iter()
+        .map(|p| ArtifactFile {
+            path: (*p).to_owned(),
+            bytes: format!("content of {p}").into_bytes(),
+        })
+        .collect()))
+}
+
+impl ArtifactSource for FakeSource {
+    async fn files(&self, image: &str, digest: &str) -> Result<Vec<ArtifactFile>, String> {
+        assert_eq!(image, "ghcr.io/owner/website");
+        assert_eq!(digest, job().digest, "files are fetched by digest");
+        self.0.clone()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Op {
+    Put {
+        key: String,
+        content_type: String,
+        cache_control: Option<String>,
+    },
+    List(String),
+    Delete(Vec<String>),
+    Invalidate {
+        distribution: String,
+        path: String,
+        caller_reference: String,
+    },
+}
+
+#[derive(Default)]
+struct FakeStore {
+    existing: Vec<String>,
+    fail_put: Option<String>,
+    ops: Mutex<Vec<Op>>,
+}
+
+impl FakeStore {
+    fn with_existing(keys: &[&str]) -> Self {
+        Self {
+            existing: keys.iter().map(|k| (*k).to_owned()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        self.ops.lock().expect("lock").clone()
+    }
+
+    fn put_keys(&self) -> Vec<String> {
+        self.ops()
+            .into_iter()
+            .filter_map(|op| match op {
+                Op::Put { key, .. } => Some(key),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl ObjectStore for FakeStore {
+    async fn list(
+        &self,
+        region: Option<&str>,
+        bucket: &str,
+        prefix: &str,
+    ) -> Result<Vec<String>, String> {
+        assert_eq!((region, bucket), (Some("eu-west-1"), "www.example.com"));
+        self.ops.lock().expect("lock").push(Op::List(prefix.into()));
+        // A real listing only returns keys under the prefix.
+        Ok(self
+            .existing
+            .iter()
+            .filter(|k| k.starts_with(prefix))
+            .cloned()
+            .collect())
+    }
+
+    async fn put(&self, _: Option<&str>, _: &str, object: Object<'_>) -> Result<(), String> {
+        if self.fail_put.as_deref() == Some(object.key) {
+            return Err("access denied".into());
+        }
+        self.ops.lock().expect("lock").push(Op::Put {
+            key: object.key.into(),
+            content_type: object.content_type.into(),
+            cache_control: object.cache_control.map(Into::into),
+        });
+        Ok(())
+    }
+
+    async fn delete(&self, _: Option<&str>, _: &str, keys: &[String]) -> Result<(), String> {
+        self.ops
+            .lock()
+            .expect("lock")
+            .push(Op::Delete(keys.to_vec()));
+        Ok(())
+    }
+
+    async fn invalidate(
+        &self,
+        distribution: &str,
+        path: &str,
+        caller_reference: &str,
+    ) -> Result<(), String> {
+        self.ops.lock().expect("lock").push(Op::Invalidate {
+            distribution: distribution.into(),
+            path: path.into(),
+            caller_reference: caller_reference.into(),
+        });
+        Ok(())
+    }
+}
+
+fn bucket(prefix: Option<&'static str>, cloudfront: Option<&'static str>) -> Bucket<'static> {
+    Bucket {
+        bucket: "www.example.com",
+        prefix,
+        region: Some("eu-west-1"),
+        cloudfront_distribution_id: cloudfront,
+    }
+}
+
+#[tokio::test]
+async fn sync_uploads_assets_then_pages_deletes_stale_and_invalidates() {
+    let source = files(&[
+        "index.html",
+        "css/site.css",
+        "about/index.html",
+        "img/logo.svg",
+    ]);
+    let store = FakeStore::with_existing(&[
+        "site/index.html",
+        "site/old.js",
+        "site/css/site.css",
+        "other/keep.txt",
+    ]);
+    let report = s3::sync(
+        &source,
+        &store,
+        bucket(Some("site/"), Some("E2ABC")),
+        &job(),
+    )
+    .await
+    .expect("synced");
+
+    assert_eq!(
+        store.put_keys(),
+        [
+            "site/css/site.css",
+            "site/img/logo.svg",
+            "site/about/index.html",
+            "site/index.html",
+        ]
+    );
+    assert_eq!(report.deleted, ["site/old.js"]);
+    assert_eq!(report.invalidated.as_deref(), Some("/site/*"));
+
+    let ops = store.ops();
+    assert_eq!(
+        ops[0],
+        Op::Put {
+            key: "site/css/site.css".into(),
+            content_type: "text/css; charset=utf-8".into(),
+            cache_control: None,
+        }
+    );
+    assert_eq!(
+        ops[3],
+        Op::Put {
+            key: "site/index.html".into(),
+            content_type: "text/html; charset=utf-8".into(),
+            cache_control: Some("no-cache".into()),
+        }
+    );
+    assert_eq!(
+        ops[4..],
+        [
+            Op::List("site/".into()),
+            Op::Delete(vec!["site/old.js".into()]),
+            Op::Invalidate {
+                distribution: "E2ABC".into(),
+                path: "/site/*".into(),
+                caller_reference: format!("deployer-9-{}", job().digest),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn sync_without_prefix_or_cloudfront() {
+    let source = files(&["index.html"]);
+    let store = FakeStore::with_existing(&["index.html"]);
+    let report = s3::sync(&source, &store, bucket(None, None), &job())
+        .await
+        .expect("synced");
+    assert_eq!(report.uploaded, ["index.html"]);
+    assert!(report.deleted.is_empty());
+    assert_eq!(report.invalidated, None);
+    assert!(!store.ops().iter().any(|op| matches!(op, Op::Delete(_))));
+}
+
+#[tokio::test]
+async fn stale_deletions_are_batched() {
+    let source = files(&["index.html"]);
+    let existing: Vec<String> = (0..2500).map(|i| format!("site/old-{i}.js")).collect();
+    let store = FakeStore {
+        existing,
+        ..Default::default()
+    };
+    s3::sync(&source, &store, bucket(Some("site"), None), &job())
+        .await
+        .expect("synced");
+    let batches: Vec<usize> = store
+        .ops()
+        .into_iter()
+        .filter_map(|op| match op {
+            Op::Delete(keys) => Some(keys.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(batches, [1000, 1000, 500]);
+}
+
+#[tokio::test]
+async fn unsafe_paths_are_rejected_before_any_upload() {
+    for bad in [
+        "../escape.html",
+        "/abs.html",
+        "a//b.html",
+        "a/./b",
+        "a\\b",
+        "x/..",
+    ] {
+        let source = files(&["index.html", bad]);
+        let store = FakeStore::default();
+        let err = s3::sync(&source, &store, bucket(Some("site/"), None), &job())
+            .await
+            .expect_err("unsafe path");
+        assert!(err.contains("invalid file path"), "{bad}: {err}");
+        assert!(store.ops().is_empty(), "{bad}: nothing touched");
+    }
+}
+
+#[tokio::test]
+async fn duplicate_and_empty_artifacts_are_rejected() {
+    let store = FakeStore::default();
+    let err = s3::sync(
+        &files(&["a.html", "a.html"]),
+        &store,
+        bucket(None, None),
+        &job(),
+    )
+    .await
+    .expect_err("duplicate");
+    assert!(err.contains("duplicate"), "{err}");
+    let err = s3::sync(&files(&[]), &store, bucket(None, None), &job())
+        .await
+        .expect_err("empty");
+    assert!(err.contains("no files"), "{err}");
+    assert!(store.ops().is_empty());
+}
+
+#[tokio::test]
+async fn failed_upload_stops_before_deleting_anything() {
+    let source = files(&["index.html", "app.js"]);
+    let store = FakeStore {
+        existing: vec!["old.js".into()],
+        fail_put: Some("index.html".into()),
+        ..Default::default()
+    };
+    let err = s3::sync(&source, &store, bucket(None, Some("E2ABC")), &job())
+        .await
+        .expect_err("upload failed");
+    assert!(err.contains("s3://www.example.com/index.html"), "{err}");
+    assert_eq!(store.put_keys(), ["app.js"]);
+    assert!(
+        !store
+            .ops()
+            .iter()
+            .any(|op| matches!(op, Op::Delete(_) | Op::Invalidate { .. }))
+    );
+}
+
+#[tokio::test]
+async fn source_errors_propagate() {
+    let source = FakeSource(Err("layer has no title".into()));
+    let store = FakeStore::default();
+    let err = s3::sync(&source, &store, bucket(None, None), &job())
+        .await
+        .expect_err("source");
+    assert_eq!(err, "layer has no title");
+}
+
+#[tokio::test]
+async fn runner_dispatches_s3_targets() {
+    let runner = Runner::with_s3(
+        Tools::default(),
+        files(&["index.html"]),
+        FakeStore::default(),
+    );
+    let target = Target::S3 {
+        bucket: "www.example.com".into(),
+        prefix: None,
+        region: Some("eu-west-1".into()),
+        cloudfront_distribution_id: None,
+    };
+    runner.run(&target, &job()).await.expect("deployed");
+    assert_eq!(runner.objects.put_keys(), ["index.html"]);
+
+    let without_s3 = Runner::new(Tools::default());
+    let err = without_s3.run(&target, &job()).await.expect_err("no s3");
+    assert!(err.contains("not available"), "{err}");
+}
+
+#[test]
+fn path_validation() {
+    for ok in [
+        "index.html",
+        "a/b/c.txt",
+        ".well-known/security.txt",
+        "a..b",
+    ] {
+        assert!(validate_path(ok).is_ok(), "{ok}");
+    }
+    let long = "a".repeat(1025);
+    for bad in [
+        "",
+        "/a",
+        "a/",
+        "../a",
+        "a/../b",
+        ".",
+        "a\\b",
+        "a\nb",
+        long.as_str(),
+    ] {
+        assert!(validate_path(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn prefix_normalization() {
+    assert_eq!(key_prefix(None), "");
+    assert_eq!(key_prefix(Some("")), "");
+    assert_eq!(key_prefix(Some("site")), "site/");
+    assert_eq!(key_prefix(Some("site/")), "site/");
+    assert_eq!(key_prefix(Some("a/b/")), "a/b/");
+}
+
+#[test]
+fn content_types() {
+    assert_eq!(content_type("INDEX.HTML"), "text/html; charset=utf-8");
+    assert_eq!(content_type("app.mjs"), "text/javascript; charset=utf-8");
+    assert_eq!(content_type("logo.svg"), "image/svg+xml");
+    assert_eq!(content_type("font.woff2"), "font/woff2");
+    assert_eq!(content_type("LICENSE"), "application/octet-stream");
+    assert_eq!(content_type("archive.tar.gz"), "application/octet-stream");
+}

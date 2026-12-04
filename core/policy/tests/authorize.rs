@@ -1,0 +1,364 @@
+//! Policy decisions, with one test per rejection case.
+
+use deployer_config::Config;
+use deployer_policy::{Action, CLOCK_SKEW_SECS, Claims, Denial, authorize};
+use serde_json::json;
+
+const GITHUB: &str = "https://token.actions.githubusercontent.com";
+const GITLAB: &str = "https://gitlab.example.com";
+const AUD: &str = "https://deploy.example.com";
+const SUB: &str = "repo:owner/app:environment:production";
+const WORKFLOW: &str = "owner/app/.github/workflows/deploy.yml@refs/heads/main";
+const NOW: u64 = 1_800_000_000;
+
+const CONFIG: &str = r#"
+server:
+  listen: 127.0.0.1:8080
+  database: /tmp/deployer.db
+  cosign_binary: /usr/local/bin/cosign
+issuers:
+  github:
+    url: https://token.actions.githubusercontent.com
+    max_token_age_secs: 300
+  gitlab:
+    url: https://gitlab.example.com
+projects:
+  app:
+    artifact:
+      image: ghcr.io/owner/app
+      version_pattern: '^v\d+\.\d+\.\d+$'
+      cosign:
+        identity: https://github.com/owner/app/.github/workflows/build.yml@refs/heads/main
+        issuer: https://token.actions.githubusercontent.com
+    environments:
+      production:
+        allow:
+          - issuer: github
+            audience: https://deploy.example.com
+            claims:
+              sub: repo:owner/app:environment:production
+              job_workflow_ref: owner/app/.github/workflows/deploy.yml@refs/heads/main
+          - issuer: gitlab
+            audience: https://deploy.example.com
+            claims:
+              sub: project_path:owner/app:ref_type:branch:ref:main
+        target:
+          type: compose
+          project_dir: /srv/app
+      staging:
+        allow:
+          - issuer: github
+            audience: https://deploy.example.com
+            claims:
+              sub: repo:owner/app:environment:staging
+        target:
+          type: compose
+          project_dir: /srv/app-staging
+"#;
+
+fn config() -> Config {
+    Config::from_yaml(CONFIG).expect("valid test config")
+}
+
+fn claims(value: serde_json::Value) -> Claims {
+    serde_json::from_value(value).expect("valid claims")
+}
+
+/// A token that the first production rule accepts at `NOW`.
+fn github_token() -> serde_json::Value {
+    json!({
+        "iss": GITHUB,
+        "aud": AUD,
+        "sub": SUB,
+        "job_workflow_ref": WORKFLOW,
+        "repository": "owner/app",
+        "iat": NOW - 10,
+        "nbf": NOW - 10,
+        "exp": NOW + 290,
+        "jti": "abc",
+    })
+}
+
+fn with(mut token: serde_json::Value, key: &str, value: serde_json::Value) -> Claims {
+    token[key] = value;
+    claims(token)
+}
+
+fn without(mut token: serde_json::Value, key: &str) -> Claims {
+    token.as_object_mut().expect("object").remove(key);
+    claims(token)
+}
+
+const DEPLOY: Action<'static> = Action::Deploy { version: "v1.2.3" };
+
+fn deploy(claims: &Claims) -> Result<deployer_policy::Grant, Denial> {
+    authorize(&config(), claims, "app", "production", DEPLOY, NOW)
+}
+
+#[test]
+fn matching_token_is_allowed() {
+    let grant = deploy(&claims(github_token())).expect("allowed");
+    assert_eq!(grant.project.as_str(), "app");
+    assert_eq!(grant.environment.as_str(), "production");
+    assert_eq!(grant.issuer.as_str(), "github");
+    assert_eq!(grant.rule, 0);
+}
+
+#[test]
+fn audience_may_be_a_list() {
+    let token = with(github_token(), "aud", json!(["other", AUD]));
+    assert!(deploy(&token).is_ok());
+}
+
+#[test]
+fn second_rule_for_another_issuer_matches() {
+    let token = json!({
+        "iss": GITLAB,
+        "aud": AUD,
+        "sub": "project_path:owner/app:ref_type:branch:ref:main",
+        "iat": NOW,
+        "exp": NOW + 60,
+    });
+    let grant = deploy(&claims(token)).expect("allowed");
+    assert_eq!(grant.issuer.as_str(), "gitlab");
+    assert_eq!(grant.rule, 1);
+}
+
+// --- Rejections: audience -------------------------------------------------
+
+#[test]
+fn wrong_audience_is_denied() {
+    let token = with(github_token(), "aud", json!("https://other.example.com"));
+    assert_eq!(deploy(&token), Err(Denial::NoMatchingRule));
+}
+
+#[test]
+fn audience_match_is_exact() {
+    for aud in [
+        "https://deploy.example.com/",
+        "HTTPS://deploy.example.com",
+        "https://deploy.example.com.evil",
+    ] {
+        let token = with(github_token(), "aud", json!(aud));
+        assert_eq!(deploy(&token), Err(Denial::NoMatchingRule), "{aud}");
+    }
+}
+
+#[test]
+fn empty_audience_list_is_denied() {
+    let token = with(github_token(), "aud", json!([]));
+    assert_eq!(deploy(&token), Err(Denial::NoMatchingRule));
+}
+
+// --- Rejections: repository -----------------------------------------------
+
+#[test]
+fn wrong_repo_is_denied() {
+    let token = with(
+        github_token(),
+        "sub",
+        json!("repo:attacker/app:environment:production"),
+    );
+    assert_eq!(deploy(&token), Err(Denial::NoMatchingRule));
+}
+
+#[test]
+fn subject_match_is_exact() {
+    for sub in [
+        "repo:owner/app:environment:production2",
+        "repo:Owner/app:environment:production",
+        "repo:owner/app:environment:*",
+        "",
+    ] {
+        let token = with(github_token(), "sub", json!(sub));
+        assert_eq!(deploy(&token), Err(Denial::NoMatchingRule), "{sub}");
+    }
+}
+
+#[test]
+fn missing_sub_is_denied() {
+    assert_eq!(
+        deploy(&without(github_token(), "sub")),
+        Err(Denial::NoMatchingRule)
+    );
+}
+
+#[test]
+fn non_string_claim_is_denied() {
+    let token = with(github_token(), "sub", json!([SUB]));
+    assert_eq!(deploy(&token), Err(Denial::NoMatchingRule));
+}
+
+#[test]
+fn token_for_other_environment_is_denied() {
+    let token = with(
+        github_token(),
+        "sub",
+        json!("repo:owner/app:environment:staging"),
+    );
+    assert_eq!(deploy(&token), Err(Denial::NoMatchingRule));
+    // ...but it is accepted for staging, which only checks `sub`.
+    assert!(authorize(&config(), &token, "app", "staging", DEPLOY, NOW).is_ok());
+}
+
+// --- Rejections: ref / workflow -------------------------------------------
+
+#[test]
+fn wrong_ref_is_denied() {
+    let token = with(
+        github_token(),
+        "job_workflow_ref",
+        json!("owner/app/.github/workflows/deploy.yml@refs/heads/feature"),
+    );
+    assert_eq!(deploy(&token), Err(Denial::NoMatchingRule));
+}
+
+#[test]
+fn wrong_workflow_is_denied() {
+    let token = with(
+        github_token(),
+        "job_workflow_ref",
+        json!("owner/app/.github/workflows/other.yml@refs/heads/main"),
+    );
+    assert_eq!(deploy(&token), Err(Denial::NoMatchingRule));
+}
+
+#[test]
+fn missing_workflow_ref_is_denied() {
+    assert_eq!(
+        deploy(&without(github_token(), "job_workflow_ref")),
+        Err(Denial::NoMatchingRule)
+    );
+}
+
+// --- Rejections: issuer ----------------------------------------------------
+
+#[test]
+fn unknown_issuer_is_denied() {
+    let token = with(github_token(), "iss", json!("https://evil.example.com"));
+    assert_eq!(
+        deploy(&token),
+        Err(Denial::UnknownIssuer("https://evil.example.com".into()))
+    );
+}
+
+#[test]
+fn rule_of_another_issuer_does_not_apply() {
+    // Same claims as the GitHub rule, but issued by GitLab: the GitHub rule must
+    // not match, and the GitLab rule's `sub` differs.
+    let token = with(github_token(), "iss", json!(GITLAB));
+    assert_eq!(deploy(&token), Err(Denial::NoMatchingRule));
+}
+
+// --- Rejections: time --------------------------------------------------------
+
+#[test]
+fn expired_token_is_denied() {
+    let token = with(github_token(), "exp", json!(NOW - CLOCK_SKEW_SECS));
+    assert_eq!(deploy(&token), Err(Denial::Expired));
+}
+
+#[test]
+fn token_within_clock_skew_is_allowed() {
+    let token = with(github_token(), "exp", json!(NOW - CLOCK_SKEW_SECS + 1));
+    assert!(deploy(&token).is_ok());
+}
+
+#[test]
+fn token_too_old_is_denied() {
+    let mut token = github_token();
+    token["iat"] = json!(NOW - 301);
+    token["nbf"] = json!(NOW - 301);
+    token["exp"] = json!(NOW + 3600);
+    assert_eq!(
+        deploy(&claims(token)),
+        Err(Denial::TooOld {
+            age_secs: 301,
+            max_secs: 300
+        })
+    );
+}
+
+#[test]
+fn token_issued_in_future_is_denied() {
+    let token = with(github_token(), "iat", json!(NOW + CLOCK_SKEW_SECS + 1));
+    assert_eq!(deploy(&token), Err(Denial::IssuedInFuture));
+}
+
+#[test]
+fn token_not_yet_valid_is_denied() {
+    let token = with(github_token(), "nbf", json!(NOW + CLOCK_SKEW_SECS + 1));
+    assert_eq!(deploy(&token), Err(Denial::NotYetValid));
+}
+
+#[test]
+fn time_is_checked_before_rules() {
+    // An expired token is reported as expired even if nothing else matches.
+    let mut token = github_token();
+    token["exp"] = json!(NOW - 1000);
+    token["sub"] = json!("repo:attacker/x:ref:refs/heads/main");
+    assert_eq!(deploy(&claims(token)), Err(Denial::Expired));
+}
+
+// --- Rejections: target ------------------------------------------------------
+
+#[test]
+fn unknown_project_is_denied() {
+    let token = claims(github_token());
+    assert_eq!(
+        authorize(&config(), &token, "other", "production", DEPLOY, NOW),
+        Err(Denial::UnknownProject("other".into()))
+    );
+}
+
+#[test]
+fn unknown_environment_is_denied() {
+    let token = claims(github_token());
+    assert_eq!(
+        authorize(&config(), &token, "app", "dev", DEPLOY, NOW),
+        Err(Denial::UnknownEnvironment("dev".into()))
+    );
+}
+
+#[test]
+fn invalid_version_is_denied() {
+    let token = claims(github_token());
+    for version in ["latest", "v1.2", "v1.2.3;rm -rf /", "v1.2.3\n", "../v1.2.3"] {
+        assert_eq!(
+            authorize(
+                &config(),
+                &token,
+                "app",
+                "production",
+                Action::Deploy { version },
+                NOW
+            ),
+            Err(Denial::InvalidVersion(version.into())),
+            "{version:?}"
+        );
+    }
+}
+
+#[test]
+fn read_needs_a_matching_rule_but_no_version() {
+    let token = claims(github_token());
+    assert!(authorize(&config(), &token, "app", "production", Action::Read, NOW).is_ok());
+
+    let other = with(github_token(), "sub", json!("repo:attacker/app:ref:main"));
+    assert_eq!(
+        authorize(&config(), &other, "app", "production", Action::Read, NOW),
+        Err(Denial::NoMatchingRule)
+    );
+}
+
+#[test]
+fn claims_require_registered_fields() {
+    for field in ["iss", "aud", "exp", "iat"] {
+        let mut token = github_token();
+        token.as_object_mut().expect("object").remove(field);
+        assert!(
+            serde_json::from_value::<Claims>(token).is_err(),
+            "missing {field}"
+        );
+    }
+}

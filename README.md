@@ -1,9 +1,57 @@
-# boilerplait
+# deployer
 
-A project template with built-in conventions for AI coding agents.
+A small deploy server: deploy requests are authenticated with OIDC tokens (e.g.
+GitHub Actions), authorized by a declarative policy, the artifact is verified with
+cosign and deployed **by digest** to the target declared in the server's own
+configuration (SSH, docker compose, S3, script).
 
-- [`AGENTS.md`](AGENTS.md) — rules for agents (`CLAUDE.md` symlinks to it).
+Status: phases 0–2 done (OIDC, policy, digest resolution, cosign, audit, HTTP
+API, and the compose, ssh, s3 and script targets). See the
+[current plan](ROADMAP/2026-12-04/overview.md).
+
+```bash
+cargo run -- check-config examples/deployer.yaml
+```
+
+```bash
+cargo run -- serve examples/deployer.yaml
+```
+
+Requesting a deploy from CI:
+
+```bash
+curl -X POST https://deploy.example.com/v1/deploys \
+  -H "Authorization: Bearer $OIDC_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"project":"my-app","environment":"production","version":"v1.2.3"}'
+```
+
+The server speaks plain HTTP; put it behind a TLS-terminating reverse proxy.
+
+## Targets
+
+Every target receives the artifact pinned by digest (`image@sha256:…`), never a tag.
+Helper programs (`docker`, `ssh`) are looked up in `/usr/local/bin`, `/usr/bin`
+and `/bin`, not `PATH`.
+
+- **script** — runs `command… <image@digest> <version>` with `DEPLOYER_*`
+  environment variables (`DEPLOYER_IMAGE`, `DEPLOYER_VERSION`, `DEPLOYER_DIGEST`,
+  `DEPLOYER_PROJECT`, `DEPLOYER_ENVIRONMENT`, `DEPLOYER_DEPLOY_ID`).
+- **compose** — the compose file must use `image: ${DEPLOYER_IMAGE}`; deployer checks
+  `docker compose config --images` contains the pinned image, then runs `pull` and
+  `up --detach --wait`.
+- **ssh** — `ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -l <user> -- <host>
+  command… <image@digest> <version>` with the server's own key. Pin the key on the
+  destination with `command="/usr/local/bin/deploy-wrapper"` in `authorized_keys`;
+  the wrapper reads `SSH_ORIGINAL_COMMAND`. Remote words must be shell-safe.
+- **s3** — the artifact is an OCI artifact with one layer per file, e.g.
+  `oras push ghcr.io/owner/site:v1 index.html css/site.css` followed by
+  `cosign sign`. Files are uploaded under `prefix`, objects under `prefix` that are
+  not in the artifact are deleted, and CloudFront is invalidated if configured.
+  AWS credentials come from the host (instance role, environment or profile).
+
+Repository conventions:
+
+- [`AGENTS.md`](AGENTS.md) and [`STACK.md`](STACK.md) — rules for agents and humans.
 - [`ROADMAP/`](ROADMAP/) — project plan by date, with Mermaid Gantt diagrams.
 - [`RECORD/`](RECORD/) — project memory (`.WIP` append-only, `.completed` read-only).
-
-All code and documentation in this repository are written in English.

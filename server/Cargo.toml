@@ -1,0 +1,29 @@
+[package]
+name = "deployer"
+description = "OIDC-authenticated, cosign-verifying deploy server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum.workspace = true
+deployer-artifact.workspace = true
+deployer-config.workspace = true
+deployer-oidc.workspace = true
+deployer-policy.workspace = true
+deployer-store.workspace = true
+deployer-targets.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+jsonwebtoken.workspace = true
+reqwest.workspace = true
+
+[lints]
+workspace = true
