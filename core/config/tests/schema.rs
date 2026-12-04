@@ -3,6 +3,7 @@
 use deployer_config::{Config, ConfigError, Target};
 
 const EXAMPLE: &str = include_str!("../../../examples/deployer.yaml");
+const LOCAL_EXAMPLE: &str = include_str!("../../../examples/local.yaml");
 
 /// Minimal valid config; tests replace one marked fragment to break it.
 const BASE: &str = r#"
@@ -61,6 +62,9 @@ fn example_config_is_valid() {
     let app = config.projects.values().next().expect("one project");
     assert!(app.artifact.version_pattern.is_match("v1.2.3"));
     assert!(!app.artifact.version_pattern.is_match("latest"));
+
+    let local = Config::from_yaml(LOCAL_EXAMPLE).expect("local example config is valid");
+    assert!(local.admin.is_some());
 }
 
 #[test]

@@ -1,0 +1,51 @@
+# Local development configuration for `make up` (deployer + Mailpit).
+# Admin panel: http://localhost:8080  (sign in with admin@example.com)
+# Mailpit UI:  http://127.0.0.1:8025  (captures outgoing OTP emails)
+server:
+  listen: 127.0.0.1:8080
+  database: .tmp/deployer.db
+  cosign_binary: /usr/local/bin/cosign
+
+admin:
+  public_url: http://localhost:8080
+  emails:
+    - admin@example.com
+  session_ttl_secs: 28800
+  smtp:
+    host: 127.0.0.1
+    port: 1025
+    from: deployer@example.com
+    tls: none
+
+issuers:
+  github:
+    url: https://token.actions.githubusercontent.com
+    max_token_age_secs: 300
+
+projects:
+  demo-app:
+    artifact:
+      image: ghcr.io/example/demo-app
+      version_pattern: '^v\d+\.\d+\.\d+$'
+      cosign:
+        identity: https://github.com/example/demo-app/.github/workflows/build.yml@refs/heads/main
+        issuer: https://token.actions.githubusercontent.com
+    environments:
+      staging:
+        allow:
+          - issuer: github
+            audience: http://localhost:8080
+            claims:
+              sub: repo:example/demo-app:environment:staging
+        target:
+          type: script
+          command: [/bin/echo, deploy, staging]
+      production:
+        allow:
+          - issuer: github
+            audience: http://localhost:8080
+            claims:
+              sub: repo:example/demo-app:environment:production
+        target:
+          type: script
+          command: [/bin/echo, deploy, production]
