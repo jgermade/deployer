@@ -18,6 +18,9 @@ const DEFAULT_ADMIN_SESSION_TTL_SECS: u64 = 28_800;
 /// Default SMTP submission port.
 const DEFAULT_SMTP_PORT: u16 = 587;
 
+/// Default GitHub REST API base URL.
+const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -25,9 +28,30 @@ pub struct Config {
     /// Optional admin panel configuration. When omitted, the admin panel is disabled.
     #[serde(default)]
     pub admin: Option<AdminConfig>,
+    /// Optional GitHub App configuration for reporting GitHub Deployments statuses.
+    #[serde(default)]
+    pub github: Option<GitHubAppConfig>,
     /// Trusted OIDC issuers, referenced by name from allow rules.
     pub issuers: BTreeMap<Name, Issuer>,
     pub projects: BTreeMap<Name, Project>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitHubAppConfig {
+    /// Numeric GitHub App ID.
+    pub app_id: u64,
+    /// Numeric GitHub App installation ID.
+    pub installation_id: u64,
+    /// Absolute path to the GitHub App's PEM-encoded RSA private key.
+    pub private_key_path: PathBuf,
+    /// GitHub REST API base URL (defaults to `https://api.github.com`).
+    #[serde(default = "default_github_api_base")]
+    pub api_base: String,
+}
+
+fn default_github_api_base() -> String {
+    DEFAULT_GITHUB_API_BASE.to_owned()
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -130,6 +154,9 @@ fn default_max_token_age_secs() -> u64 {
 #[serde(deny_unknown_fields)]
 pub struct Project {
     pub artifact: Artifact,
+    /// Optional `owner/repo` on GitHub for reporting deployment statuses.
+    #[serde(default)]
+    pub github_repo: Option<String>,
     pub environments: BTreeMap<Name, Environment>,
 }
 
@@ -157,6 +184,9 @@ pub struct CosignIdentity {
 pub struct Environment {
     /// A request is authorized if it matches at least one rule.
     pub allow: Vec<AllowRule>,
+    /// Optional GitHub environment name override (defaults to this environment's name).
+    #[serde(default)]
+    pub github_environment: Option<String>,
     pub target: Target,
 }
 

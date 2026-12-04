@@ -396,3 +396,63 @@ fn admin_rejects_bad_emails_duplicates_ttl_and_smtp() {
         ]
     );
 }
+
+#[test]
+fn valid_github_config_parses_with_defaults() {
+    let yaml = format!(
+        "{BASE}\ngithub:\n  app_id: 12345\n  installation_id: 67890\n  private_key_path: /etc/deployer/app.pem\n"
+    )
+    .replacen(
+        "  app:\n    artifact:",
+        "  app:\n    github_repo: owner/app\n    artifact:",
+        1,
+    )
+    .replacen(
+        "      prod:\n        allow:",
+        "      prod:\n        github_environment: production\n        allow:",
+        1,
+    );
+    let config = Config::from_yaml(&yaml).expect("valid github config");
+    let gh = config.github.expect("github present");
+    assert_eq!(gh.app_id, 12345);
+    assert_eq!(gh.installation_id, 67890);
+    assert_eq!(gh.api_base, "https://api.github.com");
+    assert_eq!(
+        config.projects["app"].github_repo.as_deref(),
+        Some("owner/app")
+    );
+    assert_eq!(
+        config.projects["app"].environments["prod"]
+            .github_environment
+            .as_deref(),
+        Some("production")
+    );
+}
+
+#[test]
+fn invalid_github_config_is_rejected() {
+    let yaml = format!(
+        "{BASE}\ngithub:\n  app_id: 0\n  installation_id: 0\n  private_key_path: relative.pem\n  api_base: https://api.github.com/\n"
+    )
+    .replacen(
+        "  app:\n    artifact:",
+        "  app:\n    github_repo: owner/..\n    artifact:",
+        1,
+    )
+    .replacen(
+        "      prod:\n        allow:",
+        "      prod:\n        github_environment: ' '\n        allow:",
+        1,
+    );
+    assert_eq!(
+        invalid_paths(&yaml),
+        [
+            "github.app_id",
+            "github.installation_id",
+            "github.private_key_path",
+            "github.api_base",
+            "projects.app.github_repo",
+            "projects.app.environments.prod.github_environment",
+        ]
+    );
+}

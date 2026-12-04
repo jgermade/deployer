@@ -95,6 +95,8 @@ struct DeployRequest {
     project: String,
     environment: String,
     version: String,
+    #[serde(default)]
+    github_deployment_id: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -194,6 +196,7 @@ async fn create_deploy<B: Backends>(
             environment,
             version,
             pinned_digest: None,
+            github_deployment_id: request.github_deployment_id,
         },
     ));
 
