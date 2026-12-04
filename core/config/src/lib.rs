@@ -15,7 +15,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub use schema::{
-    AllowRule, Artifact, Config, CosignIdentity, Environment, Issuer, Project, ServerConfig, Target,
+    AdminConfig, AllowRule, Artifact, Config, CosignIdentity, Environment, Issuer, Project,
+    ServerConfig, SmtpConfig, SmtpTls, Target,
 };
 pub use types::{Name, VersionPattern};
 

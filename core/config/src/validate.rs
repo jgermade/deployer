@@ -1,15 +1,20 @@
 //! Cross-field validation. Runs after parsing and collects every error.
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use crate::ValidationError;
-use crate::schema::{AllowRule, Artifact, Config, Issuer, Target};
+use crate::schema::{AdminConfig, AllowRule, Artifact, Config, Issuer, Target};
 
 /// Claims checked by dedicated fields or by token validation itself; listing them
 /// under `claims` would be ambiguous.
 const RESERVED_CLAIMS: &[&str] = &["iss", "aud", "exp", "iat", "nbf", "jti"];
+
+/// Minimum and maximum allowed admin session lifetimes (1 minute to 30 days).
+const MIN_ADMIN_SESSION_TTL_SECS: u64 = 60;
+const MAX_ADMIN_SESSION_TTL_SECS: u64 = 30 * 24 * 3600;
 
 static IMAGE_RE: LazyLock<Regex> = LazyLock::new(|| {
     // registry host[:port] / one or more lowercase path components; no tag or digest.
@@ -44,6 +49,15 @@ static S3_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("static regex is valid")
 });
 
+static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\z")
+        .expect("static regex is valid")
+});
+
+static ENV_VAR_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A[A-Za-z_][A-Za-z0-9_]{0,127}\z").expect("static regex is valid")
+});
+
 struct Errors(Vec<ValidationError>);
 
 impl Errors {
@@ -63,6 +77,10 @@ impl Config {
 
         if !self.server.cosign_binary.is_absolute() {
             errors.push("server.cosign_binary", "must be an absolute path");
+        }
+
+        if let Some(admin) = &self.admin {
+            check_admin(&mut errors, "admin", admin);
         }
 
         if self.issuers.is_empty() {
@@ -102,6 +120,119 @@ impl Config {
         }
 
         errors.0
+    }
+}
+
+fn is_valid_admin_origin(value: &str) -> bool {
+    let (is_http, rest) = if let Some(rest) = value.strip_prefix("https://") {
+        (false, rest)
+    } else if let Some(rest) = value.strip_prefix("http://") {
+        (true, rest)
+    } else {
+        return false;
+    };
+
+    if rest.is_empty() || rest.contains('/') || rest.contains('?') || rest.contains('#') {
+        return false;
+    }
+
+    let (host, port) = match rest.split_once(':') {
+        Some((host, port_str)) => {
+            let Ok(port) = port_str.parse::<u16>() else {
+                return false;
+            };
+            if port == 0 {
+                return false;
+            }
+            (host, Some(port))
+        }
+        None => (rest, None),
+    };
+
+    let _ = port;
+    if !HOST_RE.is_match(host) {
+        return false;
+    }
+    if is_http && host != "localhost" && host != "127.0.0.1" {
+        return false;
+    }
+    true
+}
+
+fn is_valid_email(value: &str) -> bool {
+    value.len() <= 254 && EMAIL_RE.is_match(value)
+}
+
+fn check_admin(errors: &mut Errors, path: &str, admin: &AdminConfig) {
+    if !is_valid_admin_origin(&admin.public_url) {
+        errors.push(
+            format!("{path}.public_url"),
+            "must be an https:// origin without path (or http://localhost[:port] / http://127.0.0.1[:port] for local development)",
+        );
+    }
+    if admin.emails.is_empty() {
+        errors.push(
+            format!("{path}.emails"),
+            "at least one admin email is required",
+        );
+    }
+    let mut seen = HashSet::new();
+    for (i, email) in admin.emails.iter().enumerate() {
+        if !is_valid_email(email) {
+            errors.push(
+                format!("{path}.emails[{i}]"),
+                "must be a valid email address",
+            );
+        } else {
+            let normalized = email.to_ascii_lowercase();
+            if !seen.insert(normalized) {
+                errors.push(
+                    format!("{path}.emails[{i}]"),
+                    "duplicate admin email address",
+                );
+            }
+        }
+    }
+    if !(MIN_ADMIN_SESSION_TTL_SECS..=MAX_ADMIN_SESSION_TTL_SECS).contains(&admin.session_ttl_secs)
+    {
+        errors.push(
+            format!("{path}.session_ttl_secs"),
+            "must be between 60 and 2592000 seconds",
+        );
+    }
+
+    let smtp = &admin.smtp;
+    let smtp_path = format!("{path}.smtp");
+    if !HOST_RE.is_match(&smtp.host) {
+        errors.push(
+            format!("{smtp_path}.host"),
+            "must be a hostname or IPv4 address",
+        );
+    }
+    if smtp.port == 0 {
+        errors.push(format!("{smtp_path}.port"), "must not be 0");
+    }
+    if !is_valid_email(&smtp.from) {
+        errors.push(format!("{smtp_path}.from"), "must be a valid email address");
+    }
+    if let Some(username) = &smtp.username
+        && !is_clean(username)
+    {
+        errors.push(format!("{smtp_path}.username"), "must not be empty");
+    }
+    if let Some(password_env) = &smtp.password_env
+        && !ENV_VAR_RE.is_match(password_env)
+    {
+        errors.push(
+            format!("{smtp_path}.password_env"),
+            "must be a valid environment variable name",
+        );
+    }
+    if smtp.username.is_some() != smtp.password_env.is_some() {
+        errors.push(
+            smtp_path,
+            "username and password_env must either both be set or both be omitted",
+        );
     }
 }
 

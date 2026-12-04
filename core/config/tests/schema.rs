@@ -338,3 +338,61 @@ fn missing_file_is_an_io_error() {
         Config::load(std::path::Path::new("/nonexistent/deployer.yaml")).expect_err("missing file");
     assert!(matches!(err, ConfigError::Io { .. }));
 }
+
+#[test]
+fn valid_admin_config_parses_and_derives_rp_id() {
+    let yaml = format!(
+        "{BASE}\nadmin:\n  public_url: https://deploy.example.com:8443\n  emails:\n    - ops@example.com\n  smtp:\n    host: smtp.example.com\n    from: deployer@example.com\n    username: mailer\n    password_env: DEPLOYER_SMTP_PASSWORD\n"
+    );
+    let config = Config::from_yaml(&yaml).expect("valid admin config");
+    let admin = config.admin.expect("admin present");
+    assert_eq!(admin.rp_id(), "deploy.example.com");
+    assert!(admin.is_https());
+    assert_eq!(admin.session_ttl_secs, 28_800);
+    assert_eq!(admin.smtp.port, 587);
+}
+
+#[test]
+fn admin_allows_http_localhost_only() {
+    for good in [
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
+        "https://deploy.example.com",
+    ] {
+        let yaml = format!(
+            "{BASE}\nadmin:\n  public_url: {good}\n  emails: [ops@example.com]\n  smtp:\n    host: smtp.example.com\n    from: deployer@example.com\n"
+        );
+        Config::from_yaml(&yaml).expect(good);
+    }
+    for bad in [
+        "http://deploy.example.com",
+        "https://deploy.example.com/admin",
+        "https://deploy.example.com/",
+        "ftp://deploy.example.com",
+        "https://deploy.example.com:0",
+    ] {
+        let yaml = format!(
+            "{BASE}\nadmin:\n  public_url: '{bad}'\n  emails: [ops@example.com]\n  smtp:\n    host: smtp.example.com\n    from: deployer@example.com\n"
+        );
+        assert_eq!(invalid_paths(&yaml), ["admin.public_url"], "{bad}");
+    }
+}
+
+#[test]
+fn admin_rejects_bad_emails_duplicates_ttl_and_smtp() {
+    let yaml = format!(
+        "{BASE}\nadmin:\n  public_url: https://deploy.example.com\n  emails:\n    - Ops@example.com\n    - ops@example.com\n    - not-an-email\n  session_ttl_secs: 10\n  smtp:\n    host: -badhost\n    port: 0\n    from: bad\n    username: mailer\n"
+    );
+    assert_eq!(
+        invalid_paths(&yaml),
+        [
+            "admin.emails[1]",
+            "admin.emails[2]",
+            "admin.session_ttl_secs",
+            "admin.smtp.host",
+            "admin.smtp.port",
+            "admin.smtp.from",
+            "admin.smtp",
+        ]
+    );
+}

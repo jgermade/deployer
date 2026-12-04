@@ -12,13 +12,93 @@ use crate::types::{Name, VersionPattern};
 /// Default maximum age of an OIDC token, measured from its `iat` claim.
 const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 300;
 
+/// Default lifetime of an admin session (8 hours).
+const DEFAULT_ADMIN_SESSION_TTL_SECS: u64 = 28_800;
+
+/// Default SMTP submission port.
+const DEFAULT_SMTP_PORT: u16 = 587;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub server: ServerConfig,
+    /// Optional admin panel configuration. When omitted, the admin panel is disabled.
+    #[serde(default)]
+    pub admin: Option<AdminConfig>,
     /// Trusted OIDC issuers, referenced by name from allow rules.
     pub issuers: BTreeMap<Name, Issuer>,
     pub projects: BTreeMap<Name, Project>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminConfig {
+    /// Public origin URL where the admin panel is served (e.g. `https://deploy.example.com`).
+    /// Used as the WebAuthn RP origin and RP ID (host), and controls the cookie `Secure` flag.
+    pub public_url: String,
+    /// Email addresses allowed to sign in to the admin panel (matched case-insensitively).
+    pub emails: Vec<String>,
+    /// Admin session lifetime in seconds. Defaults to 28800 (8 hours).
+    #[serde(default = "default_admin_session_ttl_secs")]
+    pub session_ttl_secs: u64,
+    /// SMTP relay used to deliver one-time login codes.
+    pub smtp: SmtpConfig,
+}
+
+impl AdminConfig {
+    /// Hostname portion of `public_url`, used as the WebAuthn Relying Party ID.
+    pub fn rp_id(&self) -> &str {
+        let without_scheme = self
+            .public_url
+            .strip_prefix("https://")
+            .or_else(|| self.public_url.strip_prefix("http://"))
+            .unwrap_or(&self.public_url);
+        without_scheme.split(':').next().unwrap_or(without_scheme)
+    }
+
+    /// Whether `public_url` uses HTTPS (and therefore cookies must set `Secure`).
+    pub fn is_https(&self) -> bool {
+        self.public_url.starts_with("https://")
+    }
+}
+
+fn default_admin_session_ttl_secs() -> u64 {
+    DEFAULT_ADMIN_SESSION_TTL_SECS
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SmtpConfig {
+    /// SMTP relay hostname or IPv4 address.
+    pub host: String,
+    /// SMTP port (defaults to 587).
+    #[serde(default = "default_smtp_port")]
+    pub port: u16,
+    /// Sender address used in the `From` header.
+    pub from: String,
+    /// Optional SMTP authentication username.
+    #[serde(default)]
+    pub username: Option<String>,
+    /// Name of the environment variable holding the SMTP password.
+    /// Secrets are never stored in the configuration file.
+    #[serde(default)]
+    pub password_env: Option<String>,
+    /// Transport security mode (`starttls`, `tls`, or `none`). Defaults to `starttls`.
+    #[serde(default)]
+    pub tls: SmtpTls,
+}
+
+fn default_smtp_port() -> u16 {
+    DEFAULT_SMTP_PORT
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SmtpTls {
+    #[default]
+    Starttls,
+    Tls,
+    None,
 }
 
 #[derive(Debug, Clone, Deserialize)]
