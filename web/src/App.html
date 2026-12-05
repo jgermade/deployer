@@ -1,0 +1,118 @@
+<script :setup>
+  const [
+    { store, navigate, logout, refreshState, dismissToast },
+    fmt,
+    SetupPage,
+    LoginPage,
+    DashboardPage,
+    DeployDetailPage,
+    UsersPage,
+    SettingsPage,
+    PasskeysPage,
+    StyleguidePage,
+  ] = await $importAll([
+    "./lib/api.js",
+    "./lib/format.js",
+    "./pages/SetupPage.html",
+    "./pages/LoginPage.html",
+    "./pages/DashboardPage.html",
+    "./pages/DeployDetailPage.html",
+    "./pages/UsersPage.html",
+    "./pages/SettingsPage.html",
+    "./pages/PasskeysPage.html",
+    "./pages/StyleguidePage.html",
+  ]);
+
+  $: deployMatch = store.path.match(/^\/deploys\/(\d+)$/);
+  $: deployId = deployMatch ? Number(deployMatch[1]) : null;
+  $: canManageUsers =
+    store.user && (store.user.role === "owner" || store.user.role === "admin");
+  $: canManageSettings = store.user && store.user.role === "owner";
+
+  const go = (to) => navigate(to);
+
+  await refreshState();
+</script>
+
+<div class="toast-stack" aria-live="polite">
+  <div :each="t of store.toasts" :class="`toast ${t.kind}`">
+    <span>{{ t.text }}</span>
+    <button
+      type="button"
+      class="toast-close"
+      aria-label="Dismiss"
+      @click="dismissToast(t.id)"
+    >
+      ×
+    </button>
+  </div>
+</div>
+
+<div :if="store.loading" class="wrap empty-state">
+  Initializing deployer control…
+</div>
+
+<SetupPage :elseif="store.setupMode" />
+
+<LoginPage :elseif="!store.user" />
+
+<div :else>
+  <div class="hazard-bar"></div>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/" @click.prevent="go('/')">
+        <span class="brand-mark">D</span>
+        <span>deployer</span>
+      </a>
+
+      <nav class="nav" aria-label="Primary">
+        <a href="/" :class.active="store.path === '/' || Boolean(deployId)" @click.prevent="go('/')">
+          Stations
+        </a>
+        <a
+          href="/users"
+          :if="canManageUsers"
+          :class.active="store.path === '/users'"
+          @click.prevent="go('/users')"
+        >
+          Operators
+        </a>
+        <a
+          href="/settings"
+          :if="canManageSettings"
+          :class.active="store.path === '/settings'"
+          @click.prevent="go('/settings')"
+        >
+          Settings
+        </a>
+        <a
+          href="/passkeys"
+          :class.active="store.path === '/passkeys'"
+          @click.prevent="go('/passkeys')"
+        >
+          Passkeys
+        </a>
+        <a
+          href="/styleguide"
+          :class.active="store.path === '/styleguide'"
+          @click.prevent="go('/styleguide')"
+        >
+          Styleguide
+        </a>
+      </nav>
+
+      <div class="topbar-right">
+        <span :class="fmt.roleBadgeClass(store.user.role)">{{ store.user.role }}</span>
+        <span class="operator-email">{{ store.user.email }}</span>
+        <button type="button" class="secondary sm" @click="logout">Sign out</button>
+      </div>
+    </div>
+  </header>
+
+  <DeployDetailPage :if="deployId" :deploy-id="deployId" />
+  <UsersPage :elseif="store.path === '/users' && canManageUsers" />
+  <SettingsPage :elseif="store.path === '/settings' && canManageSettings" />
+  <PasskeysPage :elseif="store.path === '/passkeys'" />
+  <StyleguidePage :elseif="store.path === '/styleguide'" />
+  <DashboardPage :else />
+</div>

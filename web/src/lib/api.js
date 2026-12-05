@@ -1,0 +1,212 @@
+import { $reactive } from "jq79";
+
+export const store = $reactive({
+  loading: true,
+  setupMode: false,
+  pendingSetupEmail: null,
+  setupDefaults: {
+    owner_email: "",
+    smtp_host: "",
+    smtp_port: 587,
+    smtp_from: "",
+    smtp_username: "",
+    smtp_tls: "starttls",
+  },
+  user: null,
+  path: window.location.pathname || "/",
+  toasts: [],
+});
+
+let nextToastId = 1;
+
+export function notify(kind, text) {
+  const id = nextToastId++;
+  store.toasts = [...store.toasts, { id, kind, text }];
+  window.setTimeout(() => dismissToast(id), 5000);
+}
+
+export function dismissToast(id) {
+  store.toasts = store.toasts.filter((t) => t.id !== id);
+}
+
+export function navigate(to, replace = false) {
+  if (to === store.path) return;
+  if (replace) {
+    window.history.replaceState({}, "", to);
+  } else {
+    window.history.pushState({}, "", to);
+  }
+  store.path = to;
+}
+
+window.addEventListener("popstate", () => {
+  store.path = window.location.pathname || "/";
+});
+
+export async function apiRequest(url, options = {}) {
+  const headers = {
+    Accept: "application/json",
+    ...(options.headers || {}),
+  };
+  if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+  if (store.user?.csrf_token && options.method && options.method !== "GET") {
+    headers["X-CSRF-Token"] = store.user.csrf_token;
+  }
+
+  const res = await fetch(url, {
+    credentials: "same-origin",
+    ...options,
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+
+  const text = await res.text();
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { error: text };
+    }
+  }
+
+  if (!res.ok) {
+    const err = new Error(data?.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+export function apiGet(url) {
+  return apiRequest(url, { method: "GET" });
+}
+
+export function apiPost(url, body = {}) {
+  return apiRequest(url, { method: "POST", body });
+}
+
+export async function refreshState() {
+  store.loading = true;
+  try {
+    const data = await apiGet("/api/admin/state");
+    store.setupMode = Boolean(data.setup_mode);
+    store.pendingSetupEmail = data.pending_setup_email || null;
+    if (data.setup_defaults) {
+      store.setupDefaults = data.setup_defaults;
+    }
+    store.user = data.user || null;
+
+    if (store.setupMode) {
+      if (store.path !== "/setup") navigate("/setup", true);
+    } else if (!store.user) {
+      if (store.path !== "/login") navigate("/login", true);
+    } else if (store.path === "/setup" || store.path === "/login") {
+      navigate("/", true);
+    }
+  } catch (e) {
+    notify("err", e.message || "Unable to reach deployer server.");
+  } finally {
+    store.loading = false;
+  }
+}
+
+export async function logout() {
+  try {
+    await apiPost("/api/admin/auth/logout");
+  } catch (e) {
+    notify("err", e.message);
+  }
+  store.user = null;
+  navigate("/login", true);
+}
+
+// --- WebAuthn helpers -------------------------------------------------------
+
+function b64urlToBuf(str) {
+  const pad = "=".repeat((4 - (str.length % 4)) % 4);
+  const b64 = (str + pad).replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes.buffer;
+}
+
+function bufToB64url(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export async function loginWithPasskey(email) {
+  if (!window.PublicKeyCredential) {
+    throw new Error("This browser does not support WebAuthn passkeys.");
+  }
+  const start = await apiPost("/auth/passkey/start", { email });
+  const pk = start.options.publicKey;
+  pk.challenge = b64urlToBuf(pk.challenge);
+  if (pk.allowCredentials) {
+    pk.allowCredentials = pk.allowCredentials.map((c) => ({
+      ...c,
+      id: b64urlToBuf(c.id),
+    }));
+  }
+  const cred = await navigator.credentials.get({ publicKey: pk });
+  if (!cred) throw new Error("Passkey authentication canceled.");
+
+  const payload = {
+    challenge_id: start.challenge_id,
+    credential: {
+      id: cred.id,
+      rawId: bufToB64url(cred.rawId),
+      type: cred.type,
+      response: {
+        authenticatorData: bufToB64url(cred.response.authenticatorData),
+        clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+        signature: bufToB64url(cred.response.signature),
+        userHandle: cred.response.userHandle
+          ? bufToB64url(cred.response.userHandle)
+          : null,
+      },
+    },
+  };
+  await apiPost("/auth/passkey/finish", payload);
+  await refreshState();
+}
+
+export async function registerPasskey(name) {
+  if (!window.PublicKeyCredential) {
+    throw new Error("This browser does not support WebAuthn passkeys.");
+  }
+  const start = await apiPost("/passkeys/register/start", {});
+  const pk = start.options.publicKey;
+  pk.challenge = b64urlToBuf(pk.challenge);
+  pk.user.id = b64urlToBuf(pk.user.id);
+  if (pk.excludeCredentials) {
+    pk.excludeCredentials = pk.excludeCredentials.map((c) => ({
+      ...c,
+      id: b64urlToBuf(c.id),
+    }));
+  }
+  const cred = await navigator.credentials.create({ publicKey: pk });
+  if (!cred) throw new Error("Passkey registration canceled.");
+
+  const payload = {
+    challenge_id: start.challenge_id,
+    name: name || "Security key",
+    credential: {
+      id: cred.id,
+      rawId: bufToB64url(cred.rawId),
+      type: cred.type,
+      response: {
+        attestationObject: bufToB64url(cred.response.attestationObject),
+        clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+      },
+    },
+  };
+  await apiPost("/passkeys/register/finish", payload);
+}

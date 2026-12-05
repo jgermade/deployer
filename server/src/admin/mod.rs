@@ -7,6 +7,7 @@
 //! `member`). Every authorization decision goes through `deployer-policy`.
 
 mod api;
+mod spa;
 mod ui;
 
 use std::collections::{BTreeSet, HashMap};
@@ -168,20 +169,15 @@ impl AdminState {
 
 /// Mounts the admin panel routes at `/`.
 pub(crate) fn router<B: Backends>() -> Router<Arc<App<B>>> {
-    Router::new()
-        .route("/assets/admin.css", get(asset_css))
-        .route("/assets/admin.js", get(asset_js))
-        .route("/setup", get(setup_get::<B>))
+    let base = Router::new()
+        .route("/assets/{*path}", get(spa::asset))
         .route("/setup/start", post(setup_start::<B>))
         .route("/setup/verify", post(setup_verify::<B>))
-        .route("/", get(dashboard::<B>))
-        .route("/login", get(login_get::<B>))
         .route("/auth/otp/request", post(otp_request::<B>))
         .route("/auth/otp/verify", post(otp_verify::<B>))
         .route("/auth/passkey/start", post(passkey_login_start::<B>))
         .route("/auth/passkey/finish", post(passkey_login_finish::<B>))
         .route("/auth/logout", post(logout::<B>))
-        .route("/passkeys", get(passkeys_get::<B>))
         .route(
             "/passkeys/register/start",
             post(passkey_register_start::<B>),
@@ -192,17 +188,35 @@ pub(crate) fn router<B: Backends>() -> Router<Arc<App<B>>> {
         )
         .route("/passkeys/{id}/rename", post(passkey_rename::<B>))
         .route("/passkeys/{id}/delete", post(passkey_delete::<B>))
-        .route("/deploys/{id}", get(deploy_detail::<B>))
         .route("/deploys/{id}/cancel", post(cancel_deploy::<B>))
         .route("/deploys/{id}/rollback", post(rollback_deploy::<B>))
-        .route("/users", get(users_get::<B>))
         .route("/users/add", post(users_add::<B>))
         .route("/users/role", post(users_role::<B>))
         .route("/users/delete", post(users_delete::<B>))
-        .route("/settings", get(settings_get::<B>))
         .route("/settings/smtp", post(settings_smtp_post::<B>))
-        .route("/styleguide", get(styleguide_get::<B>))
-        .merge(api::router::<B>())
+        .merge(api::router::<B>());
+
+    if spa::HAS_SPA {
+        base.route("/", get(spa::index))
+            .route("/setup", get(spa::index))
+            .route("/login", get(spa::index))
+            .route("/passkeys", get(spa::index))
+            .route("/deploys/{id}", get(spa::index))
+            .route("/users", get(spa::index))
+            .route("/settings", get(spa::index))
+            .route("/styleguide", get(spa::index))
+    } else {
+        base.route("/assets/admin.css", get(asset_css))
+            .route("/assets/admin.js", get(asset_js))
+            .route("/", get(dashboard::<B>))
+            .route("/setup", get(setup_get::<B>))
+            .route("/login", get(login_get::<B>))
+            .route("/passkeys", get(passkeys_get::<B>))
+            .route("/deploys/{id}", get(deploy_detail::<B>))
+            .route("/users", get(users_get::<B>))
+            .route("/settings", get(settings_get::<B>))
+            .route("/styleguide", get(styleguide_get::<B>))
+    }
 }
 
 // --- Security headers & response helpers -----------------------------------

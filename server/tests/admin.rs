@@ -291,13 +291,6 @@ fn extract_cookie_header(res: &reqwest::Response) -> Option<String> {
         .find_map(|s| s.split(';').next().map(str::to_owned))
 }
 
-fn extract_csrf(html: &str) -> String {
-    let needle = "name=\"csrf_token\" value=\"";
-    let start = html.find(needle).expect("csrf_token hidden input") + needle.len();
-    let end = html[start..].find('"').expect("closing quote");
-    html[start..start + end].to_owned()
-}
-
 fn form_body(pairs: &[(&str, &str)]) -> String {
     let mut ser = url::form_urlencoded::Serializer::new(String::new());
     for (k, v) in pairs {
@@ -353,16 +346,20 @@ async fn login_with_otp(h: &AdminHarness, email: &str) -> (String, String) {
     );
     let cookie = extract_cookie_header(&verify_res).expect("session cookie");
 
-    let dash = h
+    let state: serde_json::Value = h
         .http
-        .get(format!("{}/", h.base))
+        .get(format!("{}/api/admin/state", h.base))
         .header(reqwest::header::COOKIE, &cookie)
         .send()
         .await
-        .expect("dashboard");
-    assert_eq!(dash.status(), StatusCode::OK);
-    let html = dash.text().await.expect("html");
-    let csrf = extract_csrf(&html);
+        .expect("state")
+        .json()
+        .await
+        .expect("state json");
+    let csrf = state["user"]["csrf_token"]
+        .as_str()
+        .expect("csrf_token in /api/admin/state")
+        .to_owned();
     (cookie, csrf)
 }
 
@@ -438,36 +435,44 @@ async fn otp_login_security_dashboard_csrf_and_logout() {
         })
         .expect("record denial");
 
-    // Unauthenticated `/` redirects to `/login`.
+    // Unauthenticated `/` serves the embedded SPA shell with strict security headers,
+    // and `/api/admin/state` reports unauthenticated (`user: null`).
     let res = h
         .http
         .get(format!("{}/", h.base))
         .send()
         .await
         .expect("get /");
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(
         res.headers()
-            .get(reqwest::header::LOCATION)
+            .get("x-frame-options")
             .and_then(|v| v.to_str().ok()),
-        Some("/login")
+        Some("DENY")
     );
+    assert_eq!(
+        res.headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert!(res.headers().contains_key("content-security-policy"));
+    let shell = res.text().await.expect("spa shell");
+    assert!(shell.contains("<div id=\"app\"></div>"));
 
-    // Step 1 `/login` asks for the email once (no OTP code form yet).
-    let step1 = h
+    let unauth_state: serde_json::Value = h
         .http
-        .get(format!("{}/login", h.base))
+        .get(format!("{}/api/admin/state", h.base))
         .send()
         .await
-        .expect("get /login")
-        .text()
+        .expect("get /api/admin/state")
+        .json()
         .await
-        .expect("step1 body");
-    assert!(step1.contains("id=\"login-email\""));
-    assert!(!step1.contains("id=\"otp-code\""));
-    assert!(!step1.contains("id=\"otp-email\""));
+        .expect("state json");
+    assert_eq!(unauth_state["setup_mode"], false);
+    assert!(unauth_state["user"].is_null());
 
-    // Unauthorized email gets the same step-2 redirect without sending any email.
+    // Unauthorized email gets the same redirect without sending any email.
     let res = post_form(
         &h,
         "/auth/otp/request",
@@ -476,15 +481,6 @@ async fn otp_login_security_dashboard_csrf_and_logout() {
     )
     .await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    let stranger_loc = res
-        .headers()
-        .get(reqwest::header::LOCATION)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    assert!(
-        stranger_loc.starts_with("/login?email=stranger%40example.com&msg="),
-        "unexpected redirect for unauthorized email: {stranger_loc}"
-    );
     assert_eq!(h.app.mailer.count(), 0);
 
     // Authorized email receives a 6-digit OTP; wrong code fails; replay fails.
@@ -496,32 +492,8 @@ async fn otp_login_security_dashboard_csrf_and_logout() {
     )
     .await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    let ops_loc = res
-        .headers()
-        .get(reqwest::header::LOCATION)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    assert!(
-        ops_loc.starts_with("/login?email=ops%40example.com&msg="),
-        "unexpected redirect for authorized email: {ops_loc}"
-    );
     let code = h.app.mailer.last_code("ops@example.com").expect("code");
     assert_eq!(code.len(), 6);
-
-    // Step 2 `/login?email=...` renders only the 6-digit code input + hidden email.
-    let step2 = h
-        .http
-        .get(format!("{}{}", h.base, ops_loc))
-        .send()
-        .await
-        .expect("get /login step 2")
-        .text()
-        .await
-        .expect("step2 body");
-    assert!(step2.contains("id=\"otp-code\""));
-    assert!(step2.contains("type=\"hidden\" name=\"email\" value=\"ops@example.com\""));
-    assert!(step2.contains("Use different email"));
-    assert!(!step2.contains("id=\"login-email\""));
 
     let wrong = post_form(
         &h,
@@ -531,15 +503,6 @@ async fn otp_login_security_dashboard_csrf_and_logout() {
     )
     .await;
     assert!(extract_cookie_header(&wrong).is_none());
-    let wrong_loc = wrong
-        .headers()
-        .get(reqwest::header::LOCATION)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    assert!(
-        wrong_loc.starts_with("/login?email=ops%40example.com&err="),
-        "wrong code should stay on step 2: {wrong_loc}"
-    );
 
     let ok = post_form(
         &h,
@@ -560,32 +523,33 @@ async fn otp_login_security_dashboard_csrf_and_logout() {
     .await;
     assert!(extract_cookie_header(&replay).is_none());
 
-    // Dashboard returns 200 with security headers and rendered denial.
+    // Authenticated dashboard API returns security headers and recorded denial.
+    let state: serde_json::Value = h
+        .http
+        .get(format!("{}/api/admin/state", h.base))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .expect("authed state")
+        .json()
+        .await
+        .expect("state json");
+    assert_eq!(state["user"]["email"], "ops@example.com");
+    let csrf = state["user"]["csrf_token"]
+        .as_str()
+        .expect("csrf")
+        .to_owned();
+
     let dash = h
         .http
-        .get(format!("{}/", h.base))
+        .get(format!("{}/api/admin/dashboard", h.base))
         .header(reqwest::header::COOKIE, &cookie)
         .send()
         .await
         .expect("dashboard");
     assert_eq!(dash.status(), StatusCode::OK);
-    assert_eq!(
-        dash.headers()
-            .get("x-frame-options")
-            .and_then(|v| v.to_str().ok()),
-        Some("DENY")
-    );
-    assert_eq!(
-        dash.headers()
-            .get("x-content-type-options")
-            .and_then(|v| v.to_str().ok()),
-        Some("nosniff")
-    );
-    assert!(dash.headers().contains_key("content-security-policy"));
-    let html = dash.text().await.expect("html");
-    assert!(html.contains("ops@example.com"));
-    assert!(html.contains("repo:evil/app:ref:main"));
-    let csrf = extract_csrf(&html);
+    let dash_json: serde_json::Value = dash.json().await.expect("dash json");
+    assert_eq!(dash_json["denials"][0]["subject"], "repo:evil/app:ref:main");
 
     // Logout with bad CSRF is rejected with 403.
     let bad_logout = post_form(
@@ -609,12 +573,12 @@ async fn otp_login_security_dashboard_csrf_and_logout() {
 
     let after = h
         .http
-        .get(format!("{}/", h.base))
+        .get(format!("{}/api/admin/dashboard", h.base))
         .header(reqwest::header::COOKIE, &cookie)
         .send()
         .await
         .expect("after logout");
-    assert_eq!(after.status(), StatusCode::SEE_OTHER);
+    assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -872,37 +836,27 @@ async fn setup_mode_verifies_token_smtp_and_otp_before_creating_owner() {
     let setup_token = h.app.setup_token().expect("setup token generated");
     assert!(!setup_token.is_empty());
 
-    // `/` and `/login` redirect to `/setup`.
+    // `/` serves the SPA shell and `/api/admin/state` reports `setup_mode: true`
+    // pre-filled from YAML SMTP defaults.
     let root = h
         .http
         .get(format!("{}/", h.base))
         .send()
         .await
         .expect("get /");
-    assert_eq!(root.status(), StatusCode::SEE_OTHER);
-    assert_eq!(root.headers().get("location").expect("location"), "/setup");
+    assert_eq!(root.status(), StatusCode::OK);
 
-    let login = h
+    let state: serde_json::Value = h
         .http
-        .get(format!("{}/login", h.base))
+        .get(format!("{}/api/admin/state", h.base))
         .send()
         .await
-        .expect("get /login");
-    assert_eq!(login.status(), StatusCode::SEE_OTHER);
-    assert_eq!(login.headers().get("location").expect("location"), "/setup");
-
-    // GET /setup renders the wizard pre-filled from YAML SMTP defaults.
-    let setup_html = h
-        .http
-        .get(format!("{}/setup", h.base))
-        .send()
+        .expect("get /api/admin/state")
+        .json()
         .await
-        .expect("get /setup")
-        .text()
-        .await
-        .expect("body");
-    assert!(setup_html.contains("Initial setup"));
-    assert!(setup_html.contains("smtp.example.com"));
+        .expect("state json");
+    assert_eq!(state["setup_mode"], true);
+    assert_eq!(state["setup_defaults"]["smtp_host"], "smtp.example.com");
 
     // Wrong setup token is rejected without sending any email.
     let bad_tok = post_form(
@@ -1014,31 +968,31 @@ async fn setup_mode_verifies_token_smtp_and_otp_before_creating_owner() {
             .contains("noreply@example.com")
     );
 
-    // After setup, `/setup` redirects to `/`, and the owner's session opens the dashboard.
-    let after_setup = h
+    // After setup, `/api/admin/state` reports `setup_mode: false` and owner session works.
+    let state: serde_json::Value = h
         .http
-        .get(format!("{}/setup", h.base))
-        .send()
-        .await
-        .expect("get /setup after");
-    assert_eq!(after_setup.status(), StatusCode::SEE_OTHER);
-    assert_eq!(
-        after_setup.headers().get("location").expect("location"),
-        "/"
-    );
-
-    let dash = h
-        .http
-        .get(format!("{}/", h.base))
+        .get(format!("{}/api/admin/state", h.base))
         .header("cookie", &cookie)
         .send()
         .await
-        .expect("get /");
-    assert_eq!(dash.status(), StatusCode::OK);
-    let dash_html = dash.text().await.expect("body");
-    assert!(dash_html.contains("boss@example.com"));
-    assert!(dash_html.contains("/users"));
-    assert!(dash_html.contains("/settings"));
+        .expect("get /api/admin/state after")
+        .json()
+        .await
+        .expect("state json");
+    assert_eq!(state["setup_mode"], false);
+    assert_eq!(state["user"]["email"], "boss@example.com");
+    assert_eq!(state["user"]["role"], "owner");
+
+    for path in ["/api/admin/users", "/api/admin/settings"] {
+        let res = h
+            .http
+            .get(format!("{}{path}", h.base))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .expect("owner api");
+        assert_eq!(res.status(), StatusCode::OK, "owner on {path}");
+    }
 }
 
 #[tokio::test]
@@ -1168,20 +1122,23 @@ async fn rbac_enforces_owner_admin_and_member_permissions() {
         .await
         .expect("member dash");
     assert_eq!(member_dash.status(), StatusCode::OK);
-    let member_html = member_dash.text().await.expect("body");
-    assert!(!member_html.contains("/users"));
-    assert!(!member_html.contains("/settings"));
-    assert!(!member_html.contains("/cancel"));
-    assert!(!member_html.contains("/rollback"));
+    let member_dash = h
+        .http
+        .get(format!("{}/api/admin/dashboard", h.base))
+        .header("cookie", &member_cookie)
+        .send()
+        .await
+        .expect("member dash");
+    assert_eq!(member_dash.status(), StatusCode::OK);
 
-    for path in ["/users", "/settings"] {
+    for path in ["/api/admin/users", "/api/admin/settings"] {
         let res = h
             .http
             .get(format!("{}{path}", h.base))
             .header("cookie", &member_cookie)
             .send()
             .await
-            .expect("get owner route");
+            .expect("get restricted route");
         assert_eq!(res.status(), StatusCode::FORBIDDEN, "member on {path}");
     }
     let member_cancel = post_form(
@@ -1201,31 +1158,25 @@ async fn rbac_enforces_owner_admin_and_member_permissions() {
     .await;
     assert_eq!(member_rollback.status(), StatusCode::FORBIDDEN);
 
-    // `admin` (`second@example.com`): can cancel & rollback, denied (403) on `/users` & `/settings`.
+    // `admin` (`second@example.com`): can cancel & rollback, denied (403) on `/api/admin/settings`.
     let (admin_cookie, admin_csrf) = login_with_otp(&h, "second@example.com").await;
     let admin_dash = h
         .http
-        .get(format!("{}/", h.base))
+        .get(format!("{}/api/admin/dashboard", h.base))
         .header("cookie", &admin_cookie)
         .send()
         .await
         .expect("admin dash");
     assert_eq!(admin_dash.status(), StatusCode::OK);
-    let admin_html = admin_dash.text().await.expect("body");
-    assert!(!admin_html.contains("/users"));
-    assert!(!admin_html.contains("/settings"));
-    assert!(admin_html.contains("/cancel"));
 
-    for path in ["/users", "/settings"] {
-        let res = h
-            .http
-            .get(format!("{}{path}", h.base))
-            .header("cookie", &admin_cookie)
-            .send()
-            .await
-            .expect("get owner route");
-        assert_eq!(res.status(), StatusCode::FORBIDDEN, "admin on {path}");
-    }
+    let admin_settings = h
+        .http
+        .get(format!("{}/api/admin/settings", h.base))
+        .header("cookie", &admin_cookie)
+        .send()
+        .await
+        .expect("admin on settings");
+    assert_eq!(admin_settings.status(), StatusCode::FORBIDDEN);
     let admin_cancel = post_form(
         &h,
         &format!("/deploys/{queued_id}/cancel"),
@@ -1295,76 +1246,69 @@ async fn dashboard_filtering_and_deploy_detail_page() {
 
     // Admin filters dashboard by status=failed: only v1.2.4 appears.
     let (admin_cookie, _) = login_with_otp(&h, "second@example.com").await;
-    let filtered = h
+    let filtered: serde_json::Value = h
         .http
-        .get(format!("{}/?status=failed", h.base))
+        .get(format!("{}/api/admin/dashboard?status=failed", h.base))
         .header("cookie", &admin_cookie)
         .send()
         .await
-        .expect("get filtered");
-    assert_eq!(filtered.status(), StatusCode::OK);
-    let filtered_html = filtered.text().await.expect("body");
-    assert!(filtered_html.contains("v1.2.4"));
-    assert!(!filtered_html.contains(&format!("/deploys/{ok_id}\">#{ok_id}")));
+        .expect("get filtered")
+        .json()
+        .await
+        .expect("filtered json");
+    let deploys = filtered["deploys"].as_array().expect("deploys array");
+    assert_eq!(deploys.len(), 1);
+    assert_eq!(deploys[0]["version"], "v1.2.4");
 
-    // Admin views deploy detail page: sees full digest, duration, and rollback button.
-    let detail_admin = h
+    // Admin views deploy detail: sees full digest and can_rollback: true.
+    let detail_admin: serde_json::Value = h
         .http
-        .get(format!("{}/deploys/{ok_id}", h.base))
+        .get(format!("{}/api/admin/deploys/{ok_id}", h.base))
         .header("cookie", &admin_cookie)
         .send()
         .await
-        .expect("detail admin");
-    assert_eq!(detail_admin.status(), StatusCode::OK);
-    let detail_admin_html = detail_admin.text().await.expect("body");
-    assert!(detail_admin_html.contains(&ok_digest));
-    assert!(detail_admin_html.contains("15s"));
-    assert!(detail_admin_html.contains("Roll back to this digest"));
+        .expect("detail admin")
+        .json()
+        .await
+        .expect("detail admin json");
+    assert_eq!(detail_admin["deploy"]["digest"], ok_digest);
+    assert_eq!(detail_admin["can_rollback"], true);
 
-    // Member views deploy detail page: sees full digest and error, no rollback button.
+    // Member views deploy detail: sees full digest, can_rollback: false.
     let (member_cookie, _) = login_with_otp(&h, "viewer@example.com").await;
-    let detail_member = h
+    let detail_member: serde_json::Value = h
         .http
-        .get(format!("{}/deploys/{ok_id}", h.base))
+        .get(format!("{}/api/admin/deploys/{ok_id}", h.base))
         .header("cookie", &member_cookie)
         .send()
         .await
-        .expect("detail member");
-    assert_eq!(detail_member.status(), StatusCode::OK);
-    let detail_member_html = detail_member.text().await.expect("body");
-    assert!(detail_member_html.contains(&ok_digest));
-    assert!(!detail_member_html.contains("Roll back to this digest"));
+        .expect("detail member")
+        .json()
+        .await
+        .expect("detail member json");
+    assert_eq!(detail_member["deploy"]["digest"], ok_digest);
+    assert_eq!(detail_member["can_rollback"], false);
 
     // Unknown deploy ID returns 404.
     let missing = h
         .http
-        .get(format!("{}/deploys/999999", h.base))
+        .get(format!("{}/api/admin/deploys/999999", h.base))
         .header("cookie", &admin_cookie)
         .send()
         .await
         .expect("missing");
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 
-    // Styleguide requires auth and renders the component catalog.
-    let unauth_sg = h
-        .http
-        .get(format!("{}/styleguide", h.base))
-        .send()
-        .await
-        .expect("unauth styleguide");
-    assert_eq!(unauth_sg.status(), StatusCode::SEE_OTHER);
-
+    // Styleguide route serves the embedded SPA shell.
     let sg = h
         .http
         .get(format!("{}/styleguide", h.base))
-        .header("cookie", &member_cookie)
         .send()
         .await
-        .expect("member styleguide");
+        .expect("styleguide");
     assert_eq!(sg.status(), StatusCode::OK);
     let sg_html = sg.text().await.expect("body");
-    assert!(sg_html.contains("Industrial UI Styleguide"));
-    assert!(sg_html.contains("Assembly-line pipeline tracker"));
+    assert!(sg_html.contains("<div id=\"app\"></div>"));
 }
 
 #[tokio::test]

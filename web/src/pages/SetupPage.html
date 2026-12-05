@@ -1,0 +1,248 @@
+<script :setup>
+  const { store, apiPost, refreshState, notify } = await $importAll([
+    "../lib/api.js",
+  ]).then(([m]) => m);
+
+  let activeTab = store.pendingSetupEmail ? "verify" : "config";
+  let pendingEmail = store.pendingSetupEmail || "";
+  let setupToken = "";
+  let ownerEmail = store.setupDefaults.owner_email || "";
+  let smtpHost = store.setupDefaults.smtp_host || "";
+  let smtpPort = String(store.setupDefaults.smtp_port || 587);
+  let smtpFrom = store.setupDefaults.smtp_from || "";
+  let smtpTls = store.setupDefaults.smtp_tls || "starttls";
+  let smtpUsername = store.setupDefaults.smtp_username || "";
+  let smtpPassword = "";
+  let code = "";
+  let busy = false;
+  let errorMsg = "";
+
+  const startSetup = async () => {
+    busy = true;
+    errorMsg = "";
+    try {
+      const res = await apiPost("/api/admin/setup/start", {
+        setup_token: setupToken,
+        owner_email: ownerEmail,
+        smtp_host: smtpHost,
+        smtp_port: Number(smtpPort) || 0,
+        smtp_from: smtpFrom,
+        smtp_tls: smtpTls,
+        smtp_username: smtpUsername,
+        smtp_password: smtpPassword,
+      });
+      pendingEmail = res.pending_email || ownerEmail;
+      store.pendingSetupEmail = pendingEmail;
+      activeTab = "verify";
+      code = "";
+    } catch (e) {
+      errorMsg = e.message;
+    } finally {
+      busy = false;
+    }
+  };
+
+  const verifySetup = async () => {
+    busy = true;
+    errorMsg = "";
+    try {
+      await apiPost("/api/admin/setup/verify", { code });
+      notify("ok", "Commissioning complete. Owner session activated.");
+      await refreshState();
+    } catch (e) {
+      errorMsg = e.message;
+    } finally {
+      busy = false;
+    }
+  };
+  const selectTab = (tab) => {
+    activeTab = tab;
+    errorMsg = "";
+  };
+</script>
+
+<div class="hazard-bar"></div>
+<main class="setup-wrap view-enter">
+  <div class="card">
+    <div class="tabs" role="tablist" aria-label="Commissioning steps">
+      <button
+        type="button"
+        role="tab"
+        class="tab-btn"
+        :class.active="activeTab === 'config'"
+        :aria-selected="activeTab === 'config'"
+        @click="selectTab('config')"
+      >
+        <span>01 // Configure &amp; SMTP</span>
+        <span class="badge ok" :if="pendingEmail">Sent</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="tab-btn"
+        :class.active="activeTab === 'verify'"
+        :aria-selected="activeTab === 'verify'"
+        :disabled="!pendingEmail"
+        @click="selectTab('verify')"
+      >
+        <span>02 // Verify Code</span>
+        <span class="badge run" :if="pendingEmail">Ready</span>
+      </button>
+    </div>
+
+    <div class="flash err" :if="errorMsg">{{ errorMsg }}</div>
+
+    <div :if="activeTab === 'config'">
+      <div class="kicker">Commissioning // Station 00</div>
+      <h1>Initial setup</h1>
+      <p class="muted">
+        No owner account is registered yet. Paste the one-time bootstrap token from the server terminal, specify the owner email, and configure the outbound SMTP relay.
+      </p>
+
+      <form @submit.prevent="startSetup">
+        <label for="setup-token">Setup token (from terminal)</label>
+        <input
+          id="setup-token"
+          type="text"
+          required
+          autocomplete="off"
+          placeholder="Paste token from server logs"
+          :value="setupToken"
+          @input="setupToken = $event.target.value"
+        />
+
+        <label for="owner-email">Owner email</label>
+        <input
+          id="owner-email"
+          type="email"
+          required
+          placeholder="owner@example.com"
+          :value="ownerEmail"
+          @input="ownerEmail = $event.target.value"
+        />
+
+        <hr class="divider" />
+        <h2>SMTP relay specification</h2>
+
+        <div class="form-row">
+          <div>
+            <label for="smtp-host">SMTP host</label>
+            <input
+              id="smtp-host"
+              type="text"
+              required
+              placeholder="127.0.0.1"
+              :value="smtpHost"
+              @input="smtpHost = $event.target.value"
+            />
+          </div>
+          <div>
+            <label for="smtp-port">SMTP port</label>
+            <input
+              id="smtp-port"
+              type="number"
+              min="1"
+              max="65535"
+              required
+              :value="smtpPort"
+              @input="smtpPort = $event.target.value"
+            />
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div>
+            <label for="smtp-tls">TLS mode</label>
+            <select
+              id="smtp-tls"
+              class="cselect"
+              :value="smtpTls"
+              @change="smtpTls = $event.target.value"
+            >
+              <button type="button"><selectedcontent></selectedcontent></button>
+              <option value="starttls">STARTTLS (port 587)</option>
+              <option value="tls">Implicit TLS (port 465)</option>
+              <option value="none">None (local relay / Mailpit)</option>
+            </select>
+          </div>
+          <div>
+            <label for="smtp-from">From address</label>
+            <input
+              id="smtp-from"
+              type="email"
+              required
+              placeholder="deployer@example.com"
+              :value="smtpFrom"
+              @input="smtpFrom = $event.target.value"
+            />
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div>
+            <label for="smtp-username">SMTP username (optional)</label>
+            <input
+              id="smtp-username"
+              type="text"
+              autocomplete="off"
+              :value="smtpUsername"
+              @input="smtpUsername = $event.target.value"
+            />
+          </div>
+          <div>
+            <label for="smtp-password">SMTP password (optional)</label>
+            <input
+              id="smtp-password"
+              type="password"
+              autocomplete="new-password"
+              :value="smtpPassword"
+              @input="smtpPassword = $event.target.value"
+            />
+          </div>
+        </div>
+
+        <div class="row-actions">
+          <button type="submit" :disabled="busy">
+            {{ busy ? "Dispatching…" : "Send verification code" }}
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <div :else>
+      <div class="kicker">Commissioning // Step 02</div>
+      <h1>Verify owner email &amp; SMTP relay</h1>
+      <p class="muted">
+        Enter the 6-digit code dispatched to <strong>{{ pendingEmail }}</strong> to confirm SMTP delivery and activate the primary owner account.
+      </p>
+
+      <form @submit.prevent="verifySetup">
+        <label for="setup-code">6-digit verification code</label>
+        <input
+          id="setup-code"
+          type="text"
+          required
+          autofocus
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          placeholder="123456"
+          :value="code"
+          @input="code = $event.target.value"
+        />
+        <div class="row-actions">
+          <button type="submit" :disabled="busy">
+            {{ busy ? "Verifying…" : "Verify &amp; complete setup" }}
+          </button>
+          <button
+            type="button"
+            class="secondary"
+            :disabled="busy"
+            @click="selectTab('config')"
+          >
+            Edit SMTP settings
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+</main>

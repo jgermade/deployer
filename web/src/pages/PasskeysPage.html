@@ -1,0 +1,141 @@
+<script :setup>
+  const [{ apiGet, apiPost, registerPasskey, notify }, fmt] = await $importAll([
+    "../lib/api.js",
+    "../lib/format.js",
+  ]);
+
+  let passkeys = [];
+  let newName = "";
+  let busy = false;
+  let editingId = null;
+  let editName = "";
+
+  const load = async () => {
+    try {
+      const data = await apiGet("/api/admin/passkeys");
+      passkeys = data.passkeys || [];
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  const addPasskey = async () => {
+    busy = true;
+    try {
+      await registerPasskey(newName.trim() || "Security key");
+      notify("ok", "Passkey registered.");
+      newName = "";
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      busy = false;
+    }
+  };
+
+  const startRename = (pk) => {
+    editingId = pk.id;
+    editName = pk.name;
+  };
+
+  const saveRename = async (id) => {
+    try {
+      const res = await apiPost(`/api/admin/passkeys/${id}/rename`, {
+        name: editName,
+      });
+      notify("ok", res.message || "Passkey renamed.");
+      editingId = null;
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  const deletePasskey = async (id) => {
+    try {
+      const res = await apiPost(`/api/admin/passkeys/${id}/delete`);
+      notify("ok", res.message || "Passkey deleted.");
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  await load();
+</script>
+
+<main class="wrap view-enter">
+  <div class="kicker">Hardware Credentials // WebAuthn</div>
+  <h1>Passkeys</h1>
+  <p class="muted">
+    Register hardware security keys or platform authenticators (Touch ID, Windows Hello, YubiKey) for passwordless operator sign-in.
+  </p>
+
+  <div class="card">
+    <h2>Register new passkey</h2>
+    <form @submit.prevent="addPasskey">
+      <label for="pk-name">Key label</label>
+      <input
+        id="pk-name"
+        type="text"
+        maxlength="64"
+        placeholder="YubiKey 5C / MacBook Touch ID"
+        :value="newName"
+        @input="newName = $event.target.value"
+      />
+      <button type="submit" :disabled="busy">
+        {{ busy ? "Waiting for authenticator…" : "Register passkey" }}
+      </button>
+    </form>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Label</th>
+          <th>Registered</th>
+          <th>Last used</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr :if="passkeys.length === 0">
+          <td colspan="4" class="empty-state">No passkeys registered for your account yet.</td>
+        </tr>
+        <tr :each="pk of passkeys">
+          <td class="mono">
+            <div class="row-actions" :if="editingId === pk.id">
+              <input
+                type="text"
+                class="inline-input"
+                :value="editName"
+                @input="editName = $event.target.value"
+              />
+              <button type="button" class="sm" @click="saveRename(pk.id)">Save</button>
+              <button type="button" class="secondary sm" @click="editingId = null">Cancel</button>
+            </div>
+            <strong :else>{{ pk.name }}</strong>
+          </td>
+          <td class="mono muted">{{ fmt.fmtTime(pk.created_at) }}</td>
+          <td class="mono muted">{{ fmt.fmtTime(pk.last_used_at) }}</td>
+          <td>
+            <div class="row-actions">
+              <button
+                type="button"
+                class="secondary sm"
+                :if="editingId !== pk.id"
+                @click="startRename(pk)"
+              >
+                Rename
+              </button>
+              <button type="button" class="danger sm" @click="deletePasskey(pk.id)">
+                Revoke
+              </button>
+            </div>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</main>

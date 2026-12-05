@@ -1,0 +1,130 @@
+<script :setup="{ deployId }">
+  const [{ apiGet, apiPost, navigate, notify }, fmt] = await $importAll([
+    "../lib/api.js",
+    "../lib/format.js",
+  ]);
+
+  let loading = true;
+  let deploy = null;
+  let canCancel = false;
+  let canRollback = false;
+  let errorMsg = "";
+
+  const load = async () => {
+    loading = true;
+    errorMsg = "";
+    try {
+      const data = await apiGet(`/api/admin/deploys/${deployId}`);
+      deploy = data.deploy;
+      canCancel = Boolean(data.can_cancel);
+      canRollback = Boolean(data.can_rollback);
+    } catch (e) {
+      errorMsg = e.message;
+    } finally {
+      loading = false;
+    }
+  };
+
+  const cancelDeploy = async () => {
+    try {
+      const res = await apiPost(`/api/admin/deploys/${deployId}/cancel`);
+      notify("ok", res.message || `Deploy #${deployId} canceled.`);
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  const rollbackDeploy = async () => {
+    try {
+      const res = await apiPost(`/api/admin/deploys/${deployId}/rollback`);
+      notify("ok", res.message || "Rollback queued.");
+      if (res.deploy_id) {
+        navigate(`/deploys/${res.deploy_id}`);
+      } else {
+        await load();
+      }
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  const stageClass = (stage) => {
+    if (!deploy) return "stage";
+    const s = deploy.status;
+    if (stage === 1) return "stage done";
+    if (stage === 2) {
+      if (s === "queued") return "stage";
+      if (s === "running") return "stage active";
+      return "stage done";
+    }
+    if (s === "succeeded") return "stage done";
+    if (s === "failed" || s === "canceled") return "stage fail";
+    return "stage";
+  };
+
+  await load();
+</script>
+
+<main class="wrap view-enter">
+  <div class="row-actions mb-1">
+    <button type="button" class="secondary sm" @click="navigate('/')">
+      ← Back to stations
+    </button>
+  </div>
+
+  <div class="flash err" :if="errorMsg">{{ errorMsg }}</div>
+
+  <div class="card" :if="deploy">
+    <div class="card-head">
+      <div>
+        <div class="kicker">Manifest // Deploy #{{ deploy.id }}</div>
+        <h1>{{ deploy.project }} / {{ deploy.environment }} — {{ deploy.version }}</h1>
+      </div>
+      <div class="row-actions">
+        <span :class="fmt.statusBadgeClass(deploy.status)">
+          <span class="beacon"></span>{{ deploy.status }}
+        </span>
+        <button type="button" class="danger sm" :if="canCancel" @click="cancelDeploy">
+          Cancel queued
+        </button>
+        <button type="button" class="secondary sm" :if="canRollback" @click="rollbackDeploy">
+          Rollback to this digest
+        </button>
+      </div>
+    </div>
+
+    <div class="stages">
+      <div :class="stageClass(1)">01 // Queued</div>
+      <div :class="stageClass(2)">02 // Verified &amp; Running</div>
+      <div :class="stageClass(3)">
+        03 // {{ deploy.status === 'failed' ? 'Fault' : deploy.status === 'canceled' ? 'Halted' : 'Delivered' }}
+      </div>
+    </div>
+
+    <div class="meta-grid">
+      <div class="meta-item">
+        <div class="meta-label">Pinned digest</div>
+        <div class="meta-val">{{ deploy.digest || "—" }}</div>
+      </div>
+      <div class="meta-item">
+        <div class="meta-label">Issuer</div>
+        <div class="meta-val">{{ deploy.issuer }}</div>
+      </div>
+      <div class="meta-item">
+        <div class="meta-label">Subject / Actor</div>
+        <div class="meta-val">{{ deploy.subject || "—" }}</div>
+      </div>
+      <div class="meta-item">
+        <div class="meta-label">Requested at</div>
+        <div class="meta-val">{{ fmt.fmtTime(deploy.requested_at) }}</div>
+      </div>
+      <div class="meta-item">
+        <div class="meta-label">Finished at</div>
+        <div class="meta-val">{{ fmt.fmtTime(deploy.finished_at) }}</div>
+      </div>
+    </div>
+
+    <div class="diag-box" :if="deploy.error">{{ deploy.error }}</div>
+  </div>
+</main>

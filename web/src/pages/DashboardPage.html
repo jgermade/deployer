@@ -1,0 +1,276 @@
+<script :setup>
+  const [{ store, apiGet, apiPost, navigate, notify }, fmt] = await $importAll([
+    "../lib/api.js",
+    "../lib/format.js",
+  ]);
+
+  let loading = true;
+  let environments = [];
+  let deploys = [];
+  let denials = [];
+  let projects = [];
+  let envNames = [];
+  let filterProject = "";
+  let filterEnv = "";
+  let filterStatus = "";
+
+  $: canOperate = store.user && (store.user.role === "owner" || store.user.role === "admin");
+
+  const load = async () => {
+    loading = true;
+    try {
+      const qs = new URLSearchParams();
+      if (filterProject) qs.set("project", filterProject);
+      if (filterEnv) qs.set("env", filterEnv);
+      if (filterStatus) qs.set("status", filterStatus);
+      const q = qs.toString();
+      const data = await apiGet(`/api/admin/dashboard${q ? `?${q}` : ""}`);
+      environments = data.environments || [];
+      deploys = data.deploys || [];
+      denials = data.denials || [];
+      projects = data.projects || [];
+      envNames = data.env_names || [];
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      loading = false;
+    }
+  };
+
+  const resetFilters = async () => {
+    filterProject = "";
+    filterEnv = "";
+    filterStatus = "";
+    await load();
+  };
+
+  const cancelDeploy = async (id) => {
+    try {
+      const res = await apiPost(`/api/admin/deploys/${id}/cancel`);
+      notify("ok", res.message || `Deploy #${id} canceled.`);
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  const rollbackDeploy = async (id) => {
+    try {
+      const res = await apiPost(`/api/admin/deploys/${id}/rollback`);
+      notify("ok", res.message || `Rollback queued from #${id}.`);
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  const openDeploy = (id) => navigate(`/deploys/${id}`);
+
+  const stationClass = (env) => {
+    if (!env.current) return "station";
+    if (env.current.status === "succeeded") return "station ok";
+    if (env.current.status === "failed") return "station err";
+    if (env.current.status === "running") return "station run";
+    if (env.current.status === "queued") return "station queued";
+    return "station";
+  };
+
+  const onFilterProject = (val) => {
+    filterProject = val;
+    load();
+  };
+
+  const onFilterEnv = (val) => {
+    filterEnv = val;
+    load();
+  };
+
+  const onFilterStatus = (val) => {
+    filterStatus = val;
+    load();
+  };
+
+  await load();
+</script>
+
+<main class="wrap view-enter">
+  <div class="card-head">
+    <div>
+      <div class="kicker">Assembly Line // Live Status</div>
+      <h1>Deployment stations</h1>
+    </div>
+    <button type="button" class="secondary sm" :disabled="loading" @click="load">
+      {{ loading ? "Refreshing…" : "Refresh telemetry" }}
+    </button>
+  </div>
+
+  <div class="env-grid" :if="environments.length > 0">
+    <div :each="env of environments" :class="stationClass(env)">
+      <div class="station-head">
+        <span class="station-name">{{ env.project }} / {{ env.environment }}</span>
+        <span :if="env.current" :class="fmt.statusBadgeClass(env.current.status)">
+          <span class="beacon"></span>{{ env.current.status }}
+        </span>
+        <span :else class="badge muted">Idle</span>
+      </div>
+      <div class="station-version">
+        {{ env.current ? env.current.version : "No release yet" }}
+      </div>
+      <div class="station-meta" :if="env.current">
+        <span>digest: {{ fmt.shortDigest(env.current.digest) }}</span>
+        <span>deployed: {{ fmt.fmtTime(env.current.finished_at || env.current.requested_at) }}</span>
+      </div>
+    </div>
+  </div>
+  <div class="card empty-state" :else>No projects configured yet.</div>
+
+  <div class="section-bar">
+    <h2>Deploy ledger</h2>
+    <span class="mono muted">{{ deploys.length }} record(s)</span>
+  </div>
+
+  <div class="filter-bar">
+    <div class="field">
+      <label for="f-project">Project</label>
+      <select
+        id="f-project"
+        class="cselect"
+        :value="filterProject"
+        @change="onFilterProject($event.target.value)"
+      >
+        <button type="button"><selectedcontent></selectedcontent></button>
+        <option value="">All projects</option>
+        <option :each="p of projects" :value="p">{{ p }}</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="f-env">Environment</label>
+      <select
+        id="f-env"
+        class="cselect"
+        :value="filterEnv"
+        @change="onFilterEnv($event.target.value)"
+      >
+        <button type="button"><selectedcontent></selectedcontent></button>
+        <option value="">All environments</option>
+        <option :each="e of envNames" :value="e">{{ e }}</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="f-status">Status</label>
+      <select
+        id="f-status"
+        class="cselect"
+        :value="filterStatus"
+        @change="onFilterStatus($event.target.value)"
+      >
+        <button type="button"><selectedcontent></selectedcontent></button>
+        <option value="">All statuses</option>
+        <option value="queued">Queued</option>
+        <option value="running">Running</option>
+        <option value="succeeded">Succeeded</option>
+        <option value="failed">Failed</option>
+        <option value="canceled">Canceled</option>
+      </select>
+    </div>
+
+    <button
+      type="button"
+      class="secondary sm"
+      :if="filterProject || filterEnv || filterStatus"
+      @click="resetFilters"
+    >
+      Clear filters
+    </button>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Station</th>
+          <th>Version</th>
+          <th>Digest</th>
+          <th>Status</th>
+          <th>Actor</th>
+          <th>Requested</th>
+          <th :if="canOperate">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr :if="deploys.length === 0">
+          <td colspan="8" class="empty-state">No deploys match the current filter.</td>
+        </tr>
+        <tr :each="d of deploys">
+          <td>
+            <a class="link" @click.prevent="openDeploy(d.id)" :href="`/deploys/${d.id}`">#{{ d.id }}</a>
+          </td>
+          <td class="mono">{{ d.project }} / {{ d.environment }}</td>
+          <td class="mono"><strong>{{ d.version }}</strong></td>
+          <td class="mono muted">{{ fmt.shortDigest(d.digest) }}</td>
+          <td>
+            <span :class="fmt.statusBadgeClass(d.status)">
+              <span class="beacon"></span>{{ d.status }}
+            </span>
+          </td>
+          <td class="mono muted">{{ d.subject || d.issuer }}</td>
+          <td class="mono muted">{{ fmt.fmtTime(d.requested_at) }}</td>
+          <td :if="canOperate">
+            <div class="row-actions">
+              <button
+                type="button"
+                class="danger sm"
+                :if="d.status === 'queued'"
+                @click="cancelDeploy(d.id)"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="secondary sm"
+                :if="d.status === 'succeeded' && d.digest"
+                @click="rollbackDeploy(d.id)"
+              >
+                Rollback
+              </button>
+            </div>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="section-bar">
+    <h2>Authorization denials</h2>
+    <span class="mono muted">{{ denials.length }} recent</span>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Time</th>
+          <th>Target</th>
+          <th>Subject / Issuer</th>
+          <th>Version</th>
+          <th>Reason</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr :if="denials.length === 0">
+          <td colspan="5" class="empty-state">No authorization denials recorded.</td>
+        </tr>
+        <tr :each="den of denials">
+          <td class="mono muted">{{ fmt.fmtTime(den.at) }}</td>
+          <td class="mono">{{ den.project }} / {{ den.environment }}</td>
+          <td class="mono">{{ den.subject || den.issuer }}</td>
+          <td class="mono muted">{{ den.version || "—" }}</td>
+          <td class="mono">{{ den.reason }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</main>

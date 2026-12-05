@@ -1,0 +1,119 @@
+<script :setup>
+  const { notify } = await $importAll(["../lib/api.js"]).then(([m]) => m);
+
+  let demoTab = "spec";
+  let demoTarget = "ssh";
+</script>
+
+<main class="wrap view-enter">
+  <div class="kicker">Design System // High-Contrast Industrial</div>
+  <h1>UI Styleguide</h1>
+  <p class="muted">
+    Live component catalog built with <strong>jq79</strong> and <strong>Vite+</strong> — crisp obsidian/titanium surfaces, electric signal orange, live pulsing beacons, tabs, toasts, and customizable <code>&lt;selectedcontent&gt;</code> selects.
+  </p>
+
+  <div class="card">
+    <h2>Color tokens</h2>
+    <div class="swatch-grid">
+      <div class="swatch">
+        <div class="swatch-color sw-obsidian"></div>
+        <div class="swatch-info"><strong>Obsidian</strong><br />#0B0D12</div>
+      </div>
+      <div class="swatch">
+        <div class="swatch-color sw-titanium"></div>
+        <div class="swatch-info"><strong>Titanium</strong><br />#F4F5F7</div>
+      </div>
+      <div class="swatch">
+        <div class="swatch-color sw-orange"></div>
+        <div class="swatch-info"><strong>Signal Orange</strong><br />#FF4D00</div>
+      </div>
+      <div class="swatch">
+        <div class="swatch-color sw-emerald"></div>
+        <div class="swatch-info"><strong>Emerald OK</strong><br />#10B981</div>
+      </div>
+      <div class="swatch">
+        <div class="swatch-color sw-cobalt"></div>
+        <div class="swatch-info"><strong>Cobalt Run</strong><br />#3B82F6</div>
+      </div>
+      <div class="swatch">
+        <div class="swatch-color sw-crimson"></div>
+        <div class="swatch-info"><strong>Crimson Fault</strong><br />#EF4444</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Buttons, badges &amp; live toasts</h2>
+    <div class="row-actions mb-1">
+      <button type="button" @click="notify('ok', 'Deploy #42 queued on production.')">
+        Primary action
+      </button>
+      <button type="button" class="dark" @click="notify('ok', 'Telemetry synced.')">
+        Obsidian action
+      </button>
+      <button type="button" class="secondary">Secondary</button>
+      <button type="button" class="danger" @click="notify('err', 'Verification failed: digest mismatch.')">
+        Danger action
+      </button>
+      <button type="button" class="sm secondary">Compact</button>
+    </div>
+
+    <div class="row-actions">
+      <span class="badge ok"><span class="beacon"></span>Succeeded</span>
+      <span class="badge run"><span class="beacon"></span>Running</span>
+      <span class="badge queued"><span class="beacon"></span>Queued</span>
+      <span class="badge err"><span class="beacon"></span>Failed</span>
+      <span class="badge muted"><span class="beacon"></span>Canceled</span>
+      <span class="badge owner">Owner</span>
+      <span class="badge admin">Admin</span>
+      <span class="badge member">Member</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="tabs">
+      <button
+        type="button"
+        class="tab-btn"
+        :class.active="demoTab === 'spec'"
+        @click="demoTab = 'spec'"
+      >
+        <span>01 // Tabs &amp; &lt;selectedcontent&gt;</span>
+      </button>
+      <button
+        type="button"
+        class="tab-btn"
+        :class.active="demoTab === 'stages'"
+        @click="demoTab = 'stages'"
+      >
+        <span>02 // Pipeline Stages</span>
+      </button>
+    </div>
+
+    <div :if="demoTab === 'spec'">
+      <label for="sg-select">Deploy target (customizable &lt;selectedcontent&gt;)</label>
+      <select
+        id="sg-select"
+        class="cselect"
+        :value="demoTarget"
+        @change="demoTarget = $event.target.value"
+      >
+        <button type="button"><selectedcontent></selectedcontent></button>
+        <option value="ssh">SSH — pinned authorized_keys command</option>
+        <option value="compose">Docker Compose — digest-pinned pull/up</option>
+        <option value="s3">AWS S3 + CloudFront — OCI static sync</option>
+        <option value="kubernetes">Kubernetes — kubectl set image</option>
+        <option value="helm">Helm — atomic digest-pinned upgrade</option>
+      </select>
+      <p class="mono muted">Selected target: <strong>{{ demoTarget }}</strong></p>
+    </div>
+
+    <div :else>
+      <div class="stages">
+        <div class="stage done">01 // Queued</div>
+        <div class="stage active">02 // Cosign Verified</div>
+        <div class="stage">03 // Delivered</div>
+      </div>
+    </div>
+  </div>
+</main>
