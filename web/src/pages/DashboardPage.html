@@ -131,7 +131,7 @@
   </div>
 
   <div class="env-grid" :if="environments.length > 0">
-    <div :each="env of environments" :class="stationClass(env)">
+    <div :each="env in environments" :class="stationClass(env)">
       <div class="station-head">
         <span class="station-name">{{ env.project }} / {{ env.environment }}</span>
         <span :if="env.current" :class="fmt.statusBadgeClass(env.current.status)">
@@ -158,14 +158,14 @@
           <label for="d-proj">Project</label>
           <select id="d-proj" class="cselect" :value="dispatchProject" @change="dispatchProject = $event.target.value">
             <button type="button"><selectedcontent></selectedcontent></button>
-            <option :each="p of projects" :value="p">{{ p }}</option>
+            <option :each="p in projects" :value="p">{{ p }}</option>
           </select>
         </div>
         <div>
           <label for="d-env">Environment</label>
           <select id="d-env" class="cselect" :value="dispatchEnv" @change="dispatchEnv = $event.target.value">
             <button type="button"><selectedcontent></selectedcontent></button>
-            <option :each="e of envNames" :value="e">{{ e }}</option>
+            <option :each="e in envNames" :value="e">{{ e }}</option>
           </select>
         </div>
         <div>
@@ -195,7 +195,7 @@
       >
         <button type="button"><selectedcontent></selectedcontent></button>
         <option value="">All projects</option>
-        <option :each="p of projects" :value="p">{{ p }}</option>
+        <option :each="p in projects" :value="p">{{ p }}</option>
       </select>
     </div>
 
@@ -209,7 +209,7 @@
       >
         <button type="button"><selectedcontent></selectedcontent></button>
         <option value="">All environments</option>
-        <option :each="e of envNames" :value="e">{{ e }}</option>
+        <option :each="e in envNames" :value="e">{{ e }}</option>
       </select>
     </div>
 
@@ -259,7 +259,7 @@
         <tr :if="deploys.length === 0">
           <td colspan="8" class="empty-state">No deploys match the current filter.</td>
         </tr>
-        <tr :each="d of deploys">
+        <tr :each="d in deploys">
           <td>
             <a class="link" @click.prevent="openDeploy(d.id)" :href="`/deploys/${d.id}`">#{{ d.id }}</a>
           </td>
@@ -318,7 +318,7 @@
         <tr :if="denials.length === 0">
           <td colspan="5" class="empty-state">No authorization denials recorded.</td>
         </tr>
-        <tr :each="den of denials">
+        <tr :each="den in denials">
           <td class="mono muted">{{ fmt.fmtTime(den.at) }}</td>
           <td class="mono">{{ den.project }} / {{ den.environment }}</td>
           <td class="mono">{{ den.subject || den.issuer }}</td>

@@ -293,7 +293,7 @@
             <tr :if="notifications.length === 0">
               <td colspan="5" class="empty-state">No notification channels configured.</td>
             </tr>
-            <tr :each="(n, idx) of notifications">
+            <tr :each="(n, idx) in notifications">
               <td class="mono"><strong>{{ n.name }}</strong></td>
               <td><span class="badge admin">{{ n.kind }}</span></td>
               <td class="mono muted">{{ n.url }}</td>
@@ -333,7 +333,7 @@
             <tr :if="registries.length === 0">
               <td colspan="4" class="empty-state">No private registries configured.</td>
             </tr>
-            <tr :each="r of registries">
+            <tr :each="r in registries">
               <td class="mono"><strong>{{ r.host }}</strong></td>
               <td class="mono">{{ r.username }}</td>
               <td><span :class="r.has_password ? 'badge ok' : 'badge muted'">{{ r.has_password ? 'Stored' : 'Empty' }}</span></td>
@@ -380,7 +380,7 @@
             <tr :if="webhooks.length === 0">
               <td colspan="3" class="empty-state">No custom inbound webhooks configured.</td>
             </tr>
-            <tr :each="w of webhooks">
+            <tr :each="w in webhooks">
               <td class="mono"><strong>{{ w.endpoint }}</strong></td>
               <td><span class="badge ok">HMAC-SHA256</span></td>
               <td><button type="button" class="danger sm" @click="removeWebhook(w.project, w.environment)">Revoke</button></td>

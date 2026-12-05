@@ -119,7 +119,7 @@
         <tr :if="users.length === 0">
           <td colspan="4" class="empty-state">No operators registered.</td>
         </tr>
-        <tr :each="u of users">
+        <tr :each="u in users">
           <td class="mono">
             <strong>{{ u.email }}</strong>
             <span class="badge muted ml-sm" :if="u.is_self">You</span>
