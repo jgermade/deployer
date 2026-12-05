@@ -26,9 +26,12 @@ pub enum TransformStep {
     StripPrefix { prefix: String },
     /// Rename/move a single file path inside the artifact tree.
     Rename { from: String, to: String },
-    /// Extract any `.tar` file in the input set, stripping up to
-    /// `strip_components` leading path segments.
+    /// Extract any `.tar`, `.tar.gz`, or `.tgz` file in the input set,
+    /// stripping up to `strip_components` leading path segments.
     ExtractTar { strip_components: u8 },
+    /// Extract any `.zip` file in the input set with anti-zip-slip, symlink
+    /// rejection, and hard anti-zip-bomb size/count caps.
+    ExtractZip { strip_components: u8 },
     /// Execute a sandboxed in-memory JavaScript function `(files, ctx) => files`
     /// via embedded QuickJS (`rquickjs`), with zero OS/FS/Net/Env access.
     Js {
@@ -73,6 +76,9 @@ pub fn apply_with_context(
             }
             TransformStep::ExtractTar { strip_components } => {
                 apply_extract_tar(files, *strip_components)?
+            }
+            TransformStep::ExtractZip { strip_components } => {
+                apply_extract_zip(files, *strip_components)?
             }
             TransformStep::Js { script, timeout_ms } => {
                 crate::js_transform::run_js_transform(files, script, ctx, version, *timeout_ms)?
@@ -180,6 +186,30 @@ fn apply_strip_prefix(
     Ok(out)
 }
 
+fn is_gzip_tar(path: &str, bytes: &[u8]) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".tar.gz")
+        || lower.ends_with(".tgz")
+        || (lower.ends_with(".tar") && bytes.starts_with(&[0x1f, 0x8b]))
+}
+
+fn gunzip_capped(compressed: &[u8]) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let decoder = flate2::read::GzDecoder::new(compressed);
+    let cap = (MAX_TRANSFORM_BYTES + 1) as u64;
+    let mut decompressed = Vec::new();
+    decoder
+        .take(cap)
+        .read_to_end(&mut decompressed)
+        .map_err(|e| format!("invalid gzip archive: {e}"))?;
+    if decompressed.len() > MAX_TRANSFORM_BYTES {
+        return Err(format!(
+            "gzip archive exceeded {MAX_TRANSFORM_BYTES} bytes uncompressed limit"
+        ));
+    }
+    Ok(decompressed)
+}
+
 fn apply_extract_tar(
     files: Vec<ArtifactFile>,
     strip_components: u8,
@@ -188,7 +218,10 @@ fn apply_extract_tar(
     let mut total_bytes: usize = 0;
 
     for file in files {
-        if !file.path.ends_with(".tar") {
+        let lower = file.path.to_ascii_lowercase();
+        let is_tar =
+            lower.ends_with(".tar") || lower.ends_with(".tar.gz") || lower.ends_with(".tgz");
+        if !is_tar {
             let clean = sanitize_rel_path(&file.path)?;
             total_bytes = total_bytes
                 .checked_add(file.bytes.len())
@@ -204,7 +237,105 @@ fn apply_extract_tar(
             });
             continue;
         }
-        extract_ustar(&file.bytes, strip_components, &mut out, &mut total_bytes)?;
+        if is_gzip_tar(&file.path, &file.bytes) {
+            let tar_bytes = gunzip_capped(&file.bytes)?;
+            extract_ustar(&tar_bytes, strip_components, &mut out, &mut total_bytes)?;
+        } else {
+            extract_ustar(&file.bytes, strip_components, &mut out, &mut total_bytes)?;
+        }
+    }
+
+    Ok(out)
+}
+
+fn apply_extract_zip(
+    files: Vec<ArtifactFile>,
+    strip_components: u8,
+) -> Result<Vec<ArtifactFile>, String> {
+    use std::io::Read as _;
+
+    let mut out = Vec::new();
+    let mut total_bytes: usize = 0;
+
+    for file in files {
+        if !file.path.to_ascii_lowercase().ends_with(".zip") {
+            let clean = sanitize_rel_path(&file.path)?;
+            total_bytes = total_bytes
+                .checked_add(file.bytes.len())
+                .ok_or_else(|| "artifact size overflow".to_owned())?;
+            if total_bytes > MAX_TRANSFORM_BYTES {
+                return Err(format!(
+                    "transform exceeded {MAX_TRANSFORM_BYTES} bytes limit"
+                ));
+            }
+            out.push(ArtifactFile {
+                path: clean,
+                bytes: file.bytes,
+            });
+            continue;
+        }
+
+        let cursor = std::io::Cursor::new(&file.bytes);
+        let mut archive =
+            zip::ZipArchive::new(cursor).map_err(|e| format!("invalid zip archive: {e}"))?;
+        if archive.len() > MAX_TRANSFORM_FILES {
+            return Err(format!(
+                "zip archive contains {} entries (limit {MAX_TRANSFORM_FILES})",
+                archive.len()
+            ));
+        }
+
+        for i in 0..archive.len() {
+            let entry = archive
+                .by_index(i)
+                .map_err(|e| format!("cannot read zip entry #{i}: {e}"))?;
+            let raw_name = entry
+                .name()
+                .map_err(|e| format!("invalid zip entry name #{i}: {e}"))?
+                .into_owned();
+
+            // Reject symlinks (both via zip helper and explicit Unix S_IFLNK mode bits).
+            let unix_symlink = entry
+                .unix_mode()
+                .is_some_and(|m| (m & 0o170_000) == 0o120_000);
+            if entry.is_symlink() || unix_symlink {
+                return Err(format!(
+                    "unsafe zip entry {raw_name:?}: symlinks are not allowed"
+                ));
+            }
+            if entry.is_dir() {
+                continue;
+            }
+
+            let clean = sanitize_rel_path(&raw_name)?;
+            let Some(final_path) = strip_n_components(&clean, strip_components) else {
+                continue;
+            };
+
+            let remaining = MAX_TRANSFORM_BYTES.saturating_sub(total_bytes);
+            let mut body = Vec::new();
+            entry
+                .take((remaining + 1) as u64)
+                .read_to_end(&mut body)
+                .map_err(|e| format!("cannot decompress zip entry {raw_name:?}: {e}"))?;
+            if body.len() > remaining {
+                return Err(format!(
+                    "zip archive exceeded {MAX_TRANSFORM_BYTES} bytes uncompressed limit"
+                ));
+            }
+            total_bytes = total_bytes
+                .checked_add(body.len())
+                .ok_or_else(|| "artifact size overflow".to_owned())?;
+            if out.len() >= MAX_TRANSFORM_FILES {
+                return Err(format!(
+                    "transform exceeded {MAX_TRANSFORM_FILES} files limit"
+                ));
+            }
+            out.push(ArtifactFile {
+                path: final_path,
+                bytes: body,
+            });
+        }
     }
 
     Ok(out)
@@ -572,5 +703,113 @@ mod tests {
         )
         .expect_err("traversal must be rejected");
         assert!(trav_err.contains("traversal"), "unexpected: {trav_err}");
+    }
+
+    #[test]
+    fn extract_tar_gz_and_zip_unpack_and_reject_traversal_and_symlinks() {
+        use std::io::Write as _;
+
+        // 1. .tar.gz extraction with strip_components=1.
+        let mut raw_tar = Vec::new();
+        raw_tar.extend_from_slice(&make_tar_entry(
+            "release-1.0/index.html",
+            b'0',
+            b"<h1>ok</h1>",
+        ));
+        raw_tar.extend_from_slice(&make_tar_entry(
+            "release-1.0/app.js",
+            b'0',
+            b"console.log(1)",
+        ));
+        let raw_tar = finish_tar(raw_tar);
+
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&raw_tar).expect("gz write");
+        let tgz_bytes = gz.finish().expect("gz finish");
+
+        let out = apply(
+            vec![ArtifactFile {
+                path: "bundle.tar.gz".into(),
+                bytes: tgz_bytes,
+            }],
+            &[TransformStep::ExtractTar {
+                strip_components: 1,
+            }],
+        )
+        .expect("extract .tar.gz");
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].path, "index.html");
+        assert_eq!(out[1].path, "app.js");
+
+        // 2. .zip extraction with strip_components=1.
+        let mut zip_buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut zip_buf);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zw.start_file("pkg/dist/index.html", opts).expect("start");
+            zw.write_all(b"<p>zip</p>").expect("write");
+            zw.finish().expect("finish zip");
+        }
+        let zip_out = apply(
+            vec![ArtifactFile {
+                path: "site.zip".into(),
+                bytes: zip_buf.into_inner(),
+            }],
+            &[
+                TransformStep::ExtractZip {
+                    strip_components: 1,
+                },
+                TransformStep::Subdir {
+                    path: "dist".into(),
+                },
+            ],
+        )
+        .expect("extract zip + subdir");
+        assert_eq!(zip_out.len(), 1);
+        assert_eq!(zip_out[0].path, "index.html");
+        assert_eq!(zip_out[0].bytes, b"<p>zip</p>");
+
+        // 3. Zip-slip traversal is rejected.
+        let mut bad_zip = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut bad_zip);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("../escape.txt", opts).expect("start bad");
+            zw.write_all(b"evil").expect("write bad");
+            zw.finish().expect("finish bad");
+        }
+        let trav_err = apply(
+            vec![ArtifactFile {
+                path: "bad.zip".into(),
+                bytes: bad_zip.into_inner(),
+            }],
+            &[TransformStep::ExtractZip {
+                strip_components: 0,
+            }],
+        )
+        .expect_err("zip-slip must be rejected");
+        assert!(trav_err.contains("traversal"), "unexpected: {trav_err}");
+
+        // 4. Zip symlink is rejected.
+        let mut sym_zip = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut sym_zip);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.add_symlink("link.txt", "/etc/passwd", opts)
+                .expect("symlink");
+            zw.finish().expect("finish sym");
+        }
+        let sym_err = apply(
+            vec![ArtifactFile {
+                path: "sym.zip".into(),
+                bytes: sym_zip.into_inner(),
+            }],
+            &[TransformStep::ExtractZip {
+                strip_components: 0,
+            }],
+        )
+        .expect_err("zip symlink must be rejected");
+        assert!(sym_err.contains("symlink"), "unexpected: {sym_err}");
     }
 }
