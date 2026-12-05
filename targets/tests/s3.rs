@@ -17,6 +17,7 @@ fn job() -> Job {
         version: "2026.12.04".into(),
         image: "ghcr.io/owner/website".into(),
         digest: format!("sha256:{}", "b".repeat(64)),
+        trigger: deployer_targets::TriggerContext::default(),
     }
 }
 

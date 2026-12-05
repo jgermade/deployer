@@ -386,6 +386,8 @@ struct WebhookDeployment {
     #[serde(rename = "ref")]
     git_ref: String,
     #[serde(default)]
+    sha: Option<String>,
+    #[serde(default)]
     creator: Option<WebhookUser>,
 }
 
@@ -630,6 +632,13 @@ pub(crate) async fn webhook_handler<B: crate::Backends>(
     } else {
         creator
     };
+    let dep_trigger = crate::TriggerContext {
+        kind: "github_deployment".into(),
+        tag: None,
+        branch: None,
+        sha: crate::TriggerContext::clean(payload.deployment.sha.as_deref()),
+        repo: crate::TriggerContext::clean(Some(&payload.repository.full_name)),
+    };
     tokio::spawn(crate::pipeline::run(
         std::sync::Arc::clone(&app),
         crate::pipeline::Accepted {
@@ -638,6 +647,7 @@ pub(crate) async fn webhook_handler<B: crate::Backends>(
             environment,
             version,
             actor,
+            trigger: dep_trigger,
             pinned_digest: None,
             github_deployment_id: Some(gh_deployment_id),
         },
@@ -667,12 +677,16 @@ struct ReleaseObject {
     tag_name: String,
     #[serde(default)]
     draft: bool,
+    #[serde(default)]
+    target_commitish: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct PushWebhookPayload {
     #[serde(rename = "ref")]
     git_ref: String,
+    #[serde(default)]
+    after: Option<String>,
     #[serde(default)]
     deleted: bool,
     repository: WebhookRepo,
@@ -692,7 +706,8 @@ async fn handle_ref_webhook<B: crate::Backends>(
     use deployer_policy::authorize_github_ref_event;
     use deployer_store::{Denial, NewDeploy};
 
-    let (repo, tag, actor, issuer) = if event_type == "release" {
+    let (repo, version_ref, actor, issuer, is_branch_push, trigger_ctx) = if event_type == "release"
+    {
         let payload: ReleaseWebhookPayload = match serde_json::from_slice(body) {
             Ok(p) => p,
             Err(_) => {
@@ -706,11 +721,20 @@ async fn handle_ref_webhook<B: crate::Backends>(
         if payload.action != "published" || payload.release.draft {
             return (StatusCode::OK, Json(json!({ "ignored": true }))).into_response();
         }
+        let ctx = crate::TriggerContext {
+            kind: "github_release".into(),
+            tag: crate::TriggerContext::clean(Some(&payload.release.tag_name)),
+            branch: crate::TriggerContext::clean(payload.release.target_commitish.as_deref()),
+            sha: None,
+            repo: crate::TriggerContext::clean(Some(&payload.repository.full_name)),
+        };
         (
             payload.repository.full_name,
             payload.release.tag_name,
             payload.sender.map(|u| u.login).unwrap_or_default(),
             "github-release",
+            false,
+            ctx,
         )
     } else {
         let payload: PushWebhookPayload = match serde_json::from_slice(body) {
@@ -726,24 +750,55 @@ async fn handle_ref_webhook<B: crate::Backends>(
         if payload.deleted {
             return (StatusCode::OK, Json(json!({ "ignored": true }))).into_response();
         }
-        let Some(tag) = payload.git_ref.strip_prefix("refs/tags/") else {
+        let sha = crate::TriggerContext::clean(payload.after.as_deref());
+        let repo_clean = crate::TriggerContext::clean(Some(&payload.repository.full_name));
+        if let Some(tag) = payload.git_ref.strip_prefix("refs/tags/") {
+            let ctx = crate::TriggerContext {
+                kind: "github_push".into(),
+                tag: crate::TriggerContext::clean(Some(tag)),
+                branch: None,
+                sha,
+                repo: repo_clean,
+            };
+            (
+                payload.repository.full_name,
+                tag.to_owned(),
+                payload.sender.map(|u| u.login).unwrap_or_default(),
+                "github-tag",
+                false,
+                ctx,
+            )
+        } else if let Some(branch) = payload.git_ref.strip_prefix("refs/heads/") {
+            let ctx = crate::TriggerContext {
+                kind: "github_push".into(),
+                tag: None,
+                branch: crate::TriggerContext::clean(Some(branch)),
+                sha,
+                repo: repo_clean,
+            };
+            (
+                payload.repository.full_name,
+                branch.to_owned(),
+                payload.sender.map(|u| u.login).unwrap_or_default(),
+                "github-branch",
+                true,
+                ctx,
+            )
+        } else {
             return (StatusCode::OK, Json(json!({ "ignored": true }))).into_response();
-        };
-        (
-            payload.repository.full_name,
-            tag.to_owned(),
-            payload.sender.map(|u| u.login).unwrap_or_default(),
-            "github-tag",
-        )
+        }
     };
 
     let config = app.config();
-    let grants = match authorize_github_ref_event(&config, &repo, &tag, &actor) {
+    let grants = match authorize_github_ref_event(&config, &repo, &version_ref, &actor) {
         Ok(g) => g,
         Err(denial) => {
-            tracing::warn!(%repo, %tag, %actor, reason = %denial, "GitHub {event_type} webhook denied");
+            if is_branch_push {
+                return (StatusCode::OK, Json(json!({ "ignored": true }))).into_response();
+            }
+            tracing::warn!(%repo, version = %version_ref, %actor, reason = %denial, "GitHub {event_type} webhook denied");
             let repo_c: String = repo.chars().take(128).collect();
-            let tag_c: String = tag.chars().take(128).collect();
+            let tag_c: String = version_ref.chars().take(128).collect();
             let actor_c: String = actor.chars().take(128).collect();
             let reason = denial.to_string();
             let _ = app
@@ -767,13 +822,14 @@ async fn handle_ref_webhook<B: crate::Backends>(
     for grant in grants {
         let project = grant.project.to_string();
         let environment = grant.environment.to_string();
-        let version = tag.clone();
+        let version = version_ref.clone();
         let actor_clone = actor.clone();
         let audit_claims = json!({
             "github_delivery": delivery,
             "github_event": event_type,
             "github_repo": repo,
             "github_actor": actor,
+            "trigger": trigger_ctx.to_json(),
         });
         let (p_s, e_s, v_s, a_s) = (
             project.clone(),
@@ -813,6 +869,7 @@ async fn handle_ref_webhook<B: crate::Backends>(
                 environment,
                 version,
                 actor: actor_clone,
+                trigger: trigger_ctx.clone(),
                 pinned_digest: None,
                 github_deployment_id: None,
             },

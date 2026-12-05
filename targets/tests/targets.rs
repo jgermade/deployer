@@ -18,6 +18,13 @@ fn job() -> Job {
         version: "v1.2.3".into(),
         image: "ghcr.io/owner/app".into(),
         digest: format!("sha256:{DIGEST_HEX}"),
+        trigger: deployer_targets::TriggerContext {
+            kind: "github_release".into(),
+            tag: Some("v1.2.3".into()),
+            branch: None,
+            sha: Some("deadbeef1234567".into()),
+            repo: Some("owner/app".into()),
+        },
     }
 }
 

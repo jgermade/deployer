@@ -1128,6 +1128,10 @@ async fn deploy_rollback<B: Backends>(
             environment,
             version,
             actor: admin_email,
+            trigger: crate::TriggerContext {
+                kind: "rollback".into(),
+                ..Default::default()
+            },
             pinned_digest: Some(digest),
             github_deployment_id: None,
         },
@@ -1149,6 +1153,12 @@ struct DispatchDeployBody {
     project: String,
     environment: String,
     version: String,
+    #[serde(default)]
+    tag: Option<String>,
+    #[serde(default)]
+    branch: Option<String>,
+    #[serde(default)]
+    sha: Option<String>,
 }
 
 async fn deploy_dispatch<B: Backends>(
@@ -1219,9 +1229,16 @@ async fn deploy_dispatch<B: Backends>(
     let environment = env_name.to_string();
     let version = version_in.to_owned();
     let admin_email = grant.email;
+    let trigger = crate::TriggerContext {
+        kind: "manual".into(),
+        tag: crate::TriggerContext::clean(body.tag.as_deref()),
+        branch: crate::TriggerContext::clean(body.branch.as_deref()),
+        sha: crate::TriggerContext::clean(body.sha.as_deref()),
+        repo: None,
+    };
     let audit_claims = json!({
         "admin_email": admin_email,
-        "trigger": "manual",
+        "trigger": trigger.to_json(),
     });
 
     let new_id = {
@@ -1264,6 +1281,9 @@ async fn deploy_dispatch<B: Backends>(
             "project": project,
             "environment": environment,
             "version": version,
+            "tag": trigger.tag,
+            "branch": trigger.branch,
+            "sha": trigger.sha,
         }),
     )
     .await;
@@ -1276,6 +1296,7 @@ async fn deploy_dispatch<B: Backends>(
             environment: environment.clone(),
             version: version.clone(),
             actor: admin_email,
+            trigger,
             pinned_digest: None,
             github_deployment_id: None,
         },

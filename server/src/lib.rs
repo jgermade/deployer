@@ -20,7 +20,7 @@ use deployer_oidc::{JwksFetcher, TokenVerifier};
 use deployer_store::Store;
 
 pub use api::router;
-pub use deployer_targets::{Job, TargetRunner};
+pub use deployer_targets::{Job, TargetRunner, TriggerContext};
 pub use github::{
     DeploymentReporter, DeploymentState, DeploymentTarget, GitHubReporter, NoopReporter,
     OptionalGitHubReporter,

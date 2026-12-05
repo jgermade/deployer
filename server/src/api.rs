@@ -231,6 +231,28 @@ async fn create_deploy<B: Backends>(
         .subject()
         .map(str::to_owned)
         .unwrap_or_else(|| claims.iss.clone());
+    let oidc_ref = claims.extra.get("ref").and_then(serde_json::Value::as_str);
+    let oidc_tag = oidc_ref
+        .and_then(|r| r.strip_prefix("refs/tags/"))
+        .and_then(|t| crate::TriggerContext::clean(Some(t)));
+    let oidc_branch = oidc_ref
+        .and_then(|r| r.strip_prefix("refs/heads/"))
+        .and_then(|b| crate::TriggerContext::clean(Some(b)));
+    let oidc_sha =
+        crate::TriggerContext::clean(claims.extra.get("sha").and_then(serde_json::Value::as_str));
+    let oidc_repo = crate::TriggerContext::clean(
+        claims
+            .extra
+            .get("repository")
+            .and_then(serde_json::Value::as_str),
+    );
+    let trigger = crate::TriggerContext {
+        kind: "oidc".into(),
+        tag: oidc_tag,
+        branch: oidc_branch,
+        sha: oidc_sha,
+        repo: oidc_repo,
+    };
     tokio::spawn(pipeline::run(
         Arc::clone(&app),
         Accepted {
@@ -239,6 +261,7 @@ async fn create_deploy<B: Backends>(
             environment,
             version,
             actor,
+            trigger,
             pinned_digest: None,
             github_deployment_id: request.github_deployment_id,
         },
@@ -410,6 +433,14 @@ struct CustomWebhookBody {
     version: String,
     #[serde(default)]
     actor: String,
+    #[serde(default)]
+    tag: Option<String>,
+    #[serde(default)]
+    branch: Option<String>,
+    #[serde(default)]
+    sha: Option<String>,
+    #[serde(default)]
+    repo: Option<String>,
 }
 
 const CUSTOM_WEBHOOK_DELIVERY_TTL_SECS: u64 = 24 * 3600;
@@ -560,9 +591,17 @@ async fn custom_webhook_handler<B: Backends>(
 
     let project = project_name.to_string();
     let environment = env_name.to_string();
+    let trigger = crate::TriggerContext {
+        kind: "custom_webhook".into(),
+        tag: crate::TriggerContext::clean(payload.tag.as_deref()),
+        branch: crate::TriggerContext::clean(payload.branch.as_deref()),
+        sha: crate::TriggerContext::clean(payload.sha.as_deref()),
+        repo: crate::TriggerContext::clean(payload.repo.as_deref()),
+    };
     let audit_claims = json!({
         "webhook_delivery": delivery,
         "webhook_actor": actor,
+        "trigger": trigger.to_json(),
     });
     let (p_s, e_s, v_s, a_s) = (
         project.clone(),
@@ -603,6 +642,7 @@ async fn custom_webhook_handler<B: Backends>(
             environment,
             version,
             actor,
+            trigger,
             pinned_digest: None,
             github_deployment_id: None,
         },

@@ -8,6 +8,7 @@
   let managedProjects = [];
   let targets = [];
   let busy = false;
+  const triggerVarsHint = "{{version}}, {{tag}}, {{branch}}, {{sha}}, {{short_sha}}, {{repo}}";
 
   // Modal state (shared between New deploy & Edit deploy)
   let modalOpen = false;
@@ -638,7 +639,7 @@
               <select id="tr-kind" class="cselect" :value="newTrigKind" @change="newTrigKind = $event.target.value">
                 <button type="button"><selectedcontent></selectedcontent></button>
                 <option value="oidc">OIDC JWT (CI / GitHub Actions / GitLab)</option>
-                <option value="github_release">GitHub Release / Tag Push (HMAC)</option>
+                <option value="github_release">GitHub Release / Tag / Branch Push (HMAC)</option>
                 <option value="github_deployment">GitHub Deployment Webhook (HMAC)</option>
                 <option value="custom_webhook">Signed Generic Webhook (HMAC-SHA256)</option>
                 <option value="manual">Manual UI Dispatch (owner / admin)</option>
@@ -696,6 +697,9 @@
 
         <div class="stage-add-box">
           <h3>Add fetch source</h3>
+          <p class="muted">
+            Trigger context variables available from Stage 01: <code class="mono">{{ triggerVarsHint }}</code>.
+          </p>
           <div class="form-row">
             <div>
               <label for="ft-src">Source</label>
@@ -751,6 +755,9 @@
 
         <div class="stage-add-box">
           <h3>Add transform step (sandboxed, no shell)</h3>
+          <p class="muted">
+            Path arguments support Stage 01 variables (<code class="mono">{{ triggerVarsHint }}</code>) validated before execution.
+          </p>
           <div class="form-row">
             <div>
               <label for="tf-type">Operation</label>

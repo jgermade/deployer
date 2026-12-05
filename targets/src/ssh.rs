@@ -85,6 +85,7 @@ mod tests {
             version: version.into(),
             image: "ghcr.io/owner/app".into(),
             digest: format!("sha256:{}", "a".repeat(64)),
+            trigger: crate::TriggerContext::default(),
         }
     }
 
