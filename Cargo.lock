@@ -1133,7 +1133,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "deployer"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1163,7 +1163,7 @@ dependencies = [
 
 [[package]]
 name = "deployer-artifact"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "deployer-config",
@@ -1178,7 +1178,7 @@ dependencies = [
 
 [[package]]
 name = "deployer-config"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "regex",
  "serde",
@@ -1188,7 +1188,7 @@ dependencies = [
 
 [[package]]
 name = "deployer-oidc"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "deployer-config",
  "deployer-policy",
@@ -1203,7 +1203,7 @@ dependencies = [
 
 [[package]]
 name = "deployer-policy"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "deployer-config",
  "serde",
@@ -1213,7 +1213,7 @@ dependencies = [
 
 [[package]]
 name = "deployer-store"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "deployer-config",
  "rusqlite",
@@ -1224,7 +1224,7 @@ dependencies = [
 
 [[package]]
 name = "deployer-targets"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "aws-config",
  "aws-sdk-cloudfront",
