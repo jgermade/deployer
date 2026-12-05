@@ -624,6 +624,8 @@ async fn targets_upsert<B: Backends>(
     )
     .await;
 
+    app.sync_managed_overlay().await;
+
     json_ok(json!({
         "ok": true,
         "message": format!("Saved {kind} target '{name}'."),
@@ -662,6 +664,7 @@ async fn targets_delete<B: Backends>(
                 json!({}),
             )
             .await;
+            app.sync_managed_overlay().await;
             json_ok(json!({ "ok": true, "message": format!("Deleted target '{name}'.") }))
         }
         Ok(false) => json_error(StatusCode::NOT_FOUND, "Target not found."),
@@ -879,6 +882,8 @@ async fn integrations_github_post<B: Backends>(
     )
     .await;
 
+    app.sync_managed_overlay().await;
+
     json_ok(json!({ "ok": true, "message": "GitHub App integration saved." }))
 }
 
@@ -1052,7 +1057,7 @@ async fn projects_list<B: Backends>(
         SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "forbidden"),
     }
 
-    let cfg = app.config();
+    let cfg = app.base_config();
     let yaml_projects: Vec<serde_json::Value> = cfg
         .projects
         .iter()
@@ -1151,6 +1156,8 @@ async fn projects_upsert<B: Backends>(
     )
     .await;
 
+    app.sync_managed_overlay().await;
+
     json_ok(json!({
         "ok": true,
         "message": format!("Saved project '{name}'."),
@@ -1189,6 +1196,7 @@ async fn projects_delete<B: Backends>(
                 json!({}),
             )
             .await;
+            app.sync_managed_overlay().await;
             json_ok(json!({ "ok": true, "message": format!("Deleted project '{name}'.") }))
         }
         Ok(false) => json_error(StatusCode::NOT_FOUND, "Project not found."),
