@@ -122,6 +122,18 @@
         <div class="meta-label">Subject / Actor</div>
         <div class="meta-val">{{ deploy.subject || "—" }}</div>
       </div>
+      <div class="meta-item" :if="deploy.claims?.trigger?.tag">
+        <div class="meta-label">Trigger tag</div>
+        <div class="meta-val">{{ deploy.claims.trigger.tag }}</div>
+      </div>
+      <div class="meta-item" :if="deploy.claims?.trigger?.branch">
+        <div class="meta-label">Trigger branch</div>
+        <div class="meta-val">{{ deploy.claims.trigger.branch }}</div>
+      </div>
+      <div class="meta-item" :if="deploy.claims?.trigger?.sha">
+        <div class="meta-label">Commit SHA</div>
+        <div class="meta-val">{{ deploy.claims.trigger.sha }}</div>
+      </div>
       <div class="meta-item">
         <div class="meta-label">Requested at</div>
         <div class="meta-val">{{ fmt.fmtTime(deploy.requested_at) }}</div>

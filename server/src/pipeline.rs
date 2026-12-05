@@ -8,7 +8,7 @@ use deployer_store::Status;
 
 use crate::github::{DeploymentReporter, DeploymentState, DeploymentTarget};
 use crate::notify::{DeployEvent, Notifier};
-use crate::{App, Backends, Job, TargetRunner, db_time, now};
+use crate::{App, Backends, Job, TargetRunner, TriggerContext, db_time, now};
 
 /// A deploy accepted by the API or admin rollback, waiting to run.
 pub(crate) struct Accepted {
@@ -17,6 +17,8 @@ pub(crate) struct Accepted {
     pub environment: String,
     pub version: String,
     pub actor: String,
+    /// Structured trigger metadata (tag, branch, sha, repo, kind) for downstream stages.
+    pub trigger: TriggerContext,
     /// When set (admin rollback), skips tag resolution and verifies/deploys this exact digest.
     pub pinned_digest: Option<Digest>,
     /// Optional existing GitHub Deployment ID supplied by the caller.
@@ -258,6 +260,7 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), Str
         version: deploy.version.clone(),
         image: image.clone(),
         digest: digest.to_string(),
+        trigger: deploy.trigger.clone(),
     };
     app.runner.run(&environment.target, &job).await
 }

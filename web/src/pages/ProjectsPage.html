@@ -8,6 +8,7 @@
   let managedProjects = [];
   let targets = [];
   let busy = false;
+  const triggerVarsHint = "{{version}}, {{tag}}, {{branch}}, {{sha}}, {{short_sha}}, {{repo}}";
 
   // Modal state (shared between New deploy & Edit deploy)
   let modalOpen = false;
@@ -41,6 +42,9 @@
   let newTransformPath = "dist";
   let newTransformStrip = "1";
   let newTransformTo = "";
+  let newTransformScript =
+    '(files, ctx) => files.map((f) =>\n  f.path === "config.json"\n    ? { path: f.path, text: JSON.stringify({ version: ctx.version, branch: ctx.branch, sha: ctx.short_sha }) }\n    : f\n)';
+  let newTransformTimeoutMs = "2000";
 
   // 04 // Deliveries
   let deliveries = [];
@@ -344,6 +348,19 @@
         ...transforms,
         { type: "rename", from: newTransformPath.trim(), to: newTransformTo.trim() },
       ];
+    } else if (newTransformType === "js") {
+      if (!newTransformScript.trim()) {
+        notify("err", "JS transform script is required.");
+        return;
+      }
+      transforms = [
+        ...transforms,
+        {
+          type: "js",
+          script: newTransformScript.trim(),
+          timeout_ms: Number(newTransformTimeoutMs) || 2000,
+        },
+      ];
     }
   };
 
@@ -367,6 +384,10 @@
     if (tr.type === "subdir") return `path=${tr.path || "dist"}`;
     if (tr.type === "strip_prefix") return `prefix=${tr.prefix || ""}`;
     if (tr.type === "rename") return `${tr.from} → ${tr.to}`;
+    if (tr.type === "js") {
+      const firstLine = String(tr.script || "").split("\n")[0].slice(0, 72);
+      return `QuickJS (${tr.timeout_ms || 2000}ms) · ${firstLine}`;
+    }
     return "pass-through";
   };
 
@@ -638,7 +659,7 @@
               <select id="tr-kind" class="cselect" :value="newTrigKind" @change="newTrigKind = $event.target.value">
                 <button type="button"><selectedcontent></selectedcontent></button>
                 <option value="oidc">OIDC JWT (CI / GitHub Actions / GitLab)</option>
-                <option value="github_release">GitHub Release / Tag Push (HMAC)</option>
+                <option value="github_release">GitHub Release / Tag / Branch Push (HMAC)</option>
                 <option value="github_deployment">GitHub Deployment Webhook (HMAC)</option>
                 <option value="custom_webhook">Signed Generic Webhook (HMAC-SHA256)</option>
                 <option value="manual">Manual UI Dispatch (owner / admin)</option>
@@ -696,6 +717,9 @@
 
         <div class="stage-add-box">
           <h3>Add fetch source</h3>
+          <p class="muted">
+            Trigger context variables available from Stage 01: <code class="mono">{{ triggerVarsHint }}</code>.
+          </p>
           <div class="form-row">
             <div>
               <label for="ft-src">Source</label>
@@ -751,6 +775,9 @@
 
         <div class="stage-add-box">
           <h3>Add transform step (sandboxed, no shell)</h3>
+          <p class="muted">
+            Path arguments support Stage 01 variables (<code class="mono">{{ triggerVarsHint }}</code>) validated before execution.
+          </p>
           <div class="form-row">
             <div>
               <label for="tf-type">Operation</label>
@@ -761,6 +788,7 @@
                 <option value="subdir">subdir (select subdirectory, e.g. dist/)</option>
                 <option value="strip_prefix">strip_prefix (strip leading path prefix)</option>
                 <option value="rename">rename (move/rename file inside bundle)</option>
+                <option value="js">js (sandboxed QuickJS / LLRT engine — no fs/net/shell)</option>
               </select>
             </div>
 
@@ -778,6 +806,16 @@
               <label for="tf-to">To path</label>
               <input id="tf-to" type="text" placeholder="index.html" :value="newTransformTo" @input="newTransformTo = $event.target.value" />
             </div>
+
+            <div :if="newTransformType === 'js'">
+              <label for="tf-timeout">CPU timeout (ms, max 10000)</label>
+              <input id="tf-timeout" type="number" min="10" max="10000" :value="newTransformTimeoutMs" @input="newTransformTimeoutMs = $event.target.value" />
+            </div>
+          </div>
+
+          <div :if="newTransformType === 'js'">
+            <label for="tf-js">JavaScript transform: <code class="mono">(files, ctx) =&gt; files</code> (64 MiB cap, zero fs/net/env)</label>
+            <textarea id="tf-js" class="code-textarea" :value="newTransformScript" @input="newTransformScript = $event.target.value"></textarea>
           </div>
 
           <button type="button" class="secondary sm" @click="addTransform">+ Add transform</button>

@@ -27,20 +27,48 @@ pub enum TransformStep {
     /// Extract any `.tar` file in the input set, stripping up to
     /// `strip_components` leading path segments.
     ExtractTar { strip_components: u8 },
+    /// Execute a sandboxed in-memory JavaScript function `(files, ctx) => files`
+    /// via embedded QuickJS (`rquickjs`), with zero OS/FS/Net/Env access.
+    Js {
+        script: String,
+        timeout_ms: Option<u64>,
+    },
 }
 
 /// Applies `steps` sequentially to `files`, enforcing strict path and size
 /// invariants at every step.
 pub fn apply(
+    files: Vec<ArtifactFile>,
+    steps: &[TransformStep],
+) -> Result<Vec<ArtifactFile>, String> {
+    apply_with_context(files, steps, &crate::TriggerContext::default(), "")
+}
+
+/// Applies `steps` sequentially to `files`, substituting safe trigger
+/// placeholders (`{{version}}`, `{{tag}}`, `{{branch}}`, `{{sha}}`,
+/// `{{short_sha}}`, `{{repo}}`) in path arguments before enforcing path
+/// traversal and size invariants.
+pub fn apply_with_context(
     mut files: Vec<ArtifactFile>,
     steps: &[TransformStep],
+    ctx: &crate::TriggerContext,
+    version: &str,
 ) -> Result<Vec<ArtifactFile>, String> {
     for step in steps {
         files = match step {
-            TransformStep::Subdir { path } => apply_subdir(files, path)?,
-            TransformStep::StripPrefix { prefix } => apply_strip_prefix(files, prefix)?,
+            TransformStep::Subdir { path } => {
+                let rendered = ctx.render_template(path, version);
+                apply_subdir(files, &rendered)?
+            }
+            TransformStep::StripPrefix { prefix } => {
+                let rendered = ctx.render_template(prefix, version);
+                apply_strip_prefix(files, &rendered)?
+            }
             TransformStep::ExtractTar { strip_components } => {
                 apply_extract_tar(files, *strip_components)?
+            }
+            TransformStep::Js { script, timeout_ms } => {
+                crate::js_transform::run_js_transform(files, script, ctx, version, *timeout_ms)?
             }
         };
         enforce_limits(&files)?;
@@ -388,5 +416,136 @@ mod tests {
         )
         .expect_err("traversal must be rejected");
         assert!(err.contains("traversal"));
+    }
+
+    #[test]
+    fn trigger_context_renders_templates_and_validates_values() {
+        let ctx = crate::TriggerContext {
+            kind: "github_push".into(),
+            tag: Some("v2.3.4".into()),
+            branch: Some("main".into()),
+            sha: Some("0123456789abcdef0123456789abcdef01234567".into()),
+            repo: Some("owner/app".into()),
+        };
+        assert_eq!(
+            ctx.render_template("builds/{{branch}}/{{tag}}-{{short_sha}}", "v2.3.4"),
+            "builds/main/v2.3.4-0123456"
+        );
+        assert!(crate::TriggerContext::clean(Some("../etc/passwd")).is_none());
+        assert!(crate::TriggerContext::clean(Some("v1.0.0;rm -rf /")).is_none());
+        assert_eq!(
+            crate::TriggerContext::clean(Some("release/2026-12")),
+            Some("release/2026-12".into())
+        );
+
+        let files = vec![ArtifactFile {
+            path: "builds/main/index.html".into(),
+            bytes: b"ok".to_vec(),
+        }];
+        let out = apply_with_context(
+            files,
+            &[TransformStep::Subdir {
+                path: "builds/{{branch}}".into(),
+            }],
+            &ctx,
+            "main",
+        )
+        .expect("context-aware subdir");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].path, "index.html");
+    }
+
+    #[test]
+    fn js_transform_uses_trigger_context_preserves_binary_and_enforces_sandbox() {
+        let ctx = crate::TriggerContext {
+            kind: "github_push".into(),
+            tag: Some("v1.5.0".into()),
+            branch: Some("main".into()),
+            sha: Some("abcdef1234567890".into()),
+            repo: Some("owner/app".into()),
+        };
+        let files = vec![
+            ArtifactFile {
+                path: "config.json".into(),
+                bytes: b"{}".to_vec(),
+            },
+            ArtifactFile {
+                path: "logo.bin".into(),
+                bytes: vec![0xff, 0x00, 0xfe, 0x01],
+            },
+        ];
+
+        // 1. Arrow function transforms JSON using ctx and preserves raw binary file.
+        let script = r#"
+            (files, ctx) => {
+                if (typeof fetch !== 'undefined' || typeof process !== 'undefined' || typeof require !== 'undefined') {
+                    throw new Error('sandbox leaked host globals');
+                }
+                return files.map(f =>
+                    f.path === 'config.json'
+                        ? { path: f.path, text: JSON.stringify({ version: ctx.version, branch: ctx.branch, short_sha: ctx.short_sha }) }
+                        : { path: f.path, bytes: f.bytes }
+                );
+            }
+        "#;
+        let out = apply_with_context(
+            files.clone(),
+            &[TransformStep::Js {
+                script: script.into(),
+                timeout_ms: Some(1_000),
+            }],
+            &ctx,
+            "v1.5.0",
+        )
+        .expect("js transform succeeded");
+        assert_eq!(out.len(), 2);
+        let cfg: serde_json::Value = serde_json::from_slice(&out[0].bytes).expect("valid json");
+        assert_eq!(cfg["version"], "v1.5.0");
+        assert_eq!(cfg["branch"], "main");
+        assert_eq!(cfg["short_sha"], "abcdef1");
+        assert_eq!(out[1].bytes, vec![0xff, 0x00, 0xfe, 0x01]);
+
+        // 2. Named `function transform(files, ctx)` syntax also works.
+        let named = apply_with_context(
+            files.clone(),
+            &[TransformStep::Js {
+                script: "function transform(files, ctx) { return [{ path: 'version.txt', text: ctx.version }]; }".into(),
+                timeout_ms: Some(1_000),
+            }],
+            &ctx,
+            "v1.5.0",
+        )
+        .expect("named transform");
+        assert_eq!(named[0].path, "version.txt");
+        assert_eq!(named[0].bytes, b"v1.5.0");
+
+        // 3. Infinite loop is aborted by the QuickJS interrupt handler timeout.
+        let timeout_err = apply_with_context(
+            files.clone(),
+            &[TransformStep::Js {
+                script: "(files, ctx) => { while (true) {} }".into(),
+                timeout_ms: Some(50),
+            }],
+            &ctx,
+            "v1.5.0",
+        )
+        .expect_err("infinite loop must be interrupted");
+        assert!(
+            timeout_err.contains("js transform execute error"),
+            "unexpected error: {timeout_err}"
+        );
+
+        // 4. Path traversal in JS output is rejected by Rust sanitize_rel_path.
+        let trav_err = apply_with_context(
+            files,
+            &[TransformStep::Js {
+                script: "(files, ctx) => [{ path: '../evil.txt', text: 'nope' }]".into(),
+                timeout_ms: Some(1_000),
+            }],
+            &ctx,
+            "v1.5.0",
+        )
+        .expect_err("traversal must be rejected");
+        assert!(trav_err.contains("traversal"), "unexpected: {trav_err}");
     }
 }
