@@ -282,7 +282,19 @@ pub async fn sync<A: ArtifactSource, S: ObjectStore>(
     bucket: Bucket<'_>,
     job: &Job,
 ) -> Result<SyncReport, String> {
-    let mut files = source.files(&job.image, &job.digest).await?;
+    let raw_files = source.files(&job.image, &job.digest).await?;
+    let mut files = if job.transforms.is_empty() {
+        raw_files
+    } else {
+        let transforms = job.transforms.clone();
+        let trigger = job.trigger.clone();
+        let version = job.version.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::transform::apply_with_context(raw_files, &transforms, &trigger, &version)
+        })
+        .await
+        .map_err(|e| format!("transform task failed: {e}"))??
+    };
     validate_files(&files)?;
     // Assets first, pages last; stable order otherwise.
     files.sort_by(|a, b| (is_html(&a.path), &a.path).cmp(&(is_html(&b.path), &b.path)));

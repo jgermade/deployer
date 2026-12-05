@@ -18,6 +18,7 @@ fn job() -> Job {
         image: "ghcr.io/owner/website".into(),
         digest: format!("sha256:{}", "b".repeat(64)),
         trigger: deployer_targets::TriggerContext::default(),
+        transforms: Vec::new(),
     }
 }
 
@@ -62,6 +63,7 @@ struct FakeStore {
     existing: Vec<String>,
     fail_put: Option<String>,
     ops: Mutex<Vec<Op>>,
+    bodies: Mutex<std::collections::HashMap<String, Vec<u8>>>,
 }
 
 impl FakeStore {
@@ -109,6 +111,10 @@ impl ObjectStore for FakeStore {
         if self.fail_put.as_deref() == Some(object.key) {
             return Err("access denied".into());
         }
+        self.bodies
+            .lock()
+            .expect("lock")
+            .insert(object.key.to_owned(), object.bytes.to_vec());
         self.ops.lock().expect("lock").push(Op::Put {
             key: object.key.into(),
             content_type: object.content_type.into(),
@@ -384,4 +390,67 @@ fn content_types() {
     assert_eq!(content_type("font.woff2"), "font/woff2");
     assert_eq!(content_type("LICENSE"), "application/octet-stream");
     assert_eq!(content_type("archive.tar.gz"), "application/octet-stream");
+}
+
+#[tokio::test]
+async fn sync_applies_subdir_rename_and_js_transforms_with_trigger_context_before_upload() {
+    let source = FakeSource(Ok(vec![
+        ArtifactFile {
+            path: "README.md".into(),
+            bytes: b"ignored outside dist".to_vec(),
+        },
+        ArtifactFile {
+            path: "dist/home.html".into(),
+            bytes: b"<h1>hi</h1>".to_vec(),
+        },
+        ArtifactFile {
+            path: "dist/config.json".into(),
+            bytes: b"{}".to_vec(),
+        },
+    ]));
+    let store = FakeStore::default();
+    let mut j = job();
+    j.version = "v2.0.0".into();
+    j.trigger = deployer_targets::TriggerContext {
+        kind: "github_release".into(),
+        tag: Some("v2.0.0".into()),
+        branch: Some("main".into()),
+        sha: Some("1234567890abcdef".into()),
+        repo: Some("owner/website".into()),
+    };
+    j.transforms = vec![
+        deployer_targets::TransformStep::Subdir {
+            path: "dist".into(),
+        },
+        deployer_targets::TransformStep::Rename {
+            from: "home.html".into(),
+            to: "index.html".into(),
+        },
+        deployer_targets::TransformStep::Js {
+            script: r#"(files, ctx) => files.map(f => f.path === "config.json" ? { path: f.path, text: JSON.stringify({ version: ctx.version, branch: ctx.branch, sha: ctx.short_sha }) } : f)"#.into(),
+            timeout_ms: Some(1_000),
+        },
+    ];
+
+    let report = s3::sync(
+        &source,
+        &store,
+        Bucket {
+            bucket: "www.example.com",
+            prefix: None,
+            region: Some("eu-west-1"),
+            cloudfront_distribution_id: None,
+        },
+        &j,
+    )
+    .await
+    .expect("s3 sync with transforms");
+
+    assert_eq!(report.uploaded, vec!["config.json", "index.html"]);
+    let bodies = store.bodies.lock().expect("lock");
+    let cfg_bytes = bodies.get("config.json").expect("config.json uploaded");
+    assert_eq!(
+        std::str::from_utf8(cfg_bytes).expect("utf8"),
+        r#"{"version":"v2.0.0","branch":"main","sha":"1234567"}"#
+    );
 }

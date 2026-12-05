@@ -23,6 +23,7 @@ use std::time::Duration;
 use deployer_config::Target;
 
 pub use s3::{ArtifactSource, AwsObjectStore, ObjectStore, OciArtifactSource, Unavailable};
+pub use transform::TransformStep;
 
 /// Validated trigger metadata captured in Stage 01 (Trigger) and propagated
 /// through Stage 02 (Fetch), Stage 03 (Transform), and Stage 04 (Delivery).
@@ -115,6 +116,8 @@ pub struct Job {
     pub digest: String,
     /// Structured metadata from Stage 01 (Trigger) for downstream stages.
     pub trigger: TriggerContext,
+    /// Ordered Stage 03 (Transform) steps to run before file delivery.
+    pub transforms: Vec<TransformStep>,
 }
 
 impl Job {
