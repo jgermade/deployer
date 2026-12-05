@@ -1,0 +1,394 @@
+//! Overlays UI-managed configuration stored in SQLite (`managed_projects`,
+//! `managed_targets`, and `integration:github`) on top of the base YAML
+//! [`Config`], so changes made in the admin SPA take effect immediately
+//! without editing `config.yaml` or restarting the server.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+
+use deployer_config::{
+    AllowRule, Artifact, Config, CosignIdentity, Environment, GitHubAppConfig,
+    GitHubDeploymentRule, Name, Project, Target, VersionPattern,
+};
+use deployer_store::{ManagedProjectRecord, ManagedTargetRecord, Store};
+use serde_json::Value;
+
+const DEFAULT_VERSION_PATTERN: &str = r"^v\d+\.\d+\.\d+$";
+const DEFAULT_COSIGN_ISSUER: &str = "https://token.actions.githubusercontent.com";
+const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
+
+/// Result of applying the SQLite UI-managed overlay on top of a base YAML config.
+pub(crate) struct EffectiveOverlay {
+    pub config: Config,
+    pub github_webhook_secret: Option<Vec<u8>>,
+}
+
+/// Builds the effective runtime [`Config`] and optional UI-configured GitHub
+/// webhook secret from `base` + current SQLite state.
+///
+/// Invalid or incomplete UI drafts are logged and skipped rather than failing
+/// startup or reload, preserving the base YAML configuration.
+pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveOverlay {
+    let mut cfg = base.clone();
+
+    // 1. GitHub App integration overlay (webhook secret + metadata).
+    let github_webhook_secret = apply_github_overlay(&mut cfg, store);
+
+    // 2. Managed targets lookup map.
+    let targets = load_managed_targets(store);
+
+    // 3. Managed projects overlay (4-stage JSON -> typed deployer_config::Project).
+    if let Ok(managed_projects) = store.list_managed_projects() {
+        let default_aud = cfg
+            .admin
+            .as_ref()
+            .map(|a| a.public_url.clone())
+            .unwrap_or_else(|| "https://deployer.local".to_owned());
+
+        for rec in managed_projects {
+            if let Some((name, project)) =
+                convert_managed_project(&rec, &cfg, &targets, &default_aud)
+            {
+                cfg.projects.insert(name, project);
+            }
+        }
+    }
+
+    EffectiveOverlay {
+        config: cfg,
+        github_webhook_secret,
+    }
+}
+
+fn apply_github_overlay(cfg: &mut Config, store: &Store) -> Option<Vec<u8>> {
+    let raw = store.get_admin_setting("github").ok().flatten()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    let secret = val
+        .get("webhook_secret")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.as_bytes().to_vec());
+
+    if secret.is_some() {
+        match cfg.github.as_mut() {
+            Some(gh) => {
+                if gh.webhook_secret_env.is_none() {
+                    gh.webhook_secret_env = Some("__UI_MANAGED__".to_owned());
+                }
+            }
+            None => {
+                let app_id = val.get("app_id").and_then(Value::as_u64).unwrap_or(0);
+                let installation_id = val
+                    .get("installation_id")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let api_base = val
+                    .get("api_base")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(DEFAULT_GITHUB_API_BASE)
+                    .to_owned();
+                cfg.github = Some(GitHubAppConfig {
+                    app_id,
+                    installation_id,
+                    private_key_path: PathBuf::from("/unused-ui-github.pem"),
+                    api_base,
+                    webhook_secret_env: Some("__UI_MANAGED__".to_owned()),
+                });
+            }
+        }
+    }
+
+    secret
+}
+
+fn load_managed_targets(store: &Store) -> HashMap<String, Target> {
+    let mut map = HashMap::new();
+    let Ok(records) = store.list_managed_targets() else {
+        return map;
+    };
+    for rec in records {
+        if let Some(target) = convert_managed_target(&rec) {
+            map.insert(rec.name, target);
+        }
+    }
+    map
+}
+
+fn convert_managed_target(rec: &ManagedTargetRecord) -> Option<Target> {
+    let mut val: Value = serde_json::from_str(&rec.config_json).ok()?;
+    let obj = val.as_object_mut()?;
+    obj.insert("type".to_owned(), Value::String(rec.kind.clone()));
+
+    // Normalize string command into argv array if the UI saved a whitespace-split string.
+    if matches!(rec.kind.as_str(), "ssh" | "script")
+        && let Some(cmd_str) = obj
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    {
+        let argv: Vec<Value> = cmd_str
+            .split_whitespace()
+            .map(|w| Value::String(w.to_owned()))
+            .collect();
+        obj.insert("command".to_owned(), Value::Array(argv));
+    }
+
+    match serde_json::from_value::<Target>(val) {
+        Ok(target) => Some(target),
+        Err(e) => {
+            tracing::warn!(
+                target = %rec.name,
+                kind = %rec.kind,
+                error = %e,
+                "skipping UI-managed target that does not match runtime schema"
+            );
+            None
+        }
+    }
+}
+
+fn convert_managed_project(
+    rec: &ManagedProjectRecord,
+    cfg: &Config,
+    targets: &HashMap<String, Target>,
+    default_aud: &str,
+) -> Option<(Name, Project)> {
+    let project_name = match Name::try_from(rec.name.clone()) {
+        Ok(n) => n,
+        Err(e) => {
+            tracing::warn!(project = %rec.name, error = %e, "skipping UI-managed project with invalid name");
+            return None;
+        }
+    };
+    let val: Value = serde_json::from_str(&rec.config_json).ok()?;
+
+    // 1. Primary Fetch -> Artifact.
+    let fetch = val
+        .get("fetches")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .or_else(|| val.get("fetch"))
+        .unwrap_or(&val);
+
+    let image = fetch
+        .get("image")
+        .or_else(|| val.get("image"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+
+    let pat_str = fetch
+        .get("version_pattern")
+        .or_else(|| val.get("version_pattern"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_VERSION_PATTERN);
+    let version_pattern = match VersionPattern::try_from(pat_str.to_owned()) {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!(project = %rec.name, error = %e, "skipping UI-managed project with invalid version_pattern");
+            return None;
+        }
+    };
+
+    let cosign_val = fetch.get("cosign").or_else(|| val.get("cosign"));
+    let cosign_identity = cosign_val
+        .and_then(|c| c.get("identity"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned();
+    let cosign_issuer = cosign_val
+        .and_then(|c| c.get("issuer"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_COSIGN_ISSUER)
+        .to_owned();
+
+    // 2. Triggers -> OIDC AllowRules + GitHubDeploymentRules + github_repo.
+    let trigger_list = extract_triggers(&val);
+    let mut allow_rules = Vec::new();
+    let mut gh_rules = Vec::new();
+    let mut github_repo: Option<String> = None;
+
+    for t in &trigger_list {
+        let kind = t.get("kind").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "oidc" => {
+                let issuer_raw = t
+                    .get("issuer")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("github");
+                let sub = t
+                    .get("sub")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let (Ok(issuer_name), Some(sub_val)) =
+                    (Name::try_from(issuer_raw.to_owned()), sub)
+                    && cfg.issuers.contains_key(&issuer_name)
+                {
+                    let audience = t
+                        .get("audience")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(default_aud)
+                        .to_owned();
+                    let mut claims = BTreeMap::new();
+                    claims.insert("sub".to_owned(), sub_val.to_owned());
+                    allow_rules.push(AllowRule {
+                        issuer: issuer_name,
+                        audience,
+                        claims,
+                    });
+                }
+            }
+            "github_release" | "github_deployment" => {
+                if let Some(repo) = t
+                    .get("github_repo")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    github_repo = Some(repo.to_owned());
+                }
+                let creators: Vec<String> = t
+                    .get("creators")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let ref_pattern = t
+                    .get("ref_pattern")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|p| VersionPattern::try_from(p.to_owned()).ok());
+                gh_rules.push(GitHubDeploymentRule {
+                    creators,
+                    ref_pattern,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    // 3. Deliveries -> Environments.
+    let mut environments = BTreeMap::new();
+    for (env_raw, target_name) in extract_deliveries(&val) {
+        let Ok(env_name) = Name::try_from(env_raw.clone()) else {
+            continue;
+        };
+        let Some(target) = targets.get(&target_name).cloned() else {
+            tracing::warn!(
+                project = %rec.name,
+                environment = %env_raw,
+                target = %target_name,
+                "UI-managed deploy references unknown or invalid target"
+            );
+            continue;
+        };
+        environments.insert(
+            env_name,
+            Environment {
+                allow: allow_rules.clone(),
+                github_environment: None,
+                allow_github_deployments: gh_rules.clone(),
+                target,
+            },
+        );
+    }
+
+    if environments.is_empty() {
+        return None;
+    }
+
+    Some((
+        project_name,
+        Project {
+            artifact: Artifact {
+                image,
+                version_pattern,
+                cosign: CosignIdentity {
+                    identity: cosign_identity,
+                    issuer: cosign_issuer,
+                },
+            },
+            github_repo,
+            environments,
+        },
+    ))
+}
+
+fn extract_triggers(val: &Value) -> Vec<Value> {
+    if let Some(arr) = val.get("triggers").and_then(Value::as_array) {
+        return arr.clone();
+    }
+    if let Some(single) = val.get("trigger") {
+        return vec![single.clone()];
+    }
+    if let Some(envs) = val.get("environments").and_then(Value::as_array) {
+        return envs
+            .iter()
+            .filter_map(|e| e.get("trigger_sub").and_then(Value::as_str))
+            .map(|sub| {
+                serde_json::json!({
+                    "kind": "oidc",
+                    "issuer": "github",
+                    "sub": sub,
+                })
+            })
+            .collect();
+    }
+    Vec::new()
+}
+
+fn extract_deliveries(val: &Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if let Some(arr) = val.get("deliveries").and_then(Value::as_array) {
+        for item in arr {
+            if let (Some(env), Some(tgt)) = (
+                item.get("environment").and_then(Value::as_str),
+                item.get("target").and_then(Value::as_str),
+            ) {
+                out.push((env.trim().to_owned(), tgt.trim().to_owned()));
+            }
+        }
+        return out;
+    }
+    if let Some(single) = val.get("delivery")
+        && let (Some(env), Some(tgt)) = (
+            single.get("environment").and_then(Value::as_str),
+            single.get("target").and_then(Value::as_str),
+        )
+    {
+        out.push((env.trim().to_owned(), tgt.trim().to_owned()));
+        return out;
+    }
+    if let Some(envs) = val.get("environments").and_then(Value::as_array) {
+        for item in envs {
+            if let (Some(env), Some(tgt)) = (
+                item.get("name").and_then(Value::as_str),
+                item.get("target").and_then(Value::as_str),
+            ) {
+                out.push((env.trim().to_owned(), tgt.trim().to_owned()));
+            }
+        }
+    }
+    out
+}
