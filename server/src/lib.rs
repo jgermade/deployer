@@ -21,7 +21,7 @@ use deployer_oidc::{JwksFetcher, TokenVerifier};
 use deployer_store::Store;
 
 pub use api::router;
-pub use deployer_targets::{Job, TargetRunner, TriggerContext};
+pub use deployer_targets::{Job, TargetRunner, TransformStep, TriggerContext};
 pub use github::{
     DeploymentReporter, DeploymentState, DeploymentTarget, GitHubReporter, NoopReporter,
     OptionalGitHubReporter,
@@ -58,6 +58,7 @@ pub struct App<B: Backends> {
     pub(crate) admin: Option<admin::AdminState>,
     pub(crate) github_webhook_secret: Option<Vec<u8>>,
     ui_github_webhook_secret: RwLock<Option<Vec<u8>>>,
+    managed_transforms: RwLock<HashMap<String, Vec<TransformStep>>>,
     pub(crate) rate_limiter: RateLimiter,
     pub(crate) rate_limits: RateLimits,
     pub(crate) started_at: Instant,
@@ -100,6 +101,7 @@ impl<B: Backends> App<B> {
             admin,
             github_webhook_secret: None,
             ui_github_webhook_secret: RwLock::new(effective.github_webhook_secret),
+            managed_transforms: RwLock::new(effective.transforms),
             rate_limiter: RateLimiter::new(),
             rate_limits: RateLimits::default(),
             started_at: Instant::now(),
@@ -115,6 +117,16 @@ impl<B: Backends> App<B> {
     /// Returns a snapshot of the base YAML configuration without the UI overlay.
     pub(crate) fn base_config(&self) -> Arc<Config> {
         Arc::clone(&self.base_config.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Returns the Stage 03 transform steps configured for `project`, if any.
+    pub(crate) fn transforms_for(&self, project: &str) -> Vec<TransformStep> {
+        self.managed_transforms
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(project)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Rebuilds the effective runtime config by overlaying SQLite UI-managed
@@ -133,6 +145,10 @@ impl<B: Backends> App<B> {
             .ui_github_webhook_secret
             .write()
             .unwrap_or_else(|e| e.into_inner()) = effective.github_webhook_secret;
+        *self
+            .managed_transforms
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = effective.transforms;
     }
 
     /// Returns the active GitHub webhook HMAC secret, preferring a secret saved
@@ -178,6 +194,10 @@ impl<B: Backends> App<B> {
             .ui_github_webhook_secret
             .write()
             .unwrap_or_else(|e| e.into_inner()) = effective.github_webhook_secret;
+        *self
+            .managed_transforms
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = effective.transforms;
         Ok(())
     }
 

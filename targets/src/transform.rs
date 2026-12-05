@@ -24,6 +24,8 @@ pub enum TransformStep {
     Subdir { path: String },
     /// Strip a leading directory prefix from every entry path.
     StripPrefix { prefix: String },
+    /// Rename/move a single file path inside the artifact tree.
+    Rename { from: String, to: String },
     /// Extract any `.tar` file in the input set, stripping up to
     /// `strip_components` leading path segments.
     ExtractTar { strip_components: u8 },
@@ -64,6 +66,11 @@ pub fn apply_with_context(
                 let rendered = ctx.render_template(prefix, version);
                 apply_strip_prefix(files, &rendered)?
             }
+            TransformStep::Rename { from, to } => {
+                let rendered_from = ctx.render_template(from, version);
+                let rendered_to = ctx.render_template(to, version);
+                apply_rename(files, &rendered_from, &rendered_to)?
+            }
             TransformStep::ExtractTar { strip_components } => {
                 apply_extract_tar(files, *strip_components)?
             }
@@ -74,6 +81,24 @@ pub fn apply_with_context(
         enforce_limits(&files)?;
     }
     Ok(files)
+}
+
+fn apply_rename(
+    files: Vec<ArtifactFile>,
+    from: &str,
+    to: &str,
+) -> Result<Vec<ArtifactFile>, String> {
+    let norm_from = sanitize_rel_path(from)?;
+    let norm_to = sanitize_rel_path(to)?;
+    Ok(files
+        .into_iter()
+        .map(|mut f| {
+            if f.path == norm_from {
+                f.path = norm_to.clone();
+            }
+            f
+        })
+        .collect())
 }
 
 fn enforce_limits(files: &[ArtifactFile]) -> Result<(), String> {

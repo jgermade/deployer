@@ -11,6 +11,7 @@ use deployer_config::{
     GitHubDeploymentRule, Name, Project, Target, VersionPattern,
 };
 use deployer_store::{ManagedProjectRecord, ManagedTargetRecord, Store};
+use deployer_targets::TransformStep;
 use serde_json::Value;
 
 const DEFAULT_VERSION_PATTERN: &str = r"^v\d+\.\d+\.\d+$";
@@ -21,6 +22,7 @@ const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
 pub(crate) struct EffectiveOverlay {
     pub config: Config,
     pub github_webhook_secret: Option<Vec<u8>>,
+    pub transforms: HashMap<String, Vec<TransformStep>>,
 }
 
 /// Builds the effective runtime [`Config`] and optional UI-configured GitHub
@@ -37,7 +39,8 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
     // 2. Managed targets lookup map.
     let targets = load_managed_targets(store);
 
-    // 3. Managed projects overlay (4-stage JSON -> typed deployer_config::Project).
+    // 3. Managed projects overlay (4-stage JSON -> typed deployer_config::Project + transforms).
+    let mut transforms = HashMap::new();
     if let Ok(managed_projects) = store.list_managed_projects() {
         let default_aud = cfg
             .admin
@@ -46,6 +49,12 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
             .unwrap_or_else(|| "https://deployer.local".to_owned());
 
         for rec in managed_projects {
+            if let Ok(val) = serde_json::from_str::<Value>(&rec.config_json) {
+                let steps = extract_transforms(&val);
+                if !steps.is_empty() {
+                    transforms.insert(rec.name.clone(), steps);
+                }
+            }
             if let Some((name, project)) =
                 convert_managed_project(&rec, &cfg, &targets, &default_aud)
             {
@@ -57,7 +66,78 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
     EffectiveOverlay {
         config: cfg,
         github_webhook_secret,
+        transforms,
     }
+}
+
+fn extract_transforms(val: &Value) -> Vec<TransformStep> {
+    let list = val
+        .get("transforms")
+        .and_then(Value::as_array)
+        .or_else(|| val.get("transform").and_then(Value::as_array));
+    let Some(arr) = list else {
+        return Vec::new();
+    };
+    let mut steps = Vec::new();
+    for item in arr {
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "subdir" => {
+                if let Some(path) = item.get("path").and_then(Value::as_str)
+                    && !path.trim().is_empty()
+                {
+                    steps.push(TransformStep::Subdir {
+                        path: path.trim().to_owned(),
+                    });
+                }
+            }
+            "strip_prefix" => {
+                if let Some(prefix) = item.get("prefix").and_then(Value::as_str)
+                    && !prefix.trim().is_empty()
+                {
+                    steps.push(TransformStep::StripPrefix {
+                        prefix: prefix.trim().to_owned(),
+                    });
+                }
+            }
+            "rename" => {
+                if let (Some(from), Some(to)) = (
+                    item.get("from").and_then(Value::as_str),
+                    item.get("to").and_then(Value::as_str),
+                ) && !from.trim().is_empty()
+                    && !to.trim().is_empty()
+                {
+                    steps.push(TransformStep::Rename {
+                        from: from.trim().to_owned(),
+                        to: to.trim().to_owned(),
+                    });
+                }
+            }
+            "extract_tar" => {
+                let strip = item
+                    .get("strip_components")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u8::try_from(n).ok())
+                    .unwrap_or(0);
+                steps.push(TransformStep::ExtractTar {
+                    strip_components: strip,
+                });
+            }
+            "js" => {
+                if let Some(script) = item.get("script").and_then(Value::as_str)
+                    && !script.trim().is_empty()
+                {
+                    let timeout_ms = item.get("timeout_ms").and_then(Value::as_u64);
+                    steps.push(TransformStep::Js {
+                        script: script.to_owned(),
+                        timeout_ms,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    steps
 }
 
 fn apply_github_overlay(cfg: &mut Config, store: &Store) -> Option<Vec<u8>> {

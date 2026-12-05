@@ -261,6 +261,7 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), Str
         image: image.clone(),
         digest: digest.to_string(),
         trigger: deploy.trigger.clone(),
+        transforms: app.transforms_for(&deploy.project),
     };
     app.runner.run(&environment.target, &job).await
 }

@@ -25,6 +25,7 @@ fn job() -> Job {
             sha: Some("deadbeef1234567".into()),
             repo: Some("owner/app".into()),
         },
+        transforms: Vec::new(),
     }
 }
 

@@ -2191,7 +2191,10 @@ async fn ui_managed_deploy_target_and_github_secret_work_live_without_yaml_edits
                         }
                     }
                 ],
-                "transforms": [],
+                "transforms": [
+                    { "type": "subdir", "path": "dist" },
+                    { "type": "js", "script": "(f, c) => f", "timeout_ms": 1500 }
+                ],
                 "deliveries": [
                     { "environment": "staging", "target": "ui-runner" }
                 ]
@@ -2246,6 +2249,24 @@ async fn ui_managed_deploy_target_and_github_secret_work_live_without_yaml_edits
         h.app.store.get(d_id).expect("get").expect("row").status,
         Status::Succeeded
     );
+    {
+        let jobs = h.app.runner.jobs.lock().expect("lock");
+        let ran = jobs.iter().find(|j| j.deploy_id == d_id).expect("ran job");
+        assert_eq!(ran.transforms.len(), 2);
+        assert_eq!(
+            ran.transforms[0],
+            deployer::TransformStep::Subdir {
+                path: "dist".into()
+            }
+        );
+        assert_eq!(
+            ran.transforms[1],
+            deployer::TransformStep::Js {
+                script: "(f, c) => f".into(),
+                timeout_ms: Some(1500),
+            }
+        );
+    }
 
     // 5. GitHub release webhook signed with UI-saved secret triggers ui-service immediately.
     let rel_body = serde_json::to_vec(&json!({
