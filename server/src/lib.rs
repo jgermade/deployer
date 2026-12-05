@@ -21,7 +21,7 @@ use deployer_oidc::{JwksFetcher, TokenVerifier};
 use deployer_store::Store;
 
 pub use api::router;
-pub use deployer_targets::{Job, TargetRunner, TransformStep, TriggerContext};
+pub use deployer_targets::{FetchSource, Job, TargetRunner, TransformStep, TriggerContext};
 pub use github::{
     DeploymentReporter, DeploymentState, DeploymentTarget, GitHubReporter, NoopReporter,
     OptionalGitHubReporter,
@@ -60,6 +60,7 @@ pub struct App<B: Backends> {
     ui_github_webhook_secret: RwLock<Option<Vec<u8>>>,
     managed_transforms: RwLock<HashMap<String, Vec<TransformStep>>>,
     managed_ssh_identities: RwLock<HashMap<(String, String), std::path::PathBuf>>,
+    managed_fetches: RwLock<HashMap<String, FetchSource>>,
     pub(crate) rate_limiter: RateLimiter,
     pub(crate) rate_limits: RateLimits,
     pub(crate) started_at: Instant,
@@ -104,6 +105,7 @@ impl<B: Backends> App<B> {
             ui_github_webhook_secret: RwLock::new(effective.github_webhook_secret),
             managed_transforms: RwLock::new(effective.transforms),
             managed_ssh_identities: RwLock::new(effective.ssh_identities),
+            managed_fetches: RwLock::new(effective.fetches),
             rate_limiter: RateLimiter::new(),
             rate_limits: RateLimits::default(),
             started_at: Instant::now(),
@@ -144,6 +146,15 @@ impl<B: Backends> App<B> {
             .cloned()
     }
 
+    /// Returns the optional Stage 02 fetch source override for `project`.
+    pub(crate) fn fetch_for(&self, project: &str) -> Option<FetchSource> {
+        self.managed_fetches
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(project)
+            .cloned()
+    }
+
     /// Rebuilds the effective runtime config by overlaying SQLite UI-managed
     /// targets, deploys, and GitHub webhook secret on top of `base_config`.
     pub(crate) async fn sync_managed_overlay(&self) {
@@ -168,6 +179,10 @@ impl<B: Backends> App<B> {
             .managed_ssh_identities
             .write()
             .unwrap_or_else(|e| e.into_inner()) = effective.ssh_identities;
+        *self
+            .managed_fetches
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = effective.fetches;
     }
 
     /// Returns the active GitHub webhook HMAC secret, preferring a secret saved
@@ -221,6 +236,10 @@ impl<B: Backends> App<B> {
             .managed_ssh_identities
             .write()
             .unwrap_or_else(|e| e.into_inner()) = effective.ssh_identities;
+        *self
+            .managed_fetches
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = effective.fetches;
         Ok(())
     }
 

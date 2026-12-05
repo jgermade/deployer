@@ -11,7 +11,7 @@ use deployer_config::{
     GitHubDeploymentRule, Name, Project, Target, VersionPattern,
 };
 use deployer_store::{ManagedProjectRecord, ManagedTargetRecord, Store};
-use deployer_targets::TransformStep;
+use deployer_targets::{FetchSource, TransformStep};
 use serde_json::Value;
 
 const DEFAULT_VERSION_PATTERN: &str = r"^v\d+\.\d+\.\d+$";
@@ -24,6 +24,7 @@ pub(crate) struct EffectiveOverlay {
     pub github_webhook_secret: Option<Vec<u8>>,
     pub transforms: HashMap<String, Vec<TransformStep>>,
     pub ssh_identities: HashMap<(String, String), PathBuf>,
+    pub fetches: HashMap<String, FetchSource>,
 }
 
 /// Builds the effective runtime [`Config`] and optional UI-configured GitHub
@@ -40,9 +41,10 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
     // 2. Managed targets lookup map (including optional SSH private key paths).
     let (targets, target_ssh_keys) = load_managed_targets(store);
 
-    // 3. Managed projects overlay (4-stage JSON -> typed deployer_config::Project + transforms + SSH keys).
+    // 3. Managed projects overlay (4-stage JSON -> typed deployer_config::Project + transforms + fetches + SSH keys).
     let mut transforms = HashMap::new();
     let mut ssh_identities = HashMap::new();
+    let mut fetches = HashMap::new();
     if let Ok(managed_projects) = store.list_managed_projects() {
         let default_aud = cfg
             .admin
@@ -55,6 +57,9 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
                 let steps = extract_transforms(&val);
                 if !steps.is_empty() {
                     transforms.insert(rec.name.clone(), steps);
+                }
+                if let Some(fetch_src) = extract_fetch_source(&val) {
+                    fetches.insert(rec.name.clone(), fetch_src);
                 }
                 for (env_raw, target_name) in extract_deliveries(&val) {
                     if let Some(key_path) = target_ssh_keys.get(&target_name) {
@@ -75,6 +80,72 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
         github_webhook_secret,
         transforms,
         ssh_identities,
+        fetches,
+    }
+}
+
+fn extract_fetch_source(val: &Value) -> Option<FetchSource> {
+    let primary = val
+        .get("fetches")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .or_else(|| val.get("fetch"))?;
+    let source = primary
+        .get("source")
+        .and_then(Value::as_str)
+        .unwrap_or("oci");
+    let expected_sha256 = primary
+        .get("sha256")
+        .or_else(|| primary.get("expected_sha256"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    match source {
+        "https" => {
+            let url_template = primary
+                .get("url")
+                .or_else(|| primary.get("image"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_owned();
+            Some(FetchSource::Https {
+                url_template,
+                expected_sha256,
+            })
+        }
+        "github_release" => {
+            let repo = primary
+                .get("repo")
+                .or_else(|| primary.get("image"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_owned();
+            let asset_template = primary
+                .get("asset")
+                .or_else(|| primary.get("asset_template"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("release-{{version}}.tar.gz")
+                .to_owned();
+            let base_url = primary
+                .get("base_url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            Some(FetchSource::GitHubRelease {
+                repo,
+                asset_template,
+                base_url,
+                expected_sha256,
+            })
+        }
+        _ => None,
     }
 }
 

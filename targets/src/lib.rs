@@ -6,6 +6,7 @@
 //! [`process`], with an argument list and a scrubbed environment, never a shell.
 
 mod compose;
+pub mod fetch;
 mod helm;
 pub mod js_transform;
 mod kubernetes;
@@ -22,6 +23,7 @@ use std::time::Duration;
 
 use deployer_config::Target;
 
+pub use fetch::FetchSource;
 pub use s3::{ArtifactSource, AwsObjectStore, ObjectStore, OciArtifactSource, Unavailable};
 pub use transform::TransformStep;
 
@@ -120,6 +122,8 @@ pub struct Job {
     pub transforms: Vec<TransformStep>,
     /// Optional absolute path to a dedicated SSH private key (`-i <path> -o IdentitiesOnly=yes`).
     pub ssh_identity_file: Option<PathBuf>,
+    /// Optional Stage 02 (Fetch) source override (HTTPS archive or GitHub Release asset).
+    pub fetch: Option<FetchSource>,
 }
 
 impl Job {

@@ -263,6 +263,7 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), Str
         trigger: deploy.trigger.clone(),
         transforms: app.transforms_for(&deploy.project),
         ssh_identity_file: app.ssh_identity_for(&deploy.project, &deploy.environment),
+        fetch: app.fetch_for(&deploy.project),
     };
     app.runner.run(&environment.target, &job).await
 }

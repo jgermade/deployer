@@ -20,6 +20,7 @@ fn job() -> Job {
         trigger: deployer_targets::TriggerContext::default(),
         transforms: Vec::new(),
         ssh_identity_file: None,
+        fetch: None,
     }
 }
 
@@ -454,4 +455,119 @@ async fn sync_applies_subdir_rename_and_js_transforms_with_trigger_context_befor
         std::str::from_utf8(cfg_bytes).expect("utf8"),
         r#"{"version":"v2.0.0","branch":"main","sha":"1234567"}"#
     );
+}
+
+#[tokio::test]
+async fn sync_fetches_github_release_zip_verifies_sha256_transforms_and_delivers() {
+    use std::io::Write as _;
+
+    use axum::Router;
+    use axum::routing::get;
+    use sha2::{Digest as _, Sha256};
+
+    // Build a real .zip release bundle in memory.
+    let mut zip_buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut zip_buf);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zw.start_file("release/index.html", opts).expect("start");
+        zw.write_all(b"<h1>hello</h1>").expect("write");
+        zw.start_file("release/meta.json", opts).expect("start");
+        zw.write_all(b"{}").expect("write");
+        zw.finish().expect("finish zip");
+    }
+    let zip_bytes = zip_buf.into_inner();
+    let expected_sha = format!("sha256:{}", hex::encode(Sha256::digest(&zip_bytes)));
+
+    let served = zip_bytes.clone();
+    let app = Router::new().route(
+        "/acme/site/releases/download/v2.1.0/site-v2.1.0.zip",
+        get(move || {
+            let body = served.clone();
+            async move { body }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let store = FakeStore::default();
+    let mut j = job();
+    j.version = "v2.1.0".into();
+    j.trigger = deployer_targets::TriggerContext {
+        kind: "github_release".into(),
+        tag: Some("v2.1.0".into()),
+        branch: Some("main".into()),
+        sha: Some("deadbeef9999".into()),
+        repo: Some("acme/site".into()),
+    };
+    j.fetch = Some(deployer_targets::FetchSource::GitHubRelease {
+        repo: "acme/site".into(),
+        asset_template: "site-{{version}}.zip".into(),
+        base_url: Some(format!("http://{addr}")),
+        expected_sha256: Some(expected_sha),
+    });
+    j.transforms = vec![
+        deployer_targets::TransformStep::ExtractZip {
+            strip_components: 1,
+        },
+        deployer_targets::TransformStep::Js {
+            script: r#"(files, ctx) => files.map(f => f.path === "meta.json" ? { path: f.path, text: JSON.stringify({ tag: ctx.tag, sha: ctx.short_sha }) } : f)"#.into(),
+            timeout_ms: Some(1_000),
+        },
+    ];
+
+    let report = s3::sync(
+        &deployer_targets::Unavailable,
+        &store,
+        Bucket {
+            bucket: "www.example.com",
+            prefix: None,
+            region: Some("eu-west-1"),
+            cloudfront_distribution_id: None,
+        },
+        &j,
+    )
+    .await
+    .expect("full 4-stage fetch -> transform -> s3 delivery");
+    assert_eq!(report.uploaded, vec!["meta.json", "index.html"]);
+    {
+        let bodies = store.bodies.lock().expect("lock");
+        assert_eq!(
+            std::str::from_utf8(bodies.get("meta.json").expect("meta")).expect("utf8"),
+            r#"{"tag":"v2.1.0","sha":"deadbee"}"#
+        );
+    }
+
+    // Tampered SHA-256 must fail before any transform or S3 upload.
+    j.fetch = Some(deployer_targets::FetchSource::GitHubRelease {
+        repo: "acme/site".into(),
+        asset_template: "site-{{version}}.zip".into(),
+        base_url: Some(format!("http://{addr}")),
+        expected_sha256: Some(
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000".into(),
+        ),
+    });
+    let err = s3::sync(
+        &deployer_targets::Unavailable,
+        &FakeStore::default(),
+        Bucket {
+            bucket: "www.example.com",
+            prefix: None,
+            region: Some("eu-west-1"),
+            cloudfront_distribution_id: None,
+        },
+        &j,
+    )
+    .await
+    .expect_err("checksum mismatch must fail");
+    assert!(err.contains("SHA-256 mismatch"), "unexpected: {err}");
+
+    // Plain http:// to a non-localhost host must be rejected.
+    let bad_url = deployer_targets::fetch::validate_fetch_url("http://evil.example.com/app.tar.gz")
+        .expect_err("non-https remote URL must be rejected");
+    assert!(bad_url.contains("https://"));
 }
