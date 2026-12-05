@@ -153,6 +153,18 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.ref }}
           persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Build admin SPA (Vite+ / jq79)
+        run: |
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web run build
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal --target ${{ matrix.target }}

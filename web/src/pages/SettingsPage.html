@@ -1,0 +1,149 @@
+<script :setup>
+  const { apiGet, apiPost, notify } = await $importAll(["../lib/api.js"]).then(
+    ([m]) => m,
+  );
+
+  let host = "";
+  let port = "587";
+  let from = "";
+  let tls = "starttls";
+  let username = "";
+  let password = "";
+  let hasPassword = false;
+  let busy = false;
+
+  const load = async () => {
+    try {
+      const data = await apiGet("/api/admin/settings");
+      if (data.smtp) {
+        host = data.smtp.host || "";
+        port = String(data.smtp.port || 587);
+        from = data.smtp.from || "";
+        tls = data.smtp.tls || "starttls";
+        username = data.smtp.username || "";
+        hasPassword = Boolean(data.smtp.has_password);
+      }
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  const saveSmtp = async () => {
+    busy = true;
+    try {
+      const res = await apiPost("/api/admin/settings/smtp", {
+        smtp_host: host,
+        smtp_port: Number(port) || 0,
+        smtp_from: from,
+        smtp_tls: tls,
+        smtp_username: username,
+        smtp_password: password,
+      });
+      notify("ok", res.message || "SMTP settings saved.");
+      password = "";
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      busy = false;
+    }
+  };
+
+  await load();
+</script>
+
+<main class="wrap view-enter">
+  <div class="kicker">System Configuration // Relay</div>
+  <h1>SMTP settings</h1>
+  <p class="muted">
+    Configure the outbound SMTP relay used for one-time sign-in codes. Stored in SQLite and applied immediately without restarting.
+  </p>
+
+  <div class="card">
+    <h2>SMTP relay specification</h2>
+    <form @submit.prevent="saveSmtp">
+      <div class="form-row">
+        <div>
+          <label for="s-host">SMTP host</label>
+          <input
+            id="s-host"
+            type="text"
+            required
+            placeholder="smtp.example.com"
+            :value="host"
+            @input="host = $event.target.value"
+          />
+        </div>
+        <div>
+          <label for="s-port">SMTP port</label>
+          <input
+            id="s-port"
+            type="number"
+            min="1"
+            max="65535"
+            required
+            :value="port"
+            @input="port = $event.target.value"
+          />
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div>
+          <label for="s-tls">TLS mode</label>
+          <select
+            id="s-tls"
+            class="cselect"
+            :value="tls"
+            @change="tls = $event.target.value"
+          >
+            <button type="button"><selectedcontent></selectedcontent></button>
+            <option value="starttls">STARTTLS (port 587)</option>
+            <option value="tls">Implicit TLS (port 465)</option>
+            <option value="none">None (local relay / Mailpit)</option>
+          </select>
+        </div>
+        <div>
+          <label for="s-from">From address</label>
+          <input
+            id="s-from"
+            type="email"
+            required
+            placeholder="deployer@example.com"
+            :value="from"
+            @input="from = $event.target.value"
+          />
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div>
+          <label for="s-user">SMTP username (optional)</label>
+          <input
+            id="s-user"
+            type="text"
+            autocomplete="off"
+            :value="username"
+            @input="username = $event.target.value"
+          />
+        </div>
+        <div>
+          <label for="s-pass">
+            SMTP password {{ hasPassword ? "(leave blank to keep current)" : "(optional)" }}
+          </label>
+          <input
+            id="s-pass"
+            type="password"
+            autocomplete="new-password"
+            :value="password"
+            @input="password = $event.target.value"
+          />
+        </div>
+      </div>
+
+      <button type="submit" :disabled="busy">
+        {{ busy ? "Saving…" : "Save SMTP settings" }}
+      </button>
+    </form>
+  </div>
+</main>

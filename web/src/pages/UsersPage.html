@@ -1,0 +1,158 @@
+<script :setup>
+  const [{ store, apiGet, apiPost, notify }, fmt] = await $importAll([
+    "../lib/api.js",
+    "../lib/format.js",
+  ]);
+
+  let users = [];
+  let newEmail = "";
+  let newRole = "member";
+  let busy = false;
+
+  $: isOwner = store.user?.role === "owner";
+
+  const load = async () => {
+    try {
+      const data = await apiGet("/api/admin/users");
+      users = data.users || [];
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  const addUser = async () => {
+    busy = true;
+    try {
+      const res = await apiPost("/api/admin/users", {
+        email: newEmail,
+        role: newRole,
+      });
+      notify("ok", res.message || "Operator saved.");
+      newEmail = "";
+      newRole = "member";
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      busy = false;
+    }
+  };
+
+  const changeRole = async (email, role) => {
+    try {
+      const res = await apiPost("/api/admin/users/role", { email, role });
+      notify("ok", res.message || "Role updated.");
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+      await load();
+    }
+  };
+
+  const removeUser = async (email) => {
+    try {
+      const res = await apiPost("/api/admin/users/delete", { email });
+      notify("ok", res.message || `Removed ${email}.`);
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  await load();
+</script>
+
+<main class="wrap view-enter">
+  <div class="kicker">Access Control // Operator Roster</div>
+  <h1>Operators &amp; roles</h1>
+  <p class="muted">
+    Manage console operators. Owners control settings and all roles; admins manage members and operate deploys; members have read-only visibility.
+  </p>
+
+  <div class="card">
+    <h2>Register operator</h2>
+    <form @submit.prevent="addUser">
+      <div class="form-row">
+        <div>
+          <label for="u-email">Operator email</label>
+          <input
+            id="u-email"
+            type="email"
+            required
+            placeholder="operator@example.com"
+            :value="newEmail"
+            @input="newEmail = $event.target.value"
+          />
+        </div>
+        <div>
+          <label for="u-role">Role</label>
+          <select
+            id="u-role"
+            class="cselect"
+            :value="newRole"
+            @change="newRole = $event.target.value"
+          >
+            <button type="button"><selectedcontent></selectedcontent></button>
+            <option value="member">Member (read-only)</option>
+            <option value="admin">Admin (operate + manage members)</option>
+            <option value="owner" :if="isOwner">Owner (full control)</option>
+          </select>
+        </div>
+      </div>
+      <button type="submit" :disabled="busy">
+        {{ busy ? "Saving…" : "Save operator" }}
+      </button>
+    </form>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Email</th>
+          <th>Role</th>
+          <th>Added</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr :if="users.length === 0">
+          <td colspan="4" class="empty-state">No operators registered.</td>
+        </tr>
+        <tr :each="u of users">
+          <td class="mono">
+            <strong>{{ u.email }}</strong>
+            <span class="badge muted ml-sm" :if="u.is_self">You</span>
+          </td>
+          <td>
+            <span :class="fmt.roleBadgeClass(u.role)">{{ u.role }}</span>
+          </td>
+          <td class="mono muted">{{ fmt.fmtTime(u.created_at) }}</td>
+          <td>
+            <div class="row-actions" :if="isOwner || u.role !== 'owner'">
+              <select
+                class="cselect inline-select"
+                :value="u.role"
+                @change="changeRole(u.email, $event.target.value)"
+              >
+                <button type="button"><selectedcontent></selectedcontent></button>
+                <option value="member">Member</option>
+                <option value="admin">Admin</option>
+                <option value="owner" :if="isOwner">Owner</option>
+              </select>
+              <button
+                type="button"
+                class="danger sm"
+                :disabled="u.is_self"
+                @click="removeUser(u.email)"
+              >
+                Remove
+              </button>
+            </div>
+            <span class="mono muted" :else>Owner-managed</span>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</main>

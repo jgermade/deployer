@@ -1,0 +1,141 @@
+<script :setup>
+  const { apiPost, loginWithPasskey, refreshState, notify } = await $importAll([
+    "../lib/api.js",
+  ]).then(([m]) => m);
+
+  let step = 1;
+  let email = "";
+  let code = "";
+  let busy = false;
+  let errorMsg = "";
+  let infoMsg = "";
+
+  const requestOtp = async () => {
+    busy = true;
+    errorMsg = "";
+    infoMsg = "";
+    try {
+      const res = await apiPost("/api/admin/auth/otp/request", { email });
+      email = res.email || email;
+      infoMsg = res.message || "";
+      step = 2;
+      code = "";
+    } catch (e) {
+      errorMsg = e.message;
+    } finally {
+      busy = false;
+    }
+  };
+
+  const verifyOtp = async () => {
+    busy = true;
+    errorMsg = "";
+    try {
+      await apiPost("/api/admin/auth/otp/verify", { email, code });
+      notify("ok", "Signed in.");
+      await refreshState();
+    } catch (e) {
+      errorMsg = e.message;
+    } finally {
+      busy = false;
+    }
+  };
+
+  const handlePasskey = async () => {
+    if (!email.trim()) {
+      errorMsg = "Enter your operator email first.";
+      return;
+    }
+    busy = true;
+    errorMsg = "";
+    try {
+      await loginWithPasskey(email.trim());
+      notify("ok", "Signed in with passkey.");
+    } catch (e) {
+      errorMsg = e.message;
+    } finally {
+      busy = false;
+    }
+  };
+
+  const resetEmail = () => {
+    step = 1;
+    code = "";
+    errorMsg = "";
+    infoMsg = "";
+  };
+</script>
+
+<div class="hazard-bar"></div>
+<main class="auth-wrap view-enter">
+  <div class="card">
+    <div :if="step === 1">
+      <div class="kicker">Operator Access // Gate 01</div>
+      <h1>deployer control</h1>
+      <p class="muted">
+        Authenticate with a hardware passkey or request a 6-digit one-time dispatch code by email.
+      </p>
+
+      <div class="flash err" :if="errorMsg">{{ errorMsg }}</div>
+
+      <form @submit.prevent="requestOtp">
+        <label for="login-email">Operator email</label>
+        <input
+          id="login-email"
+          type="email"
+          required
+          autofocus
+          autocomplete="username webauthn"
+          placeholder="ops@example.com"
+          :value="email"
+          @input="email = $event.target.value"
+        />
+        <div class="row-actions">
+          <button type="button" :disabled="busy" @click="handlePasskey">
+            Sign in with passkey
+          </button>
+          <button type="submit" class="secondary" :disabled="busy">
+            {{ busy ? "Sending…" : "Send email code" }}
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <div :else>
+      <div class="kicker">Operator Access // Gate 02</div>
+      <h1>Verify sign-in code</h1>
+      <p class="muted">
+        Enter the 6-digit code sent to <strong>{{ email }}</strong>.
+      </p>
+
+      <div class="flash err" :if="errorMsg">{{ errorMsg }}</div>
+      <div class="flash ok" :if="infoMsg && !errorMsg">{{ infoMsg }}</div>
+
+      <form @submit.prevent="verifyOtp">
+        <label for="otp-code">6-digit code</label>
+        <input
+          id="otp-code"
+          type="text"
+          required
+          autofocus
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          placeholder="123456"
+          :value="code"
+          @input="code = $event.target.value"
+        />
+        <div class="row-actions">
+          <button type="submit" :disabled="busy">
+            {{ busy ? "Verifying…" : "Verify code" }}
+          </button>
+          <button type="button" class="secondary" :disabled="busy" @click="resetEmail">
+            Use different email
+          </button>
+          <button type="button" class="secondary sm" :disabled="busy" @click="requestOtp">
+            Resend code
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+</main>

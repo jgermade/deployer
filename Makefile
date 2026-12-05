@@ -92,9 +92,14 @@ install-mailpit:
 	chmod +x "$(LOCAL_MAILPIT)"; \
 	echo "Installed $$($(LOCAL_MAILPIT) version)"
 
+# Build the embedded Vite+ / jq79 admin SPA into web/dist/.
+web-build:
+	pnpm --dir web install --frozen-lockfile
+	pnpm --dir web run build
+
 # Start the local development environment: Mailpit (SMTP + web UI) and deployer.
 # No Docker required; uses `.tmp/bin/mailpit` or `mailpit` from PATH.
-up:
+up: web-build
 	@mkdir -p .tmp
 	@MAILPIT_BIN=""; \
 	if [ -x "$(LOCAL_MAILPIT)" ]; then \
@@ -115,7 +120,7 @@ up:
 	cargo run -p deployer -- serve "$(CONFIG)"
 
 # Run local verification commands from STACK.md.
-check:
+check: web-build
 	cargo fmt --check
 	cargo clippy --all-targets -- -D warnings
 	cargo test
@@ -123,3 +128,4 @@ check:
 # Reset the local SQLite database used by `make up`.
 clean-tmp:
 	rm -f .tmp/deployer.db .tmp/deployer.db-wal .tmp/deployer.db-shm
+
