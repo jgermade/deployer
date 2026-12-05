@@ -10,7 +10,7 @@ use deployer_config::AdminRole;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE deploys (
@@ -96,6 +96,47 @@ CREATE TABLE admin_settings (
     key        TEXT    PRIMARY KEY,
     value      TEXT    NOT NULL,
     updated_at INTEGER NOT NULL
+);
+";
+
+const SCHEMA_V4: &str = "
+CREATE TABLE admin_audit_log (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    at            INTEGER NOT NULL,
+    actor_email   TEXT    NOT NULL,
+    actor_role    TEXT    NOT NULL CHECK (actor_role IN ('owner', 'admin', 'member', 'setup')),
+    action        TEXT    NOT NULL,
+    resource_type TEXT    NOT NULL,
+    resource_id   TEXT    NOT NULL,
+    details_json  TEXT    NOT NULL
+);
+CREATE INDEX admin_audit_log_at ON admin_audit_log (at DESC);
+CREATE INDEX admin_audit_log_actor ON admin_audit_log (actor_email, at DESC);
+CREATE INDEX admin_audit_log_resource ON admin_audit_log (resource_type, resource_id, at DESC);
+
+CREATE TABLE ssh_keys (
+    name             TEXT    PRIMARY KEY,
+    public_key       TEXT    NOT NULL,
+    private_key_path TEXT    NOT NULL,
+    fingerprint      TEXT    NOT NULL,
+    created_at       INTEGER NOT NULL,
+    created_by       TEXT    NOT NULL
+);
+
+CREATE TABLE managed_targets (
+    name         TEXT    PRIMARY KEY,
+    kind         TEXT    NOT NULL CHECK (kind IN ('ssh', 'compose', 's3', 'kubernetes', 'helm', 'webhook', 'script')),
+    config_json  TEXT    NOT NULL,
+    ssh_key_name TEXT    REFERENCES ssh_keys(name) ON DELETE SET NULL,
+    updated_at   INTEGER NOT NULL,
+    updated_by   TEXT    NOT NULL
+);
+
+CREATE TABLE managed_projects (
+    name         TEXT    PRIMARY KEY,
+    config_json  TEXT    NOT NULL,
+    updated_at   INTEGER NOT NULL,
+    updated_by   TEXT    NOT NULL
 );
 ";
 
@@ -375,19 +416,25 @@ impl Store {
         match version {
             0 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} {SCHEMA_V3} \
+                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             1 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V2} {SCHEMA_V3} \
+                    "BEGIN; {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             2 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V3} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V3} {SCHEMA_V4} \
+                     PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                ))?;
+            }
+            3 => {
+                conn.execute_batch(&format!(
+                    "BEGIN; {SCHEMA_V4} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             SCHEMA_VERSION => {}
@@ -1077,6 +1124,263 @@ impl Store {
             users_by_role,
         })
     }
+
+    // --- Config & admin audit log (append-only) ----------------------------
+
+    /// Appends an immutable configuration/admin audit entry capturing the actor
+    /// email and the exact role they held at the time of the change.
+    pub fn record_audit(&self, entry: &NewAuditEntry<'_>) -> Result<i64, StoreError> {
+        let details = entry.details.to_string();
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO admin_audit_log
+                (at, actor_email, actor_role, action, resource_type, resource_id, details_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                entry.at,
+                entry.actor_email,
+                entry.actor_role,
+                entry.action,
+                entry.resource_type,
+                entry.resource_id,
+                details,
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// Lists recent audit entries in reverse chronological order, optionally
+    /// filtered by actor email, action prefix/exact, or resource type.
+    pub fn list_audit_logs(
+        &self,
+        filter: &AuditFilter<'_>,
+        limit: u32,
+    ) -> Result<Vec<AuditEntry>, StoreError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, at, actor_email, actor_role, action, resource_type, resource_id, details_json
+             FROM admin_audit_log
+             WHERE (?1 IS NULL OR actor_email = ?1)
+               AND (?2 IS NULL OR action = ?2)
+               AND (?3 IS NULL OR resource_type = ?3)
+             ORDER BY id DESC
+             LIMIT ?4",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                filter.actor_email,
+                filter.action,
+                filter.resource_type,
+                i64::from(limit),
+            ],
+            |r| {
+                let details_raw: String = r.get(7)?;
+                let details = serde_json::from_str(&details_raw)
+                    .unwrap_or(serde_json::Value::String(details_raw));
+                Ok(AuditEntry {
+                    id: r.get(0)?,
+                    at: r.get(1)?,
+                    actor_email: r.get(2)?,
+                    actor_role: r.get(3)?,
+                    action: r.get(4)?,
+                    resource_type: r.get(5)?,
+                    resource_id: r.get(6)?,
+                    details,
+                })
+            },
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    // --- SSH keypairs ------------------------------------------------------
+
+    pub fn insert_ssh_key(&self, key: &SshKeyRecord) -> Result<(), StoreError> {
+        self.conn().execute(
+            "INSERT INTO ssh_keys (name, public_key, private_key_path, fingerprint, created_at, created_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                key.name,
+                key.public_key,
+                key.private_key_path,
+                key.fingerprint,
+                key.created_at,
+                key.created_by,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_ssh_keys(&self) -> Result<Vec<SshKeyRecord>, StoreError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT name, public_key, private_key_path, fingerprint, created_at, created_by
+             FROM ssh_keys
+             ORDER BY name ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(SshKeyRecord {
+                name: r.get(0)?,
+                public_key: r.get(1)?,
+                private_key_path: r.get(2)?,
+                fingerprint: r.get(3)?,
+                created_at: r.get(4)?,
+                created_by: r.get(5)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_ssh_key(&self, name: &str) -> Result<Option<SshKeyRecord>, StoreError> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT name, public_key, private_key_path, fingerprint, created_at, created_by
+                 FROM ssh_keys WHERE name = ?1",
+                params![name],
+                |r| {
+                    Ok(SshKeyRecord {
+                        name: r.get(0)?,
+                        public_key: r.get(1)?,
+                        private_key_path: r.get(2)?,
+                        fingerprint: r.get(3)?,
+                        created_at: r.get(4)?,
+                        created_by: r.get(5)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn delete_ssh_key(&self, name: &str) -> Result<Option<SshKeyRecord>, StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let existing: Option<SshKeyRecord> = tx
+            .query_row(
+                "SELECT name, public_key, private_key_path, fingerprint, created_at, created_by
+                 FROM ssh_keys WHERE name = ?1",
+                params![name],
+                |r| {
+                    Ok(SshKeyRecord {
+                        name: r.get(0)?,
+                        public_key: r.get(1)?,
+                        private_key_path: r.get(2)?,
+                        fingerprint: r.get(3)?,
+                        created_at: r.get(4)?,
+                        created_by: r.get(5)?,
+                    })
+                },
+            )
+            .optional()?;
+        if existing.is_some() {
+            tx.execute("DELETE FROM ssh_keys WHERE name = ?1", params![name])?;
+        }
+        tx.commit()?;
+        Ok(existing)
+    }
+
+    // --- Managed deploy targets --------------------------------------------
+
+    pub fn upsert_managed_target(&self, target: &ManagedTargetRecord) -> Result<(), StoreError> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO managed_targets
+                (name, kind, config_json, ssh_key_name, updated_at, updated_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                target.name,
+                target.kind,
+                target.config_json,
+                target.ssh_key_name,
+                target.updated_at,
+                target.updated_by,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_managed_targets(&self) -> Result<Vec<ManagedTargetRecord>, StoreError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT name, kind, config_json, ssh_key_name, updated_at, updated_by
+             FROM managed_targets
+             ORDER BY name ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ManagedTargetRecord {
+                name: r.get(0)?,
+                kind: r.get(1)?,
+                config_json: r.get(2)?,
+                ssh_key_name: r.get(3)?,
+                updated_at: r.get(4)?,
+                updated_by: r.get(5)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_managed_target(&self, name: &str) -> Result<bool, StoreError> {
+        let n = self
+            .conn()
+            .execute("DELETE FROM managed_targets WHERE name = ?1", params![name])?;
+        Ok(n > 0)
+    }
+
+    // --- Managed projects & triggers ---------------------------------------
+
+    pub fn upsert_managed_project(&self, project: &ManagedProjectRecord) -> Result<(), StoreError> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO managed_projects (name, config_json, updated_at, updated_by)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                project.name,
+                project.config_json,
+                project.updated_at,
+                project.updated_by,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_managed_projects(&self) -> Result<Vec<ManagedProjectRecord>, StoreError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT name, config_json, updated_at, updated_by
+             FROM managed_projects
+             ORDER BY name ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ManagedProjectRecord {
+                name: r.get(0)?,
+                config_json: r.get(1)?,
+                updated_at: r.get(2)?,
+                updated_by: r.get(3)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_managed_project(&self, name: &str) -> Result<bool, StoreError> {
+        let n = self.conn().execute(
+            "DELETE FROM managed_projects WHERE name = ?1",
+            params![name],
+        )?;
+        Ok(n > 0)
+    }
 }
 
 /// Aggregate counters exposed via `/metrics`. Contains no PII, claims, or project names.
@@ -1085,4 +1389,68 @@ pub struct MetricsSnapshot {
     pub deploys_by_status: Vec<(Status, i64)>,
     pub denials_total: i64,
     pub users_by_role: Vec<(AdminRole, i64)>,
+}
+
+/// Input for recording an append-only configuration/admin audit entry.
+#[derive(Debug, Clone)]
+pub struct NewAuditEntry<'a> {
+    pub at: i64,
+    pub actor_email: &'a str,
+    pub actor_role: &'a str,
+    pub action: &'a str,
+    pub resource_type: &'a str,
+    pub resource_id: &'a str,
+    pub details: &'a serde_json::Value,
+}
+
+/// One recorded configuration/admin audit log entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AuditEntry {
+    pub id: i64,
+    pub at: i64,
+    pub actor_email: String,
+    pub actor_role: String,
+    pub action: String,
+    pub resource_type: String,
+    pub resource_id: String,
+    pub details: serde_json::Value,
+}
+
+/// Optional filters for listing audit log entries.
+#[derive(Debug, Default, Clone)]
+pub struct AuditFilter<'a> {
+    pub actor_email: Option<&'a str>,
+    pub action: Option<&'a str>,
+    pub resource_type: Option<&'a str>,
+}
+
+/// Dedicated SSH keypair generated and managed by deployer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SshKeyRecord {
+    pub name: String,
+    pub public_key: String,
+    pub private_key_path: String,
+    pub fingerprint: String,
+    pub created_at: i64,
+    pub created_by: String,
+}
+
+/// UI-managed deploy target destination.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ManagedTargetRecord {
+    pub name: String,
+    pub kind: String,
+    pub config_json: String,
+    pub ssh_key_name: Option<String>,
+    pub updated_at: i64,
+    pub updated_by: String,
+}
+
+/// UI-managed project with environments and triggers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ManagedProjectRecord {
+    pub name: String,
+    pub config_json: String,
+    pub updated_at: i64,
+    pub updated_by: String,
 }

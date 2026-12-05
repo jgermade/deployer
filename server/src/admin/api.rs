@@ -517,6 +517,22 @@ async fn setup_verify<B: Backends>(
         }
     };
 
+    super::config_api::record_audit_event(
+        &app,
+        &owner_email,
+        "owner",
+        "setup.complete",
+        "system",
+        "initial_setup",
+        json!({
+            "smtp_host": smtp.host,
+            "smtp_port": smtp.port,
+            "smtp_from": smtp.from,
+            "smtp_tls": smtp_tls_str(smtp.tls),
+        }),
+    )
+    .await;
+
     tracing::info!(email = %owner_email, "initial setup completed; owner signed in");
     let mut res = json_ok(json!({
         "ok": true,
@@ -933,6 +949,20 @@ async fn deploy_cancel<B: Backends>(
         .await
     {
         Ok(true) => {
+            super::config_api::record_audit_event(
+                &app,
+                &auth.session.email,
+                auth.role.as_str(),
+                "deploy.cancel",
+                "deploy",
+                &id.to_string(),
+                json!({
+                    "project": deploy.project,
+                    "environment": deploy.environment,
+                    "version": deploy.version,
+                }),
+            )
+            .await;
             tracing::info!(deploy = id, email = %auth.session.email, "admin canceled queued deploy");
             json_ok(json!({
                 "ok": true,
@@ -1061,6 +1091,23 @@ async fn deploy_rollback<B: Backends>(
         }
     };
 
+    super::config_api::record_audit_event(
+        &app,
+        &admin_email,
+        auth.role.as_str(),
+        "deploy.rollback",
+        "deploy",
+        &new_id.to_string(),
+        json!({
+            "source_deploy_id": source_id,
+            "project": project,
+            "environment": environment,
+            "version": version,
+            "digest": digest_str,
+        }),
+    )
+    .await;
+
     tracing::info!(
         deploy = new_id,
         rollback_from = source_id,
@@ -1176,6 +1223,16 @@ async fn users_add<B: Backends>(
         .await
     {
         Ok(()) => {
+            super::config_api::record_audit_event(
+                &app,
+                &auth.session.email,
+                auth.role.as_str(),
+                "user.upsert",
+                "user",
+                &email,
+                json!({ "role": target_role.as_str() }),
+            )
+            .await;
             tracing::info!(actor = %auth.session.email, user = %email, role = target_role.as_str(), "admin user upserted");
             json_ok(json!({
                 "ok": true,
@@ -1230,6 +1287,19 @@ async fn users_role<B: Backends>(
         .await
     {
         Ok(()) => {
+            super::config_api::record_audit_event(
+                &app,
+                &auth.session.email,
+                auth.role.as_str(),
+                "user.role",
+                "user",
+                &email,
+                json!({
+                    "previous_role": existing_role.map(role_str),
+                    "new_role": target_role.as_str(),
+                }),
+            )
+            .await;
             tracing::info!(actor = %auth.session.email, user = %email, role = target_role.as_str(), "admin user role updated");
             json_ok(json!({
                 "ok": true,
@@ -1279,6 +1349,16 @@ async fn users_delete<B: Backends>(
         .await
     {
         Ok(()) => {
+            super::config_api::record_audit_event(
+                &app,
+                &auth.session.email,
+                auth.role.as_str(),
+                "user.delete",
+                "user",
+                &email,
+                json!({ "previous_role": existing_role.map(role_str) }),
+            )
+            .await;
             tracing::info!(actor = %auth.session.email, user = %email, "admin user deleted");
             json_ok(json!({
                 "ok": true,
@@ -1360,7 +1440,8 @@ async fn settings_smtp_post<B: Backends>(
         Err(msg) => return json_error(StatusCode::BAD_REQUEST, msg),
     };
     let username = non_empty_trimmed(&body.smtp_username);
-    let password = if !body.smtp_password.is_empty() {
+    let password_updated = !body.smtp_password.is_empty();
+    let password = if password_updated {
         Some(body.smtp_password)
     } else if username.is_some() {
         load_smtp_settings(&app)
@@ -1384,6 +1465,14 @@ async fn settings_smtp_post<B: Backends>(
         return json_error(StatusCode::BAD_REQUEST, &msg);
     }
 
+    let audit_details = json!({
+        "host": smtp.host,
+        "port": smtp.port,
+        "from": smtp.from,
+        "tls": smtp_tls_str(smtp.tls),
+        "has_username": smtp.username.is_some(),
+        "password_updated": password_updated,
+    });
     let smtp_json = match serde_json::to_string(&smtp) {
         Ok(s) => s,
         Err(e) => {
@@ -1399,6 +1488,17 @@ async fn settings_smtp_post<B: Backends>(
         tracing::error!(error = %e, "cannot save SMTP settings");
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
     }
+
+    super::config_api::record_audit_event(
+        &app,
+        &auth.session.email,
+        auth.role.as_str(),
+        "smtp.update",
+        "integration",
+        "smtp",
+        audit_details,
+    )
+    .await;
 
     tracing::info!(actor = %auth.session.email, "SMTP settings updated");
     json_ok(json!({

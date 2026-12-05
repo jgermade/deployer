@@ -1705,3 +1705,166 @@ async fn admin_json_api_lifecycle() {
     assert_eq!(otp_ver.status(), StatusCode::OK);
     assert!(extract_cookie_header(&otp_ver).is_some());
 }
+
+#[tokio::test]
+async fn config_management_and_audit_log_records_actor_role_and_redacts_secrets() {
+    let h = start_admin(0).await;
+    let (owner_cookie, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
+
+    // 1. Owner generates a dedicated ed25519 SSH keypair.
+    let generated: serde_json::Value = h
+        .http
+        .post(format!("{}/api/admin/ssh-keys/generate", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&serde_json::json!({ "name": "prod-eu-test" }))
+        .send()
+        .await
+        .expect("generate ssh key")
+        .json()
+        .await
+        .expect("gen json");
+    assert_eq!(generated["ok"], true);
+    let pub_key = generated["key"]["public_key"].as_str().expect("public_key");
+    assert!(pub_key.starts_with("ssh-ed25519 "));
+    assert!(
+        generated["key"]["authorized_keys_example"]
+            .as_str()
+            .expect("authorized_keys_example")
+            .contains("restrict ssh-ed25519 ")
+    );
+    assert!(generated["key"].get("private_key_path").is_none());
+
+    // 2. Owner creates an SSH target linked to that keypair.
+    let tgt = h
+        .http
+        .post(format!("{}/api/admin/targets", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&serde_json::json!({
+            "name": "eu-web",
+            "kind": "ssh",
+            "ssh_key_name": "prod-eu-test",
+            "config": { "host": "10.0.0.10", "user": "deploy", "port": 22, "command": ["deploy-web"] }
+        }))
+        .send()
+        .await
+        .expect("save target");
+    assert_eq!(tgt.status(), StatusCode::OK);
+
+    // 3. Owner saves GitHub App + private registry with secrets.
+    let gh_secret = "super-secret-webhook-value";
+    let gh_pem = "-----BEGIN RSA PRIVATE KEY-----\nSECRETKEY\n-----END RSA PRIVATE KEY-----";
+    let gh = h
+        .http
+        .post(format!("{}/api/admin/integrations/github", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&serde_json::json!({
+            "app_id": 12345,
+            "installation_id": 67890,
+            "private_key_pem": gh_pem,
+            "webhook_secret": gh_secret
+        }))
+        .send()
+        .await
+        .expect("save github");
+    assert_eq!(gh.status(), StatusCode::OK);
+
+    let reg_pass = "ghp_very_secret_registry_token";
+    let reg = h
+        .http
+        .post(format!("{}/api/admin/integrations/registries", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&serde_json::json!({
+            "registries": [{ "host": "ghcr.io", "username": "bot", "password": reg_pass }]
+        }))
+        .send()
+        .await
+        .expect("save registries");
+    assert_eq!(reg.status(), StatusCode::OK);
+
+    // GET /api/admin/integrations must never return stored secrets.
+    let integ_text = h
+        .http
+        .get(format!("{}/api/admin/integrations", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("get integrations")
+        .text()
+        .await
+        .expect("integrations text");
+    assert!(!integ_text.contains(gh_secret));
+    assert!(!integ_text.contains("SECRETKEY"));
+    assert!(!integ_text.contains(reg_pass));
+
+    // 4. Owner creates a managed project.
+    let proj = h
+        .http
+        .post(format!("{}/api/admin/projects", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&serde_json::json!({
+            "name": "web-api",
+            "config": {
+                "image": "ghcr.io/org/web-api",
+                "environments": [{ "name": "production", "target": "eu-web", "trigger_sub": "repo:org/web-api:ref:refs/heads/main" }]
+            }
+        }))
+        .send()
+        .await
+        .expect("save project");
+    assert_eq!(proj.status(), StatusCode::OK);
+
+    // 5. Revoke SSH keypair (cleans up temp key files on disk too).
+    let del_key = h
+        .http
+        .post(format!("{}/api/admin/ssh-keys/prod-eu-test/delete", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .send()
+        .await
+        .expect("delete ssh key");
+    assert_eq!(del_key.status(), StatusCode::OK);
+
+    // 6. Audit log recorded every mutation with exact actor_email + actor_role, and zero secrets.
+    let audit_resp = h
+        .http
+        .get(format!("{}/api/admin/audit", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("get audit");
+    assert_eq!(audit_resp.status(), StatusCode::OK);
+    let audit_text = audit_resp.text().await.expect("audit text");
+    assert!(!audit_text.contains(gh_secret));
+    assert!(!audit_text.contains("SECRETKEY"));
+    assert!(!audit_text.contains(reg_pass));
+
+    let audit_json: serde_json::Value = serde_json::from_str(&audit_text).expect("audit json");
+    let entries = audit_json["entries"].as_array().expect("entries array");
+    let actions: Vec<&str> = entries
+        .iter()
+        .filter_map(|e| e["action"].as_str())
+        .collect();
+    for expected in [
+        "ssh_key.generate",
+        "target.upsert",
+        "integration.github.update",
+        "integration.registries.update",
+        "project.upsert",
+        "ssh_key.delete",
+    ] {
+        assert!(
+            actions.contains(&expected),
+            "missing audit action {expected}; got {actions:?}"
+        );
+    }
+    assert!(
+        entries
+            .iter()
+            .all(|e| e["actor_email"] == "ops@example.com" && e["actor_role"] == "owner")
+    );
+}

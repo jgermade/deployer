@@ -1,0 +1,193 @@
+<script :setup>
+  const [{ store, apiGet, apiPost, notify }, fmt] = await $importAll([
+    "../lib/api.js",
+    "../lib/format.js",
+  ]);
+
+  let yamlProjects = [];
+  let managedProjects = [];
+  let targets = [];
+  let busy = false;
+
+  // New/Edit project form
+  let name = "";
+  let image = "ghcr.io/org/app";
+  let versionPattern = "^v\\d+\\.\\d+\\.\\d+$";
+  let cosignIdentity = "";
+  let cosignIssuer = "https://token.actions.githubusercontent.com";
+  let envName = "production";
+  let targetName = "";
+  let oidcSub = "repo:org/app:environment:production";
+
+  $: isOwner = store.user?.role === "owner";
+
+  const load = async () => {
+    try {
+      const [pData, tData] = await Promise.all([
+        apiGet("/api/admin/projects"),
+        apiGet("/api/admin/targets"),
+      ]);
+      yamlProjects = pData.yaml_projects || [];
+      managedProjects = pData.managed_projects || [];
+      targets = tData.targets || [];
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  const saveProject = async () => {
+    busy = true;
+    try {
+      const res = await apiPost("/api/admin/projects", {
+        name,
+        config: {
+          image: image.trim(),
+          version_pattern: versionPattern.trim(),
+          cosign: {
+            identity: cosignIdentity.trim(),
+            issuer: cosignIssuer.trim(),
+          },
+          environments: [
+            {
+              name: envName.trim(),
+              target: targetName,
+              trigger_sub: oidcSub.trim(),
+            },
+          ],
+        },
+      });
+      notify("ok", res.message || "Project saved.");
+      name = "";
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      busy = false;
+    }
+  };
+
+  const deleteProject = async (pName) => {
+    try {
+      const res = await apiPost(`/api/admin/projects/${encodeURIComponent(pName)}/delete`);
+      notify("ok", res.message || `Deleted ${pName}.`);
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  await load();
+</script>
+
+<main class="wrap view-enter">
+  <div class="kicker">Release Topology // Projects &amp; Triggers</div>
+  <h1>Projects &amp; triggers</h1>
+  <p class="muted">
+    Bind OCI artifacts, cosign signer identities, OIDC trigger rules, and target destinations. All modifications are written to the append-only audit log.
+  </p>
+
+  <div class="card" :if="isOwner">
+    <h2>Create or update project</h2>
+    <form @submit.prevent="saveProject">
+      <div class="form-row">
+        <div>
+          <label for="p-name">Project slug</label>
+          <input id="p-name" type="text" required placeholder="web-api" :value="name" @input="name = $event.target.value" />
+        </div>
+        <div>
+          <label for="p-img">OCI image</label>
+          <input id="p-img" type="text" required :value="image" @input="image = $event.target.value" />
+        </div>
+        <div>
+          <label for="p-pat">Version pattern (regex)</label>
+          <input id="p-pat" type="text" required :value="versionPattern" @input="versionPattern = $event.target.value" />
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div>
+          <label for="p-cid">Cosign signer identity</label>
+          <input id="p-cid" type="text" required placeholder="https://github.com/org/app/.github/workflows/build.yml@refs/heads/main" :value="cosignIdentity" @input="cosignIdentity = $event.target.value" />
+        </div>
+        <div>
+          <label for="p-ciss">Cosign OIDC issuer</label>
+          <input id="p-ciss" type="text" required :value="cosignIssuer" @input="cosignIssuer = $event.target.value" />
+        </div>
+      </div>
+
+      <hr class="divider" />
+      <h2>Environment &amp; OIDC trigger binding</h2>
+
+      <div class="form-row">
+        <div>
+          <label for="p-env">Environment</label>
+          <input id="p-env" type="text" required :value="envName" @input="envName = $event.target.value" />
+        </div>
+        <div>
+          <label for="p-tgt">Target destination</label>
+          <select id="p-tgt" class="cselect" :value="targetName" @change="targetName = $event.target.value">
+            <button type="button"><selectedcontent></selectedcontent></button>
+            <option value="">Select target…</option>
+            <option :each="t of targets" :value="t.name">{{ t.name }} ({{ t.kind }})</option>
+          </select>
+        </div>
+        <div>
+          <label for="p-sub">Allowed OIDC subject (`sub`)</label>
+          <input id="p-sub" type="text" required :value="oidcSub" @input="oidcSub = $event.target.value" />
+        </div>
+      </div>
+
+      <button type="submit" :disabled="busy">
+        {{ busy ? "Saving…" : "Save project" }}
+      </button>
+    </form>
+  </div>
+
+  <div class="section-bar">
+    <h2>UI-managed projects</h2>
+    <span class="mono muted">{{ managedProjects.length }} project(s)</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Name</th><th>Image</th><th>Updated</th><th :if="isOwner">Actions</th></tr>
+      </thead>
+      <tbody>
+        <tr :if="managedProjects.length === 0">
+          <td colspan="4" class="empty-state">No UI-managed projects yet.</td>
+        </tr>
+        <tr :each="p of managedProjects">
+          <td class="mono"><strong>{{ p.name }}</strong></td>
+          <td class="mono muted">{{ p.config?.image || "—" }}</td>
+          <td class="mono muted">{{ fmt.fmtTime(p.updated_at) }}</td>
+          <td :if="isOwner">
+            <button type="button" class="danger sm" @click="deleteProject(p.name)">Delete</button>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="section-bar">
+    <h2>YAML-configured projects (read-only)</h2>
+    <span class="mono muted">{{ yamlProjects.length }} project(s)</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Name</th><th>Image</th><th>Environments</th><th>Source</th></tr>
+      </thead>
+      <tbody>
+        <tr :if="yamlProjects.length === 0">
+          <td colspan="4" class="empty-state">No YAML projects loaded.</td>
+        </tr>
+        <tr :each="p of yamlProjects">
+          <td class="mono"><strong>{{ p.name }}</strong></td>
+          <td class="mono muted">{{ p.image }}</td>
+          <td class="mono">{{ (p.environments || []).join(", ") }}</td>
+          <td><span class="badge muted">YAML</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</main>

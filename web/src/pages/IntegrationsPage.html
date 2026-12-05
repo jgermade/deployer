@@ -1,0 +1,300 @@
+<script :setup>
+  const { apiGet, apiPost, notify } = await $importAll(["../lib/api.js"]).then(
+    ([m]) => m,
+  );
+
+  let activeTab = "github";
+  let busy = false;
+
+  // GitHub App
+  let ghAppId = "";
+  let ghInstId = "";
+  let ghApiBase = "";
+  let ghPem = "";
+  let ghWebhookSecret = "";
+  let ghHasKey = false;
+  let ghHasSecret = false;
+
+  // Notifications
+  let notifications = [];
+  let nName = "";
+  let nKind = "slack";
+  let nUrl = "";
+  let nSecret = "";
+
+  // Registries
+  let registries = [];
+  let rHost = "ghcr.io";
+  let rUser = "";
+  let rPass = "";
+
+  const load = async () => {
+    try {
+      const data = await apiGet("/api/admin/integrations");
+      if (data.github) {
+        ghAppId = String(data.github.app_id || "");
+        ghInstId = String(data.github.installation_id || "");
+        ghApiBase = data.github.api_base || "";
+        ghHasKey = Boolean(data.github.has_private_key);
+        ghHasSecret = Boolean(data.github.has_webhook_secret);
+      }
+      notifications = data.notifications || [];
+      registries = data.registries || [];
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  const selectTab = (tab) => {
+    activeTab = tab;
+  };
+
+  const saveGithub = async () => {
+    busy = true;
+    try {
+      const res = await apiPost("/api/admin/integrations/github", {
+        app_id: Number(ghAppId) || 0,
+        installation_id: Number(ghInstId) || 0,
+        private_key_pem: ghPem,
+        webhook_secret: ghWebhookSecret,
+        api_base: ghApiBase,
+      });
+      notify("ok", res.message || "GitHub App saved.");
+      ghPem = "";
+      ghWebhookSecret = "";
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      busy = false;
+    }
+  };
+
+  const addNotification = async () => {
+    busy = true;
+    try {
+      const updated = [
+        ...notifications,
+        {
+          name: nName.trim(),
+          kind: nKind,
+          url: nUrl.trim(),
+          secret: nSecret.trim() || null,
+          events: ["succeeded", "failed"],
+        },
+      ];
+      const res = await apiPost("/api/admin/integrations/notifications", {
+        notifications: updated,
+      });
+      notify("ok", res.message || "Notification channel saved.");
+      nName = "";
+      nUrl = "";
+      nSecret = "";
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      busy = false;
+    }
+  };
+
+  const removeNotification = async (idx) => {
+    try {
+      const updated = notifications.filter((_, i) => i !== idx);
+      await apiPost("/api/admin/integrations/notifications", {
+        notifications: updated,
+      });
+      notify("ok", "Notification channel removed.");
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  const addRegistry = async () => {
+    busy = true;
+    try {
+      const updated = [
+        ...registries.filter((r) => r.host !== rHost.trim().toLowerCase()),
+        {
+          host: rHost.trim(),
+          username: rUser.trim(),
+          password: rPass || null,
+        },
+      ];
+      const res = await apiPost("/api/admin/integrations/registries", {
+        registries: updated,
+      });
+      notify("ok", res.message || "Registry saved.");
+      rUser = "";
+      rPass = "";
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      busy = false;
+    }
+  };
+
+  const removeRegistry = async (host) => {
+    try {
+      const updated = registries.filter((r) => r.host !== host);
+      await apiPost("/api/admin/integrations/registries", {
+        registries: updated,
+      });
+      notify("ok", `Removed registry ${host}.`);
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  await load();
+</script>
+
+<main class="wrap view-enter">
+  <div class="kicker">External Connectors // Owner Managed</div>
+  <h1>Integrations</h1>
+  <p class="muted">
+    Connect GitHub App deployments &amp; webhooks, outbound Slack/Webhook alerts, and private OCI registries. Secrets are write-only and every change is audited.
+  </p>
+
+  <div class="card">
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'github'" @click="selectTab('github')">
+        <span>01 // GitHub App</span>
+      </button>
+      <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'notifications'" @click="selectTab('notifications')">
+        <span>02 // Notifications ({{ notifications.length }})</span>
+      </button>
+      <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'registries'" @click="selectTab('registries')">
+        <span>03 // OCI Registries ({{ registries.length }})</span>
+      </button>
+    </div>
+
+    <div :if="activeTab === 'github'">
+      <form @submit.prevent="saveGithub">
+        <div class="form-row">
+          <div>
+            <label for="gh-app">GitHub App ID</label>
+            <input id="gh-app" type="number" min="1" required :value="ghAppId" @input="ghAppId = $event.target.value" />
+          </div>
+          <div>
+            <label for="gh-inst">Installation ID</label>
+            <input id="gh-inst" type="number" min="1" required :value="ghInstId" @input="ghInstId = $event.target.value" />
+          </div>
+          <div>
+            <label for="gh-base">API Base URL (optional, GHES)</label>
+            <input id="gh-base" type="text" placeholder="https://api.github.com" :value="ghApiBase" @input="ghApiBase = $event.target.value" />
+          </div>
+        </div>
+        <div class="form-row">
+          <div>
+            <label for="gh-pem">
+              App Private Key PEM {{ ghHasKey ? "(stored — leave blank to keep)" : "" }}
+            </label>
+            <input id="gh-pem" type="password" placeholder="-----BEGIN RSA PRIVATE KEY-----" :value="ghPem" @input="ghPem = $event.target.value" />
+          </div>
+          <div>
+            <label for="gh-sec">
+              Webhook HMAC Secret {{ ghHasSecret ? "(stored — leave blank to keep)" : "(optional)" }}
+            </label>
+            <input id="gh-sec" type="password" :value="ghWebhookSecret" @input="ghWebhookSecret = $event.target.value" />
+          </div>
+        </div>
+        <button type="submit" :disabled="busy">
+          {{ busy ? "Saving…" : "Save GitHub App" }}
+        </button>
+      </form>
+    </div>
+
+    <div :elseif="activeTab === 'notifications'">
+      <form @submit.prevent="addNotification" class="mb-1">
+        <div class="form-row">
+          <div>
+            <label for="n-name">Channel name</label>
+            <input id="n-name" type="text" required placeholder="ops-slack" :value="nName" @input="nName = $event.target.value" />
+          </div>
+          <div>
+            <label for="n-kind">Channel type</label>
+            <select id="n-kind" class="cselect" :value="nKind" @change="nKind = $event.target.value">
+              <button type="button"><selectedcontent></selectedcontent></button>
+              <option value="slack">Slack Incoming Webhook</option>
+              <option value="webhook">Signed JSON Webhook</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div>
+            <label for="n-url">Endpoint URL</label>
+            <input id="n-url" type="text" required placeholder="https://hooks.slack.com/services/..." :value="nUrl" @input="nUrl = $event.target.value" />
+          </div>
+          <div>
+            <label for="n-sec">HMAC Secret (optional)</label>
+            <input id="n-sec" type="password" :value="nSecret" @input="nSecret = $event.target.value" />
+          </div>
+        </div>
+        <button type="submit" :disabled="busy">Add channel</button>
+      </form>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Name</th><th>Type</th><th>URL</th><th>Secret</th><th>Actions</th></tr>
+          </thead>
+          <tbody>
+            <tr :if="notifications.length === 0">
+              <td colspan="5" class="empty-state">No notification channels configured.</td>
+            </tr>
+            <tr :each="(n, idx) of notifications">
+              <td class="mono"><strong>{{ n.name }}</strong></td>
+              <td><span class="badge admin">{{ n.kind }}</span></td>
+              <td class="mono muted">{{ n.url }}</td>
+              <td><span :class="n.has_secret ? 'badge ok' : 'badge muted'">{{ n.has_secret ? 'Signed' : 'Unsigned' }}</span></td>
+              <td><button type="button" class="danger sm" @click="removeNotification(idx)">Remove</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div :else>
+      <form @submit.prevent="addRegistry" class="mb-1">
+        <div class="form-row">
+          <div>
+            <label for="r-host">Registry host</label>
+            <input id="r-host" type="text" required placeholder="ghcr.io" :value="rHost" @input="rHost = $event.target.value" />
+          </div>
+          <div>
+            <label for="r-user">Username</label>
+            <input id="r-user" type="text" required placeholder="deploy-bot" :value="rUser" @input="rUser = $event.target.value" />
+          </div>
+          <div>
+            <label for="r-pass">Token / Password</label>
+            <input id="r-pass" type="password" :value="rPass" @input="rPass = $event.target.value" />
+          </div>
+        </div>
+        <button type="submit" :disabled="busy">Save registry</button>
+      </form>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Host</th><th>Username</th><th>Credentials</th><th>Actions</th></tr>
+          </thead>
+          <tbody>
+            <tr :if="registries.length === 0">
+              <td colspan="4" class="empty-state">No private registries configured.</td>
+            </tr>
+            <tr :each="r of registries">
+              <td class="mono"><strong>{{ r.host }}</strong></td>
+              <td class="mono">{{ r.username }}</td>
+              <td><span :class="r.has_password ? 'badge ok' : 'badge muted'">{{ r.has_password ? 'Stored' : 'Empty' }}</span></td>
+              <td><button type="button" class="danger sm" @click="removeRegistry(r.host)">Remove</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</main>

@@ -1,0 +1,455 @@
+<script :setup>
+  const [{ store, apiGet, apiPost, notify }, fmt] = await $importAll([
+    "../lib/api.js",
+    "../lib/format.js",
+  ]);
+
+  let activeTab = "targets";
+  let targets = [];
+  let sshKeys = [];
+  let busy = false;
+
+  // New SSH key form
+  let keyName = "";
+  let lastGeneratedKey = null;
+
+  // Target form
+  let name = "";
+  let kind = "ssh";
+  let sshKeyName = "";
+  let sshHost = "";
+  let sshUser = "deploy";
+  let sshPort = "22";
+  let sshCommand = "deploy-compose, app";
+  let composeDir = "/srv/app";
+  let s3Bucket = "";
+  let s3Prefix = "";
+  let s3Region = "eu-west-1";
+  let s3Cloudfront = "";
+  let k8sNamespace = "prod";
+  let k8sWorkload = "deployment/app";
+  let k8sContainer = "app";
+  let helmRelease = "";
+  let helmNamespace = "prod";
+  let helmChart = "";
+  let helmSetImage = "image.repository";
+  let helmSetDigest = "image.digest";
+  let webhookUrl = "";
+  let scriptCommand = "/usr/local/bin/deploy";
+
+  $: isOwner = store.user?.role === "owner";
+
+  const load = async () => {
+    try {
+      const [tData, kData] = await Promise.all([
+        apiGet("/api/admin/targets"),
+        apiGet("/api/admin/ssh-keys"),
+      ]);
+      targets = tData.targets || [];
+      sshKeys = kData.keys || [];
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  const selectTab = (tab) => {
+    activeTab = tab;
+  };
+
+  const generateKey = async () => {
+    busy = true;
+    try {
+      const res = await apiPost("/api/admin/ssh-keys/generate", {
+        name: keyName,
+      });
+      notify("ok", res.message || "SSH keypair generated.");
+      lastGeneratedKey = res.key || null;
+      keyName = "";
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      busy = false;
+    }
+  };
+
+  const deleteKey = async (kName) => {
+    try {
+      const res = await apiPost(`/api/admin/ssh-keys/${encodeURIComponent(kName)}/delete`);
+      notify("ok", res.message || `Revoked ${kName}.`);
+      if (lastGeneratedKey?.name === kName) lastGeneratedKey = null;
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  const copyText = async (text, label) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify("ok", `Copied ${label} to clipboard.`);
+    } catch {
+      notify("err", "Clipboard write failed.");
+    }
+  };
+
+  const buildConfig = () => {
+    switch (kind) {
+      case "ssh":
+        return {
+          host: sshHost.trim(),
+          user: sshUser.trim(),
+          port: Number(sshPort) || 22,
+          command: sshCommand
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+        };
+      case "compose":
+        return { project_dir: composeDir.trim() };
+      case "s3":
+        return {
+          bucket: s3Bucket.trim(),
+          prefix: s3Prefix.trim(),
+          region: s3Region.trim(),
+          cloudfront_distribution_id: s3Cloudfront.trim() || null,
+        };
+      case "kubernetes":
+        return {
+          namespace: k8sNamespace.trim(),
+          workload: k8sWorkload.trim(),
+          container: k8sContainer.trim(),
+        };
+      case "helm":
+        return {
+          release: helmRelease.trim(),
+          namespace: helmNamespace.trim(),
+          chart: helmChart.trim(),
+          set_image: helmSetImage.trim(),
+          set_digest: helmSetDigest.trim(),
+        };
+      case "webhook":
+        return { url: webhookUrl.trim() };
+      default:
+        return {
+          command: scriptCommand
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+        };
+    }
+  };
+
+  const saveTarget = async () => {
+    busy = true;
+    try {
+      const res = await apiPost("/api/admin/targets", {
+        name,
+        kind,
+        config: buildConfig(),
+        ssh_key_name: kind === "ssh" && sshKeyName ? sshKeyName : null,
+      });
+      notify("ok", res.message || "Target saved.");
+      name = "";
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      busy = false;
+    }
+  };
+
+  const deleteTarget = async (tName) => {
+    try {
+      const res = await apiPost(`/api/admin/targets/${encodeURIComponent(tName)}/delete`);
+      notify("ok", res.message || `Deleted ${tName}.`);
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  const summarize = (t) => {
+    const c = t.config || {};
+    if (t.kind === "ssh") return `${c.user || "deploy"}@${c.host || "?"}:${c.port || 22}`;
+    if (t.kind === "compose") return c.project_dir || "—";
+    if (t.kind === "s3") return `s3://${c.bucket || "?"}/${c.prefix || ""}`;
+    if (t.kind === "kubernetes") return `${c.namespace || "default"} / ${c.workload || "?"}`;
+    if (t.kind === "helm") return `${c.namespace || "default"} / ${c.release || "?"}`;
+    if (t.kind === "webhook") return c.url || "—";
+    return Array.isArray(c.command) ? c.command.join(" ") : "—";
+  };
+
+  await load();
+</script>
+
+<main class="wrap view-enter">
+  <div class="kicker">Delivery Endpoints // Targets &amp; Credentials</div>
+  <h1>Targets &amp; SSH keypairs</h1>
+  <p class="muted">
+    Configure reusable deploy destinations (SSH, Docker Compose, S3, Kubernetes, Helm, Webhook) and generate dedicated ed25519 SSH keypairs per host. All changes are audited.
+  </p>
+
+  <div class="card">
+    <div class="tabs" role="tablist">
+      <button
+        type="button"
+        role="tab"
+        class="tab-btn"
+        :class.active="activeTab === 'targets'"
+        @click="selectTab('targets')"
+      >
+        <span>01 // Destinations ({{ targets.length }})</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="tab-btn"
+        :class.active="activeTab === 'keys'"
+        @click="selectTab('keys')"
+      >
+        <span>02 // SSH Keypairs ({{ sshKeys.length }})</span>
+      </button>
+    </div>
+
+    <div :if="activeTab === 'targets'">
+      <form :if="isOwner" @submit.prevent="saveTarget" class="mb-1">
+        <h2>Create or update destination</h2>
+        <div class="form-row">
+          <div>
+            <label for="t-name">Target slug</label>
+            <input
+              id="t-name"
+              type="text"
+              required
+              placeholder="prod-eu-ssh"
+              :value="name"
+              @input="name = $event.target.value"
+            />
+          </div>
+          <div>
+            <label for="t-kind">Target type</label>
+            <select
+              id="t-kind"
+              class="cselect"
+              :value="kind"
+              @change="kind = $event.target.value"
+            >
+              <button type="button"><selectedcontent></selectedcontent></button>
+              <option value="ssh">SSH — pinned authorized_keys command</option>
+              <option value="compose">Docker Compose — digest-pinned pull/up</option>
+              <option value="s3">AWS S3 + CloudFront — OCI static sync</option>
+              <option value="kubernetes">Kubernetes — kubectl set image</option>
+              <option value="helm">Helm — atomic digest-pinned upgrade</option>
+              <option value="webhook">Outbound Webhook — signed JSON POST</option>
+              <option value="script">Local Script — fixed argv</option>
+            </select>
+          </div>
+        </div>
+
+        <div :if="kind === 'ssh'">
+          <div class="form-row">
+            <div>
+              <label for="ssh-host">Host</label>
+              <input id="ssh-host" type="text" required placeholder="prod1.example.com" :value="sshHost" @input="sshHost = $event.target.value" />
+            </div>
+            <div>
+              <label for="ssh-user">User</label>
+              <input id="ssh-user" type="text" required :value="sshUser" @input="sshUser = $event.target.value" />
+            </div>
+            <div>
+              <label for="ssh-port">Port</label>
+              <input id="ssh-port" type="number" min="1" max="65535" :value="sshPort" @input="sshPort = $event.target.value" />
+            </div>
+          </div>
+          <div class="form-row">
+            <div>
+              <label for="ssh-cmd">Remote command words (comma-separated)</label>
+              <input id="ssh-cmd" type="text" required :value="sshCommand" @input="sshCommand = $event.target.value" />
+            </div>
+            <div>
+              <label for="ssh-key">Dedicated SSH keypair</label>
+              <select id="ssh-key" class="cselect" :value="sshKeyName" @change="sshKeyName = $event.target.value">
+                <button type="button"><selectedcontent></selectedcontent></button>
+                <option value="">Host default SSH agent / key</option>
+                <option :each="k of sshKeys" :value="k.name">{{ k.name }} ({{ k.fingerprint }})</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div :elseif="kind === 'compose'">
+          <label for="c-dir">Project directory (absolute path)</label>
+          <input id="c-dir" type="text" required :value="composeDir" @input="composeDir = $event.target.value" />
+        </div>
+
+        <div :elseif="kind === 's3'" class="form-row">
+          <div>
+            <label for="s3-b">S3 Bucket</label>
+            <input id="s3-b" type="text" required placeholder="www.example.com" :value="s3Bucket" @input="s3Bucket = $event.target.value" />
+          </div>
+          <div>
+            <label for="s3-p">Prefix (optional)</label>
+            <input id="s3-p" type="text" placeholder="site/" :value="s3Prefix" @input="s3Prefix = $event.target.value" />
+          </div>
+          <div>
+            <label for="s3-r">AWS Region</label>
+            <input id="s3-r" type="text" required :value="s3Region" @input="s3Region = $event.target.value" />
+          </div>
+          <div>
+            <label for="s3-cf">CloudFront Distribution ID (optional)</label>
+            <input id="s3-cf" type="text" placeholder="E2ABCDEF123456" :value="s3Cloudfront" @input="s3Cloudfront = $event.target.value" />
+          </div>
+        </div>
+
+        <div :elseif="kind === 'kubernetes'" class="form-row">
+          <div>
+            <label for="k8s-ns">Namespace</label>
+            <input id="k8s-ns" type="text" required :value="k8sNamespace" @input="k8sNamespace = $event.target.value" />
+          </div>
+          <div>
+            <label for="k8s-w">Workload</label>
+            <input id="k8s-w" type="text" required placeholder="deployment/my-app" :value="k8sWorkload" @input="k8sWorkload = $event.target.value" />
+          </div>
+          <div>
+            <label for="k8s-c">Container</label>
+            <input id="k8s-c" type="text" required :value="k8sContainer" @input="k8sContainer = $event.target.value" />
+          </div>
+        </div>
+
+        <div :elseif="kind === 'helm'" class="form-row">
+          <div>
+            <label for="h-rel">Release</label>
+            <input id="h-rel" type="text" required placeholder="my-app" :value="helmRelease" @input="helmRelease = $event.target.value" />
+          </div>
+          <div>
+            <label for="h-ns">Namespace</label>
+            <input id="h-ns" type="text" required :value="helmNamespace" @input="helmNamespace = $event.target.value" />
+          </div>
+          <div>
+            <label for="h-ch">Chart (path or oci://...)</label>
+            <input id="h-ch" type="text" required placeholder="oci://ghcr.io/org/charts/app" :value="helmChart" @input="helmChart = $event.target.value" />
+          </div>
+        </div>
+
+        <div :elseif="kind === 'webhook'">
+          <label for="w-url">Webhook URL</label>
+          <input id="w-url" type="text" required placeholder="https://hooks.example.com/deploy" :value="webhookUrl" @input="webhookUrl = $event.target.value" />
+        </div>
+
+        <div :else>
+          <label for="sc-cmd">Command argv (comma-separated, absolute path first)</label>
+          <input id="sc-cmd" type="text" required :value="scriptCommand" @input="scriptCommand = $event.target.value" />
+        </div>
+
+        <button type="submit" :disabled="busy">
+          {{ busy ? "Saving…" : "Save destination" }}
+        </button>
+      </form>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Type</th>
+              <th>Endpoint / Spec</th>
+              <th>SSH Key</th>
+              <th>Updated</th>
+              <th :if="isOwner">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :if="targets.length === 0">
+              <td colspan="6" class="empty-state">No UI-managed destinations configured yet.</td>
+            </tr>
+            <tr :each="t of targets">
+              <td class="mono"><strong>{{ t.name }}</strong></td>
+              <td><span class="badge admin">{{ t.kind }}</span></td>
+              <td class="mono">{{ summarize(t) }}</td>
+              <td class="mono muted">{{ t.ssh_key_name || "—" }}</td>
+              <td class="mono muted">{{ fmt.fmtTime(t.updated_at) }}</td>
+              <td :if="isOwner">
+                <button type="button" class="danger sm" @click="deleteTarget(t.name)">Delete</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div :else>
+      <form :if="isOwner" @submit.prevent="generateKey" class="mb-1">
+        <h2>Generate dedicated ed25519 SSH keypair</h2>
+        <p class="muted">
+          Private keys are generated with <code>ssh-keygen -t ed25519</code> and kept on disk (<code>0600</code>); only the public key and pinned <code>authorized_keys</code> snippet are shown here.
+        </p>
+        <div class="form-row">
+          <div>
+            <label for="k-name">Keypair name</label>
+            <input
+              id="k-name"
+              type="text"
+              required
+              placeholder="prod-eu-1"
+              :value="keyName"
+              @input="keyName = $event.target.value"
+            />
+          </div>
+        </div>
+        <button type="submit" :disabled="busy">
+          {{ busy ? "Generating…" : "Generate ed25519 keypair" }}
+        </button>
+      </form>
+
+      <div class="flash ok" :if="lastGeneratedKey">
+        <strong>New key '{{ lastGeneratedKey.name }}' ready.</strong> Add this line to the destination host's <code>~/.ssh/authorized_keys</code>:
+        <div class="mono break-all">{{ lastGeneratedKey.authorized_keys_example }}</div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Fingerprint</th>
+              <th>Public key</th>
+              <th>Created</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :if="sshKeys.length === 0">
+              <td colspan="5" class="empty-state">No dedicated SSH keypairs generated yet.</td>
+            </tr>
+            <tr :each="k of sshKeys">
+              <td class="mono"><strong>{{ k.name }}</strong></td>
+              <td class="mono muted">{{ k.fingerprint }}</td>
+              <td class="mono">{{ k.public_key.slice(0, 44) }}…</td>
+              <td class="mono muted">{{ fmt.fmtTime(k.created_at) }}</td>
+              <td>
+                <div class="row-actions">
+                  <button
+                    type="button"
+                    class="secondary sm"
+                    @click="copyText(k.authorized_keys_example, 'authorized_keys line')"
+                  >
+                    Copy authorized_keys
+                  </button>
+                  <button
+                    type="button"
+                    class="danger sm"
+                    :if="isOwner"
+                    @click="deleteKey(k.name)"
+                  >
+                    Revoke
+                  </button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</main>

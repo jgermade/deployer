@@ -547,3 +547,100 @@ fn filtered_deploys_matches_project_env_and_status() {
         vec![id1]
     );
 }
+
+#[test]
+fn audit_log_ssh_keys_targets_and_projects_lifecycle() {
+    use deployer_store::{
+        AuditFilter, ManagedProjectRecord, ManagedTargetRecord, NewAuditEntry, SshKeyRecord,
+    };
+
+    let store = Store::open_in_memory().expect("open");
+
+    // Audit log preserves actor_email + actor_role snapshot and supports filtering.
+    store
+        .record_audit(&NewAuditEntry {
+            at: 1000,
+            actor_email: "alice@example.com",
+            actor_role: "owner",
+            action: "ssh_key.generate",
+            resource_type: "ssh_key",
+            resource_id: "prod-eu",
+            details: &json!({ "fingerprint": "SHA256:abc" }),
+        })
+        .expect("record audit 1");
+    store
+        .record_audit(&NewAuditEntry {
+            at: 1005,
+            actor_email: "bob@example.com",
+            actor_role: "admin",
+            action: "user.upsert",
+            resource_type: "user",
+            resource_id: "carol@example.com",
+            details: &json!({ "role": "member" }),
+        })
+        .expect("record audit 2");
+
+    let all = store
+        .list_audit_logs(&AuditFilter::default(), 50)
+        .expect("list all");
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].actor_email, "bob@example.com");
+    assert_eq!(all[0].actor_role, "admin");
+    assert_eq!(all[1].actor_email, "alice@example.com");
+    assert_eq!(all[1].actor_role, "owner");
+
+    let only_alice = store
+        .list_audit_logs(
+            &AuditFilter {
+                actor_email: Some("alice@example.com"),
+                ..Default::default()
+            },
+            50,
+        )
+        .expect("filter actor");
+    assert_eq!(only_alice.len(), 1);
+    assert_eq!(only_alice[0].resource_id, "prod-eu");
+
+    // SSH key + managed target + managed project lifecycle.
+    let key = SshKeyRecord {
+        name: "prod-eu".into(),
+        public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest deployer:prod-eu".into(),
+        private_key_path: "/var/lib/deployer/ssh-keys/prod-eu".into(),
+        fingerprint: "SHA256:abc".into(),
+        created_at: 1000,
+        created_by: "alice@example.com".into(),
+    };
+    store.insert_ssh_key(&key).expect("insert key");
+    assert_eq!(store.list_ssh_keys().expect("list keys").len(), 1);
+
+    let target = ManagedTargetRecord {
+        name: "eu-web".into(),
+        kind: "ssh".into(),
+        config_json: r#"{"host":"10.0.0.5","user":"deploy","port":22,"command":["deploy-web"]}"#
+            .into(),
+        ssh_key_name: Some("prod-eu".into()),
+        updated_at: 1001,
+        updated_by: "alice@example.com".into(),
+    };
+    store.upsert_managed_target(&target).expect("upsert target");
+    assert_eq!(store.list_managed_targets().expect("list targets").len(), 1);
+
+    let project = ManagedProjectRecord {
+        name: "web-app".into(),
+        config_json: r#"{"image":"ghcr.io/org/web","version_pattern":"^v\\d+\\.\\d+\\.\\d+$"}"#
+            .into(),
+        updated_at: 1002,
+        updated_by: "alice@example.com".into(),
+    };
+    store
+        .upsert_managed_project(&project)
+        .expect("upsert project");
+    assert_eq!(
+        store.list_managed_projects().expect("list projects").len(),
+        1
+    );
+
+    assert!(store.delete_managed_project("web-app").expect("del proj"));
+    assert!(store.delete_managed_target("eu-web").expect("del target"));
+    assert!(store.delete_ssh_key("prod-eu").expect("del key").is_some());
+}
