@@ -1,5 +1,5 @@
 <script :setup>
-  const [{ store, apiGet, apiPost, notify }, fmt] = await $importAll([
+  const [{ store, apiGet, apiPost, navigate, notify }, fmt] = await $importAll([
     "../lib/api.js",
     "../lib/format.js",
   ]);
@@ -7,37 +7,47 @@
   let yamlProjects = [];
   let managedProjects = [];
   let targets = [];
-  let activeStep = "trigger";
   let busy = false;
 
-  // 01 // Trigger
-  let name = "";
-  let triggerKind = "oidc";
-  let oidcIssuer = "github";
-  let oidcSub = "repo:org/app:environment:production";
-  let githubWebhook = false;
+  // Modal state (shared between New deploy & Edit deploy)
+  let modalOpen = false;
+  let editingExisting = false;
+  let activeTab = "triggers";
 
-  // 02 // Fetch
-  let fetchSource = "oci";
-  let image = "ghcr.io/org/app";
-  let versionPattern = "^v\\d+\\.\\d+\\.\\d+$";
-  let cosignIdentity = "";
-  let cosignIssuer = "https://token.actions.githubusercontent.com";
+  // Deploy identity
+  let deployName = "";
+  let defaultEnv = "production";
 
-  // 03 // Transform
-  let transformKind = "none";
-  let transformSubdir = "dist";
-  let transformStrip = "1";
+  // 01 // Triggers
+  let triggers = [];
+  let newTrigKind = "oidc";
+  let newTrigIssuer = "github";
+  let newTrigSub = "repo:org/app:environment:production";
+  let newTrigRepo = "org/app";
+  let newTrigCreators = "";
+  let newTrigRefPattern = "^v\\d+\\.\\d+\\.\\d+$";
 
-  // 04 // Delivery
-  let envName = "production";
-  let targetName = "";
+  // 02 // Fetches
+  let fetches = [];
+  let newFetchSource = "oci";
+  let newFetchRef = "ghcr.io/org/app";
+  let newFetchPattern = "^v\\d+\\.\\d+\\.\\d+$";
+  let newFetchCosignId = "";
+  let newFetchCosignIssuer = "https://token.actions.githubusercontent.com";
+
+  // 03 // Transforms
+  let transforms = [];
+  let newTransformType = "extract_tar";
+  let newTransformPath = "dist";
+  let newTransformStrip = "1";
+  let newTransformTo = "";
+
+  // 04 // Deliveries
+  let deliveries = [];
+  let newDelivEnv = "production";
+  let newDelivTarget = "";
 
   $: isOwner = store.user?.role === "owner";
-
-  const selectStep = (step) => {
-    activeStep = step;
-  };
 
   const load = async () => {
     try {
@@ -48,68 +58,367 @@
       yamlProjects = pData.yaml_projects || [];
       managedProjects = pData.managed_projects || [];
       targets = tData.targets || [];
+      if (!newDelivTarget && targets.length > 0) {
+        newDelivTarget = targets[0].name;
+      }
     } catch (e) {
       notify("err", e.message);
     }
   };
 
-  const buildTransform = () => {
-    if (transformKind === "subdir") {
-      return [{ type: "subdir", path: transformSubdir.trim() || "dist" }];
-    }
-    if (transformKind === "extract_tar") {
-      return [
-        { type: "extract_tar", strip_components: Number(transformStrip) || 0 },
-      ];
-    }
-    if (transformKind === "extract_zip") {
-      return [
-        { type: "extract_zip", strip_components: Number(transformStrip) || 0 },
-      ];
-    }
-    if (transformKind === "strip_prefix") {
-      return [{ type: "strip_prefix", prefix: transformSubdir.trim() || "dist" }];
+  const resetDraftFields = () => {
+    newTrigKind = "oidc";
+    newTrigIssuer = "github";
+    newTrigSub = "repo:org/app:environment:production";
+    newTrigRepo = "org/app";
+    newTrigCreators = "";
+    newTrigRefPattern = "^v\\d+\\.\\d+\\.\\d+$";
+
+    newFetchSource = "oci";
+    newFetchRef = "ghcr.io/org/app";
+    newFetchPattern = "^v\\d+\\.\\d+\\.\\d+$";
+    newFetchCosignId = "";
+    newFetchCosignIssuer = "https://token.actions.githubusercontent.com";
+
+    newTransformType = "extract_tar";
+    newTransformPath = "dist";
+    newTransformStrip = "1";
+    newTransformTo = "";
+
+    newDelivEnv = defaultEnv || "production";
+    newDelivTarget = targets.length > 0 ? targets[0].name : "";
+  };
+
+  const openNewModal = () => {
+    editingExisting = false;
+    activeTab = "triggers";
+    deployName = "";
+    defaultEnv = "production";
+    triggers = [
+      {
+        kind: "manual",
+        summary: "Manual UI dispatch (owner / admin)",
+      },
+    ];
+    fetches = [
+      {
+        source: "oci",
+        image: "ghcr.io/org/app",
+        version_pattern: "^v\\d+\\.\\d+\\.\\d+$",
+        cosign: {
+          identity: "",
+          issuer: "https://token.actions.githubusercontent.com",
+        },
+      },
+    ];
+    transforms = [];
+    deliveries = targets.length > 0
+      ? [{ environment: "production", target: targets[0].name }]
+      : [];
+    resetDraftFields();
+    modalOpen = true;
+  };
+
+  const normalizeTriggers = (cfg) => {
+    if (Array.isArray(cfg.triggers)) return cfg.triggers.map((t) => ({ ...t }));
+    if (cfg.trigger) return [{ ...cfg.trigger }];
+    if (Array.isArray(cfg.environments)) {
+      return cfg.environments
+        .filter((e) => e.trigger_sub)
+        .map((e) => ({ kind: "oidc", issuer: "github", sub: e.trigger_sub }));
     }
     return [];
   };
 
-  const saveProject = async () => {
-    if (!name.trim()) {
-      activeStep = "trigger";
-      notify("err", "Enter a project slug in step 01 (Trigger).");
+  const normalizeFetches = (cfg) => {
+    if (Array.isArray(cfg.fetches)) return cfg.fetches.map((f) => ({ ...f }));
+    if (cfg.fetch) return [{ ...cfg.fetch }];
+    if (cfg.image) {
+      return [
+        {
+          source: "oci",
+          image: cfg.image,
+          version_pattern: cfg.version_pattern || "^v\\d+\\.\\d+\\.\\d+$",
+          cosign: cfg.cosign || { identity: "", issuer: "" },
+        },
+      ];
+    }
+    return [];
+  };
+
+  const normalizeTransforms = (cfg) => {
+    if (Array.isArray(cfg.transforms)) return cfg.transforms.map((t) => ({ ...t }));
+    if (Array.isArray(cfg.transform)) return cfg.transform.map((t) => ({ ...t }));
+    return [];
+  };
+
+  const normalizeDeliveries = (cfg) => {
+    if (Array.isArray(cfg.deliveries)) return cfg.deliveries.map((d) => ({ ...d }));
+    if (cfg.delivery && cfg.delivery.target) return [{ ...cfg.delivery }];
+    if (Array.isArray(cfg.environments)) {
+      return cfg.environments
+        .filter((e) => e.target)
+        .map((e) => ({ environment: e.name || "production", target: e.target }));
+    }
+    return [];
+  };
+
+  const openEditModal = (project) => {
+    const cfg = project.config || {};
+    editingExisting = true;
+    activeTab = "triggers";
+    deployName = project.name;
+    defaultEnv = cfg.default_environment || cfg.delivery?.environment || "production";
+    triggers = normalizeTriggers(cfg);
+    fetches = normalizeFetches(cfg);
+    transforms = normalizeTransforms(cfg);
+    deliveries = normalizeDeliveries(cfg);
+    resetDraftFields();
+    modalOpen = true;
+  };
+
+  const closeModal = () => {
+    if (!busy) modalOpen = false;
+  };
+
+  const onBackdropClick = (ev) => {
+    if (ev.target === ev.currentTarget) closeModal();
+  };
+
+  const selectTab = (tab) => {
+    activeTab = tab;
+  };
+
+  const prevTab = () => {
+    if (activeTab === "deliveries") activeTab = "transforms";
+    else if (activeTab === "transforms") activeTab = "fetches";
+    else if (activeTab === "fetches") activeTab = "triggers";
+  };
+
+  const nextTab = () => {
+    if (activeTab === "triggers") activeTab = "fetches";
+    else if (activeTab === "fetches") activeTab = "transforms";
+    else if (activeTab === "transforms") activeTab = "deliveries";
+  };
+
+  // --- Stage 01: Triggers ----------------------------------------------------
+  const addTrigger = () => {
+    if (newTrigKind === "oidc") {
+      if (!newTrigSub.trim()) {
+        notify("err", "OIDC subject (sub) is required.");
+        return;
+      }
+      triggers = [
+        ...triggers,
+        {
+          kind: "oidc",
+          issuer: newTrigIssuer.trim() || "github",
+          sub: newTrigSub.trim(),
+        },
+      ];
+    } else if (newTrigKind === "github_release" || newTrigKind === "github_deployment") {
+      if (!newTrigRepo.trim()) {
+        notify("err", "GitHub repository (owner/repo) is required.");
+        return;
+      }
+      const creators = newTrigCreators
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      triggers = [
+        ...triggers,
+        {
+          kind: newTrigKind,
+          github_repo: newTrigRepo.trim(),
+          creators,
+          ref_pattern: newTrigRefPattern.trim() || "^v\\d+\\.\\d+\\.\\d+$",
+        },
+      ];
+    } else if (newTrigKind === "custom_webhook") {
+      const slug = deployName.trim() || "<deploy>";
+      const env = defaultEnv.trim() || "production";
+      triggers = [
+        ...triggers,
+        {
+          kind: "custom_webhook",
+          endpoint: `/v1/webhooks/custom/${slug}/${env}`,
+        },
+      ];
+    } else {
+      triggers = [
+        ...triggers,
+        {
+          kind: "manual",
+          summary: "Manual UI dispatch (owner / admin)",
+        },
+      ];
+    }
+  };
+
+  const removeTrigger = (idx) => {
+    triggers = triggers.filter((_, i) => i !== idx);
+  };
+
+  const triggerLabel = (t) => {
+    if (t.kind === "oidc") return `OIDC JWT (${t.issuer || "oidc"})`;
+    if (t.kind === "github_release") return "GitHub Release / Tag Webhook";
+    if (t.kind === "github_deployment") return "GitHub Deployment Webhook";
+    if (t.kind === "custom_webhook") return "Custom HMAC-SHA256 Webhook";
+    return "Manual UI Dispatch";
+  };
+
+  const triggerDetail = (t) => {
+    if (t.kind === "oidc") return t.sub || "—";
+    if (t.kind === "github_release" || t.kind === "github_deployment") {
+      const who = Array.isArray(t.creators) && t.creators.length > 0 ? t.creators.join(", ") : "any creator";
+      return `${t.github_repo || "—"} · ${who} · ${t.ref_pattern || "*"}`;
+    }
+    if (t.kind === "custom_webhook") {
+      return t.endpoint || `/v1/webhooks/custom/${deployName || "<deploy>"}/${defaultEnv || "production"}`;
+    }
+    return t.summary || "Dispatched from Stations dashboard";
+  };
+
+  // --- Stage 02: Fetches -----------------------------------------------------
+  const addFetch = () => {
+    if (!newFetchRef.trim()) {
+      notify("err", "Artifact reference / URL is required.");
+      return;
+    }
+    fetches = [
+      ...fetches,
+      {
+        source: newFetchSource,
+        image: newFetchRef.trim(),
+        version_pattern: newFetchPattern.trim() || "^v\\d+\\.\\d+\\.\\d+$",
+        cosign:
+          newFetchSource === "oci"
+            ? {
+                identity: newFetchCosignId.trim(),
+                issuer: newFetchCosignIssuer.trim(),
+              }
+            : null,
+      },
+    ];
+  };
+
+  const removeFetch = (idx) => {
+    fetches = fetches.filter((_, i) => i !== idx);
+  };
+
+  const fetchTitle = (f) => {
+    if (f.source === "github_release") return "GitHub Release Asset";
+    if (f.source === "https") return "HTTPS Archive";
+    return "OCI Registry";
+  };
+
+  const fetchDetail = (f) => {
+    const ref = f.image || f.url || "—";
+    const pat = f.version_pattern ? ` · ${f.version_pattern}` : "";
+    return `${ref}${pat}`;
+  };
+
+  // --- Stage 03: Transforms --------------------------------------------------
+  const addTransform = () => {
+    if (newTransformType === "extract_tar" || newTransformType === "extract_zip") {
+      transforms = [
+        ...transforms,
+        { type: newTransformType, strip_components: Number(newTransformStrip) || 0 },
+      ];
+    } else if (newTransformType === "subdir") {
+      transforms = [
+        ...transforms,
+        { type: "subdir", path: newTransformPath.trim() || "dist" },
+      ];
+    } else if (newTransformType === "strip_prefix") {
+      transforms = [
+        ...transforms,
+        { type: "strip_prefix", prefix: newTransformPath.trim() || "dist" },
+      ];
+    } else if (newTransformType === "rename") {
+      if (!newTransformPath.trim() || !newTransformTo.trim()) {
+        notify("err", "Both source and destination paths are required for rename.");
+        return;
+      }
+      transforms = [
+        ...transforms,
+        { type: "rename", from: newTransformPath.trim(), to: newTransformTo.trim() },
+      ];
+    }
+  };
+
+  const removeTransform = (idx) => {
+    transforms = transforms.filter((_, i) => i !== idx);
+  };
+
+  const moveTransformUp = (idx) => {
+    if (idx <= 0) return;
+    const copy = [...transforms];
+    const tmp = copy[idx - 1];
+    copy[idx - 1] = copy[idx];
+    copy[idx] = tmp;
+    transforms = copy;
+  };
+
+  const transformDetail = (tr) => {
+    if (tr.type === "extract_tar" || tr.type === "extract_zip") {
+      return `strip_components=${tr.strip_components || 0}`;
+    }
+    if (tr.type === "subdir") return `path=${tr.path || "dist"}`;
+    if (tr.type === "strip_prefix") return `prefix=${tr.prefix || ""}`;
+    if (tr.type === "rename") return `${tr.from} → ${tr.to}`;
+    return "pass-through";
+  };
+
+  // --- Stage 04: Deliveries --------------------------------------------------
+  const addDelivery = () => {
+    if (!newDelivEnv.trim() || !newDelivTarget.trim()) {
+      notify("err", "Environment and target destination are required.");
+      return;
+    }
+    const targetObj = targets.find((t) => t.name === newDelivTarget);
+    deliveries = [
+      ...deliveries,
+      {
+        environment: newDelivEnv.trim(),
+        target: newDelivTarget,
+        target_kind: targetObj?.kind || "",
+      },
+    ];
+  };
+
+  const removeDelivery = (idx) => {
+    deliveries = deliveries.filter((_, i) => i !== idx);
+  };
+
+  // --- Save & Delete ---------------------------------------------------------
+  const saveDeploy = async () => {
+    const slug = deployName.trim().toLowerCase();
+    if (!slug) {
+      notify("err", "Deploy slug is required.");
+      return;
+    }
+    if (fetches.length === 0) {
+      activeTab = "fetches";
+      notify("err", "Add at least one Fetch source in tab 02.");
       return;
     }
     busy = true;
     try {
+      const primaryFetch = fetches[0];
       const res = await apiPost("/api/admin/projects", {
-        name,
+        name: slug,
         config: {
-          trigger: {
-            kind: triggerKind,
-            issuer: oidcIssuer.trim(),
-            sub: oidcSub.trim(),
-            github_webhook: githubWebhook,
-          },
-          fetch: {
-            source: fetchSource,
-            image: image.trim(),
-            version_pattern: versionPattern.trim(),
-            cosign: {
-              identity: cosignIdentity.trim(),
-              issuer: cosignIssuer.trim(),
-            },
-          },
-          transform: buildTransform(),
-          delivery: {
-            environment: envName.trim(),
-            target: targetName,
-          },
-          image: image.trim(),
+          default_environment: defaultEnv.trim() || "production",
+          triggers,
+          fetches,
+          transforms,
+          deliveries,
+          image: primaryFetch?.image || "",
         },
       });
-      notify("ok", res.message || "Pipeline saved.");
-      name = "";
-      activeStep = "trigger";
+      notify("ok", res.message || `Saved deploy '${slug}'.`);
+      modalOpen = false;
       await load();
     } catch (e) {
       notify("err", e.message);
@@ -130,186 +439,96 @@
     }
   };
 
-  const describePipeline = (p) => {
-    const c = p.config || {};
-    const f = c.fetch?.source || "oci";
-    const t = Array.isArray(c.transform) && c.transform.length > 0 ? c.transform[0].type : "none";
-    const d = c.delivery?.target || "—";
-    return `${f} → ${t} → ${d}`;
+  const countTriggers = (p) => normalizeTriggers(p.config || {}).length;
+  const summarizeTriggers = (p) => {
+    const list = normalizeTriggers(p.config || {});
+    if (list.length === 0) return "none";
+    return list.map((t) => t.kind || "oidc").join(", ");
+  };
+  const summarizeFetches = (p) => {
+    const list = normalizeFetches(p.config || {});
+    if (list.length === 0) return "—";
+    const first = list[0];
+    return list.length > 1
+      ? `${first.image || first.source} (+${list.length - 1})`
+      : first.image || first.source || "oci";
+  };
+  const summarizeTransforms = (p) => {
+    const list = normalizeTransforms(p.config || {});
+    if (list.length === 0) return "pass-through";
+    return list.map((t) => t.type).join(" → ");
+  };
+  const summarizeDeliveries = (p) => {
+    const list = normalizeDeliveries(p.config || {});
+    if (list.length === 0) return "—";
+    return list.map((d) => `${d.environment}:${d.target}`).join(", ");
+  };
+
+  const goTargets = () => {
+    modalOpen = false;
+    navigate("/targets");
+  };
+
+  const goIntegrations = () => {
+    modalOpen = false;
+    navigate("/integrations");
   };
 
   await load();
 </script>
 
 <main class="wrap view-enter">
-  <div class="kicker">Assembly Line // 4-Stage Pipelines</div>
-  <h1>Projects &amp; deploy pipelines</h1>
-  <p class="muted">
-    Every deploy runs through four explicit stations: <strong>01 Trigger → 02 Fetch → 03 Transform → 04 Delivery</strong>. All changes are audited with operator email and role.
-  </p>
-
-  <div class="card" :if="isOwner">
-    <div class="tabs" role="tablist" aria-label="Pipeline stages">
-      <button type="button" role="tab" class="tab-btn" :class.active="activeStep === 'trigger'" @click="selectStep('trigger')">
-        <span>01 // Trigger</span>
-      </button>
-      <button type="button" role="tab" class="tab-btn" :class.active="activeStep === 'fetch'" @click="selectStep('fetch')">
-        <span>02 // Fetch</span>
-      </button>
-      <button type="button" role="tab" class="tab-btn" :class.active="activeStep === 'transform'" @click="selectStep('transform')">
-        <span>03 // Transform</span>
-      </button>
-      <button type="button" role="tab" class="tab-btn" :class.active="activeStep === 'delivery'" @click="selectStep('delivery')">
-        <span>04 // Delivery</span>
-      </button>
+  <div class="page-header-row">
+    <div>
+      <div class="kicker">Assembly Line // 4-Stage Deploy Pipelines</div>
+      <h1>Configured deploys</h1>
+      <p class="muted">
+        Manage every deploy through its four stages: <strong>01 Triggers → 02 Fetches → 03 Transforms → 04 Deliveries</strong>. All edits are audited with operator email and role.
+      </p>
     </div>
-
-    <form @submit.prevent="saveProject">
-      <div :if="activeStep === 'trigger'">
-        <h2>01 // Trigger &amp; authorization policy</h2>
-        <div class="form-row">
-          <div>
-            <label for="p-name">Project slug</label>
-            <input id="p-name" type="text" required placeholder="web-api" :value="name" @input="name = $event.target.value" />
-          </div>
-          <div>
-            <label for="p-trig">Trigger source</label>
-            <select id="p-trig" class="cselect" :value="triggerKind" @change="triggerKind = $event.target.value">
-              <button type="button"><selectedcontent></selectedcontent></button>
-              <option value="oidc">OIDC JWT (CI / GitHub Actions)</option>
-              <option value="github_webhook">GitHub Deployment Webhook (HMAC)</option>
-              <option value="webhook">Signed Generic Webhook</option>
-              <option value="manual">Manual / Operator Dispatch</option>
-            </select>
-          </div>
-        </div>
-        <div class="form-row">
-          <div>
-            <label for="p-iss">OIDC Issuer name</label>
-            <input id="p-iss" type="text" :value="oidcIssuer" @input="oidcIssuer = $event.target.value" />
-          </div>
-          <div>
-            <label for="p-sub">Allowed OIDC subject (`sub`)</label>
-            <input id="p-sub" type="text" :value="oidcSub" @input="oidcSub = $event.target.value" />
-          </div>
-        </div>
-        <div class="row-actions">
-          <button type="button" class="secondary" @click="selectStep('fetch')">Next: 02 Fetch →</button>
-        </div>
-      </div>
-
-      <div :elseif="activeStep === 'fetch'">
-        <h2>02 // Fetch &amp; cryptographic verification</h2>
-        <div class="form-row">
-          <div>
-            <label for="p-src">Artifact source</label>
-            <select id="p-src" class="cselect" :value="fetchSource" @change="fetchSource = $event.target.value">
-              <button type="button"><selectedcontent></selectedcontent></button>
-              <option value="oci">OCI Registry (tag → sha256 digest + cosign)</option>
-              <option value="github_release">GitHub Release asset (SHA-256 verified)</option>
-              <option value="https">HTTPS Archive (checksum verified)</option>
-            </select>
-          </div>
-          <div>
-            <label for="p-img">OCI Image / Repository</label>
-            <input id="p-img" type="text" required :value="image" @input="image = $event.target.value" />
-          </div>
-          <div>
-            <label for="p-pat">Version pattern (regex)</label>
-            <input id="p-pat" type="text" required :value="versionPattern" @input="versionPattern = $event.target.value" />
-          </div>
-        </div>
-        <div class="form-row">
-          <div>
-            <label for="p-cid">Cosign signer identity</label>
-            <input id="p-cid" type="text" placeholder="https://github.com/org/app/.github/workflows/build.yml@refs/heads/main" :value="cosignIdentity" @input="cosignIdentity = $event.target.value" />
-          </div>
-          <div>
-            <label for="p-ciss">Cosign OIDC issuer</label>
-            <input id="p-ciss" type="text" :value="cosignIssuer" @input="cosignIssuer = $event.target.value" />
-          </div>
-        </div>
-        <div class="row-actions">
-          <button type="button" class="secondary" @click="selectStep('trigger')">← 01 Trigger</button>
-          <button type="button" class="secondary" @click="selectStep('transform')">Next: 03 Transform →</button>
-        </div>
-      </div>
-
-      <div :elseif="activeStep === 'transform'">
-        <h2>03 // Transform assets (sandboxed, no shell)</h2>
-        <div class="form-row">
-          <div>
-            <label for="p-tr">Transform operation</label>
-            <select id="p-tr" class="cselect" :value="transformKind" @change="transformKind = $event.target.value">
-              <button type="button"><selectedcontent></selectedcontent></button>
-              <option value="none">None — pass-through (container digest / raw files)</option>
-              <option value="extract_tar">Extract .tar archive (anti zip-slip, no symlinks)</option>
-              <option value="extract_zip">Extract .zip archive (planned)</option>
-              <option value="subdir">Select subdirectory (e.g. dist/ or public/)</option>
-              <option value="strip_prefix">Strip leading path prefix</option>
-            </select>
-          </div>
-          <div :if="transformKind === 'subdir' || transformKind === 'strip_prefix'">
-            <label for="p-subd">Directory / prefix</label>
-            <input id="p-subd" type="text" :value="transformSubdir" @input="transformSubdir = $event.target.value" />
-          </div>
-          <div :if="transformKind === 'extract_tar' || transformKind === 'extract_zip'">
-            <label for="p-strip">Strip leading path components</label>
-            <input id="p-strip" type="number" min="0" max="8" :value="transformStrip" @input="transformStrip = $event.target.value" />
-          </div>
-        </div>
-        <div class="row-actions">
-          <button type="button" class="secondary" @click="selectStep('fetch')">← 02 Fetch</button>
-          <button type="button" class="secondary" @click="selectStep('delivery')">Next: 04 Delivery →</button>
-        </div>
-      </div>
-
-      <div :else>
-        <h2>04 // Delivery destination</h2>
-        <div class="form-row">
-          <div>
-            <label for="p-env">Environment</label>
-            <input id="p-env" type="text" required :value="envName" @input="envName = $event.target.value" />
-          </div>
-          <div>
-            <label for="p-tgt">Target destination</label>
-            <select id="p-tgt" class="cselect" :value="targetName" @change="targetName = $event.target.value">
-              <button type="button"><selectedcontent></selectedcontent></button>
-              <option value="">Select destination…</option>
-              <option :each="t of targets" :value="t.name">{{ t.name }} ({{ t.kind }})</option>
-            </select>
-          </div>
-        </div>
-        <div class="row-actions">
-          <button type="button" class="secondary" @click="selectStep('transform')">← 03 Transform</button>
-          <button type="submit" :disabled="busy">
-            {{ busy ? "Saving…" : "Save 4-stage pipeline" }}
-          </button>
-        </div>
-      </div>
-    </form>
+    <button type="button" :if="isOwner" @click="openNewModal">
+      + New deploy
+    </button>
   </div>
 
   <div class="section-bar">
-    <h2>UI-managed pipelines</h2>
-    <span class="mono muted">{{ managedProjects.length }} project(s)</span>
+    <h2>UI-managed deploys</h2>
+    <span class="mono muted">{{ managedProjects.length }} configured</span>
   </div>
   <div class="table-wrap">
     <table>
       <thead>
-        <tr><th>Name</th><th>Artifact</th><th>Pipeline (Fetch → Transform → Delivery)</th><th>Updated</th><th :if="isOwner">Actions</th></tr>
+        <tr>
+          <th>Deploy</th>
+          <th>01 Triggers</th>
+          <th>02 Fetches</th>
+          <th>03 Transforms</th>
+          <th>04 Deliveries</th>
+          <th>Updated</th>
+          <th :if="isOwner">Actions</th>
+        </tr>
       </thead>
       <tbody>
         <tr :if="managedProjects.length === 0">
-          <td colspan="5" class="empty-state">No UI-managed pipelines yet.</td>
+          <td colspan="7" class="empty-state">
+            No UI-managed deploys yet. Click <strong>+ New deploy</strong> to configure one.
+          </td>
         </tr>
         <tr :each="p of managedProjects">
           <td class="mono"><strong>{{ p.name }}</strong></td>
-          <td class="mono muted">{{ p.config?.image || p.config?.fetch?.image || "—" }}</td>
-          <td class="mono">{{ describePipeline(p) }}</td>
+          <td>
+            <span class="badge accent">{{ countTriggers(p) }}</span>
+            <span class="mono muted ml-sm">{{ summarizeTriggers(p) }}</span>
+          </td>
+          <td class="mono muted">{{ summarizeFetches(p) }}</td>
+          <td class="mono muted">{{ summarizeTransforms(p) }}</td>
+          <td class="mono">{{ summarizeDeliveries(p) }}</td>
           <td class="mono muted">{{ fmt.fmtTime(p.updated_at) }}</td>
           <td :if="isOwner">
-            <button type="button" class="danger sm" @click="deleteProject(p.name)">Delete</button>
+            <div class="row-actions">
+              <button type="button" class="secondary sm" @click="openEditModal(p)">Edit</button>
+              <button type="button" class="danger sm" @click="deleteProject(p.name)">Delete</button>
+            </div>
           </td>
         </tr>
       </tbody>
@@ -317,17 +536,17 @@
   </div>
 
   <div class="section-bar">
-    <h2>YAML-configured projects (read-only)</h2>
-    <span class="mono muted">{{ yamlProjects.length }} project(s)</span>
+    <h2>YAML-configured deploys (read-only)</h2>
+    <span class="mono muted">{{ yamlProjects.length }} loaded</span>
   </div>
   <div class="table-wrap">
     <table>
       <thead>
-        <tr><th>Name</th><th>Image</th><th>Environments</th><th>Source</th></tr>
+        <tr><th>Deploy</th><th>02 Fetch (OCI Image)</th><th>04 Environments</th><th>Source</th></tr>
       </thead>
       <tbody>
         <tr :if="yamlProjects.length === 0">
-          <td colspan="4" class="empty-state">No YAML projects loaded.</td>
+          <td colspan="4" class="empty-state">No YAML deploys loaded.</td>
         </tr>
         <tr :each="p of yamlProjects">
           <td class="mono"><strong>{{ p.name }}</strong></td>
@@ -339,3 +558,280 @@
     </table>
   </div>
 </main>
+
+<!-- Shared Create / Edit Deploy Modal -->
+<div class="modal-backdrop" :if="modalOpen" @click="onBackdropClick" role="dialog" aria-modal="true" aria-label="Configure deploy">
+  <div class="modal-dialog">
+    <div class="modal-head">
+      <div class="modal-head-title">
+        <h2>{{ editingExisting ? "Edit deploy" : "New deploy" }}</h2>
+        <span class="badge accent" :if="deployName">{{ deployName }}</span>
+      </div>
+      <button type="button" class="modal-close" aria-label="Close" @click="closeModal">×</button>
+    </div>
+
+    <div class="modal-identity">
+      <div class="form-row">
+        <div>
+          <label for="d-slug">Deploy slug</label>
+          <input
+            id="d-slug"
+            type="text"
+            required
+            placeholder="web-api"
+            :disabled="editingExisting"
+            :value="deployName"
+            @input="deployName = $event.target.value"
+          />
+        </div>
+        <div>
+          <label for="d-env">Default environment</label>
+          <input
+            id="d-env"
+            type="text"
+            placeholder="production"
+            :value="defaultEnv"
+            @input="defaultEnv = $event.target.value"
+          />
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-tabs" role="tablist" aria-label="Deploy pipeline stages">
+      <button type="button" role="tab" class="modal-tab-btn" :class.active="activeTab === 'triggers'" @click="selectTab('triggers')">
+        <span>01 // Triggers</span>
+        <span class="tab-count">{{ triggers.length }}</span>
+      </button>
+      <button type="button" role="tab" class="modal-tab-btn" :class.active="activeTab === 'fetches'" @click="selectTab('fetches')">
+        <span>02 // Fetches</span>
+        <span class="tab-count">{{ fetches.length }}</span>
+      </button>
+      <button type="button" role="tab" class="modal-tab-btn" :class.active="activeTab === 'transforms'" @click="selectTab('transforms')">
+        <span>03 // Transforms</span>
+        <span class="tab-count">{{ transforms.length }}</span>
+      </button>
+      <button type="button" role="tab" class="modal-tab-btn" :class.active="activeTab === 'deliveries'" @click="selectTab('deliveries')">
+        <span>04 // Deliveries</span>
+        <span class="tab-count">{{ deliveries.length }}</span>
+      </button>
+    </div>
+
+    <div class="modal-body">
+      <!-- TAB 1: TRIGGERS -->
+      <div :if="activeTab === 'triggers'">
+        <div class="stage-item-list" :if="triggers.length > 0">
+          <div class="stage-item" :each="(t, idx) of triggers">
+            <div class="stage-item-meta">
+              <div class="stage-item-title">{{ triggerLabel(t) }}</div>
+              <div class="stage-item-sub">{{ triggerDetail(t) }}</div>
+            </div>
+            <button type="button" class="danger sm" @click="removeTrigger(idx)">Remove</button>
+          </div>
+        </div>
+        <p class="muted" :if="triggers.length === 0">No triggers attached yet. Add at least one trigger below.</p>
+
+        <div class="stage-add-box">
+          <h3>Add trigger</h3>
+          <div class="form-row">
+            <div>
+              <label for="tr-kind">Trigger type</label>
+              <select id="tr-kind" class="cselect" :value="newTrigKind" @change="newTrigKind = $event.target.value">
+                <button type="button"><selectedcontent></selectedcontent></button>
+                <option value="oidc">OIDC JWT (CI / GitHub Actions / GitLab)</option>
+                <option value="github_release">GitHub Release / Tag Push (HMAC)</option>
+                <option value="github_deployment">GitHub Deployment Webhook (HMAC)</option>
+                <option value="custom_webhook">Signed Generic Webhook (HMAC-SHA256)</option>
+                <option value="manual">Manual UI Dispatch (owner / admin)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-row" :if="newTrigKind === 'oidc'">
+            <div>
+              <label for="tr-iss">OIDC Issuer</label>
+              <input id="tr-iss" type="text" :value="newTrigIssuer" @input="newTrigIssuer = $event.target.value" />
+            </div>
+            <div>
+              <label for="tr-sub">Allowed subject (sub)</label>
+              <input id="tr-sub" type="text" :value="newTrigSub" @input="newTrigSub = $event.target.value" />
+            </div>
+          </div>
+
+          <div class="form-row" :if="newTrigKind === 'github_release' || newTrigKind === 'github_deployment'">
+            <div>
+              <label for="tr-repo">GitHub repo (owner/repo)</label>
+              <input id="tr-repo" type="text" :value="newTrigRepo" @input="newTrigRepo = $event.target.value" />
+            </div>
+            <div>
+              <label for="tr-creators">Allowed creators (comma-separated)</label>
+              <input id="tr-creators" type="text" placeholder="octocat, release-bot" :value="newTrigCreators" @input="newTrigCreators = $event.target.value" />
+            </div>
+            <div>
+              <label for="tr-ref">Ref / tag regex</label>
+              <input id="tr-ref" type="text" :value="newTrigRefPattern" @input="newTrigRefPattern = $event.target.value" />
+            </div>
+          </div>
+
+          <p class="muted" :if="newTrigKind === 'custom_webhook'">
+            Endpoint: <code class="mono">/v1/webhooks/custom/{{ deployName || "&lt;deploy&gt;" }}/{{ defaultEnv || "production" }}</code>.
+            Manage signing secrets in <a class="link" href="/integrations" @click.prevent="goIntegrations">Integrations → Inbound Webhooks</a>.
+          </p>
+
+          <button type="button" class="secondary sm" @click="addTrigger">+ Add trigger</button>
+        </div>
+      </div>
+
+      <!-- TAB 2: FETCHES -->
+      <div :elseif="activeTab === 'fetches'">
+        <div class="stage-item-list" :if="fetches.length > 0">
+          <div class="stage-item" :each="(f, idx) of fetches">
+            <div class="stage-item-meta">
+              <div class="stage-item-title">{{ fetchTitle(f) }}</div>
+              <div class="stage-item-sub">{{ fetchDetail(f) }}</div>
+            </div>
+            <button type="button" class="danger sm" @click="removeFetch(idx)">Remove</button>
+          </div>
+        </div>
+        <p class="muted" :if="fetches.length === 0">No fetch sources configured yet.</p>
+
+        <div class="stage-add-box">
+          <h3>Add fetch source</h3>
+          <div class="form-row">
+            <div>
+              <label for="ft-src">Source</label>
+              <select id="ft-src" class="cselect" :value="newFetchSource" @change="newFetchSource = $event.target.value">
+                <button type="button"><selectedcontent></selectedcontent></button>
+                <option value="oci">OCI Registry (digest + cosign)</option>
+                <option value="github_release">GitHub Release asset (SHA-256)</option>
+                <option value="https">HTTPS Archive (checksum)</option>
+              </select>
+            </div>
+            <div>
+              <label for="ft-ref">Image / Repo / URL</label>
+              <input id="ft-ref" type="text" :value="newFetchRef" @input="newFetchRef = $event.target.value" />
+            </div>
+            <div>
+              <label for="ft-pat">Version pattern (regex)</label>
+              <input id="ft-pat" type="text" :value="newFetchPattern" @input="newFetchPattern = $event.target.value" />
+            </div>
+          </div>
+
+          <div class="form-row" :if="newFetchSource === 'oci'">
+            <div>
+              <label for="ft-cid">Cosign signer identity</label>
+              <input id="ft-cid" type="text" placeholder="https://github.com/org/app/.github/workflows/build.yml@refs/heads/main" :value="newFetchCosignId" @input="newFetchCosignId = $event.target.value" />
+            </div>
+            <div>
+              <label for="ft-ciss">Cosign OIDC issuer</label>
+              <input id="ft-ciss" type="text" :value="newFetchCosignIssuer" @input="newFetchCosignIssuer = $event.target.value" />
+            </div>
+          </div>
+
+          <button type="button" class="secondary sm" @click="addFetch">+ Add fetch</button>
+        </div>
+      </div>
+
+      <!-- TAB 3: TRANSFORMS -->
+      <div :elseif="activeTab === 'transforms'">
+        <div class="stage-item-list" :if="transforms.length > 0">
+          <div class="stage-item" :each="(tr, idx) of transforms">
+            <div class="stage-item-meta">
+              <div class="stage-item-title">#{{ idx + 1 }} · {{ tr.type }}</div>
+              <div class="stage-item-sub">{{ transformDetail(tr) }}</div>
+            </div>
+            <div class="row-actions">
+              <button type="button" class="secondary sm" :if="idx > 0" @click="moveTransformUp(idx)">↑</button>
+              <button type="button" class="danger sm" @click="removeTransform(idx)">Remove</button>
+            </div>
+          </div>
+        </div>
+        <p class="muted" :if="transforms.length === 0">
+          No transform steps configured — artifacts pass through directly (Identity).
+        </p>
+
+        <div class="stage-add-box">
+          <h3>Add transform step (sandboxed, no shell)</h3>
+          <div class="form-row">
+            <div>
+              <label for="tf-type">Operation</label>
+              <select id="tf-type" class="cselect" :value="newTransformType" @change="newTransformType = $event.target.value">
+                <button type="button"><selectedcontent></selectedcontent></button>
+                <option value="extract_tar">extract_tar (uncompressed .tar, anti zip-slip)</option>
+                <option value="extract_zip">extract_zip (.zip archive — planned)</option>
+                <option value="subdir">subdir (select subdirectory, e.g. dist/)</option>
+                <option value="strip_prefix">strip_prefix (strip leading path prefix)</option>
+                <option value="rename">rename (move/rename file inside bundle)</option>
+              </select>
+            </div>
+
+            <div :if="newTransformType === 'extract_tar' || newTransformType === 'extract_zip'">
+              <label for="tf-strip">Strip leading components</label>
+              <input id="tf-strip" type="number" min="0" max="8" :value="newTransformStrip" @input="newTransformStrip = $event.target.value" />
+            </div>
+
+            <div :if="newTransformType === 'subdir' || newTransformType === 'strip_prefix' || newTransformType === 'rename'">
+              <label for="tf-path">{{ newTransformType === "rename" ? "From path" : "Path / Prefix" }}</label>
+              <input id="tf-path" type="text" placeholder="dist" :value="newTransformPath" @input="newTransformPath = $event.target.value" />
+            </div>
+
+            <div :if="newTransformType === 'rename'">
+              <label for="tf-to">To path</label>
+              <input id="tf-to" type="text" placeholder="index.html" :value="newTransformTo" @input="newTransformTo = $event.target.value" />
+            </div>
+          </div>
+
+          <button type="button" class="secondary sm" @click="addTransform">+ Add transform</button>
+        </div>
+      </div>
+
+      <!-- TAB 4: DELIVERIES -->
+      <div :else>
+        <div class="stage-item-list" :if="deliveries.length > 0">
+          <div class="stage-item" :each="(d, idx) of deliveries">
+            <div class="stage-item-meta">
+              <div class="stage-item-title">{{ d.environment }} → {{ d.target }}</div>
+              <div class="stage-item-sub">{{ d.target_kind ? `Target kind: ${d.target_kind}` : "Digest-pinned delivery" }}</div>
+            </div>
+            <button type="button" class="danger sm" @click="removeDelivery(idx)">Remove</button>
+          </div>
+        </div>
+        <p class="muted" :if="deliveries.length === 0">No delivery destinations attached yet.</p>
+
+        <div class="stage-add-box">
+          <h3>Add delivery destination</h3>
+          <div class="form-row">
+            <div>
+              <label for="dl-env">Environment</label>
+              <input id="dl-env" type="text" placeholder="production" :value="newDelivEnv" @input="newDelivEnv = $event.target.value" />
+            </div>
+            <div>
+              <label for="dl-tgt">Target destination</label>
+              <select id="dl-tgt" class="cselect" :value="newDelivTarget" @change="newDelivTarget = $event.target.value">
+                <button type="button"><selectedcontent></selectedcontent></button>
+                <option value="">Select target…</option>
+                <option :each="t of targets" :value="t.name">{{ t.name }} ({{ t.kind }})</option>
+              </select>
+            </div>
+          </div>
+          <p class="muted" :if="targets.length === 0">
+            No targets defined yet. Create one in <a class="link" href="/targets" @click.prevent="goTargets">Targets</a>.
+          </p>
+          <button type="button" class="secondary sm" @click="addDelivery">+ Add delivery</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-foot">
+      <div class="row-actions">
+        <button type="button" class="secondary sm" :if="activeTab !== 'triggers'" @click="prevTab">← Previous</button>
+        <button type="button" class="secondary sm" :if="activeTab !== 'deliveries'" @click="nextTab">Next →</button>
+      </div>
+      <div class="row-actions">
+        <button type="button" class="secondary" :disabled="busy" @click="closeModal">Cancel</button>
+        <button type="button" :disabled="busy" @click="saveDeploy">
+          {{ busy ? "Saving…" : (editingExisting ? "Update deploy" : "Create deploy") }}
+        </button>
+      </div>
+    </div>
+  </div>
+</div>

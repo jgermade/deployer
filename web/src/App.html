@@ -77,8 +77,8 @@
         <a href="/" :class.active="store.path === '/' || Boolean(deployId)" @click.prevent="go('/')">
           Stations
         </a>
-        <a href="/projects" :class.active="store.path === '/projects'" @click.prevent="go('/projects')">
-          Projects
+        <a href="/deploys" :class.active="store.path === '/deploys' || store.path === '/projects'" @click.prevent="go('/deploys')">
+          Deploys
         </a>
         <a href="/targets" :class.active="store.path === '/targets'" @click.prevent="go('/targets')">
           Targets
@@ -127,7 +127,7 @@
   </header>
 
   <DeployDetailPage :if="deployId" :deploy-id="deployId" />
-  <ProjectsPage :elseif="store.path === '/projects'" />
+  <ProjectsPage :elseif="store.path === '/deploys' || store.path === '/projects'" />
   <TargetsPage :elseif="store.path === '/targets'" />
   <IntegrationsPage :elseif="store.path === '/integrations' && canManageSettings" />
   <UsersPage :elseif="store.path === '/users' && canManageUsers" />
