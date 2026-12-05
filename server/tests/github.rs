@@ -239,9 +239,12 @@ impl SignatureVerifier for FakeVerifier {
 }
 
 #[derive(Default)]
-struct FakeRunner;
+struct FakeRunner {
+    jobs: Mutex<Vec<Job>>,
+}
 impl TargetRunner for FakeRunner {
-    async fn run(&self, _target: &Target, _job: &Job) -> Result<(), String> {
+    async fn run(&self, _target: &Target, job: &Job) -> Result<(), String> {
+        self.jobs.lock().expect("lock").push(job.clone());
         Ok(())
     }
 }
@@ -338,7 +341,7 @@ async fn deploy_pipeline_reports_github_statuses_and_survives_github_outage() {
             Fetcher,
             FakeResolver,
             FakeVerifier,
-            FakeRunner,
+            FakeRunner::default(),
             NoopMailer,
             reporter,
             NoopNotifier,
@@ -489,7 +492,7 @@ projects:
             Fetcher,
             FakeResolver,
             FakeVerifier,
-            FakeRunner,
+            FakeRunner::default(),
             NoopMailer,
             reporter,
             NoopNotifier,
@@ -663,7 +666,7 @@ projects:
             Fetcher,
             FakeResolver,
             FakeVerifier,
-            FakeRunner,
+            FakeRunner::default(),
             NoopMailer,
             reporter,
             NoopNotifier,
@@ -804,4 +807,120 @@ projects:
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("tag push deploy did not reach succeeded");
+}
+
+#[tokio::test]
+async fn github_branch_push_propagates_branch_and_sha_into_trigger_context() {
+    let (api_base, _mock) = start_mock_github().await;
+    let yaml = format!(
+        r#"
+server:
+  listen: 127.0.0.1:0
+  database: /unused.db
+  cosign_binary: /usr/local/bin/cosign
+github:
+  app_id: 42
+  installation_id: 99
+  private_key_path: /unused/app.pem
+  api_base: {api_base}
+  webhook_secret_env: GH_WEBHOOK_SECRET
+issuers:
+  github:
+    url: https://token.actions.githubusercontent.com
+projects:
+  staging-app:
+    github_repo: owner/staging-app
+    artifact:
+      image: ghcr.io/owner/staging-app
+      version_pattern: '^(main|v\d+\.\d+\.\d+)$'
+      cosign:
+        identity: https://github.com/owner/staging-app/.github/workflows/build.yml@refs/heads/main
+        issuer: https://token.actions.githubusercontent.com
+    environments:
+      staging:
+        allow_github_deployments:
+          - creators: [octocat]
+            ref_pattern: '^main$'
+        allow:
+          - issuer: github
+            audience: https://deploy.example.com
+            claims:
+              sub: repo:owner/staging-app:environment:staging
+        target:
+          type: script
+          command: [/usr/local/bin/deploy, staging]
+"#
+    );
+    let config = Config::from_yaml(&yaml).expect("config");
+    let gh_cfg = config.github.clone().expect("github config");
+    let reporter = GitHubReporter::with_encoding_key(&gh_cfg, EncodingKey::from_rsa_der(KEY))
+        .expect("reporter");
+
+    let secret = b"branch-push-secret";
+    let app = Arc::new(
+        App::<GitHubBackends>::new(
+            config,
+            Fetcher,
+            FakeResolver,
+            FakeVerifier,
+            FakeRunner::default(),
+            NoopMailer,
+            reporter,
+            NoopNotifier,
+            Store::open_in_memory().expect("store"),
+        )
+        .expect("app")
+        .with_github_webhook_secret(secret.to_vec()),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let service = router(Arc::clone(&app));
+    tokio::spawn(async move { axum::serve(listener, service).await });
+    let http = reqwest::Client::new();
+    let url = format!("http://{addr}/v1/webhooks/github");
+
+    let body = serde_json::to_vec(&json!({
+        "ref": "refs/heads/main",
+        "after": "0123456789abcdef0123456789abcdef01234567",
+        "deleted": false,
+        "repository": { "full_name": "owner/staging-app" },
+        "sender": { "login": "octocat" }
+    }))
+    .expect("json");
+    let sig = format!("sha256={}", deployer::hmac_sha256_hex(secret, &body));
+    let res = http
+        .post(&url)
+        .header("x-github-event", "push")
+        .header("x-github-delivery", "branch-push-1")
+        .header("x-hub-signature-256", sig)
+        .body(body)
+        .send()
+        .await
+        .expect("branch push");
+    assert_eq!(res.status(), StatusCode::ACCEPTED);
+    let json: serde_json::Value = res.json().await.expect("json");
+    let id = json["ids"][0].as_i64().expect("id");
+
+    for _ in 0..100 {
+        if let Some(d) = app.store.get(id).expect("get")
+            && d.status == deployer_store::Status::Succeeded
+        {
+            assert_eq!(d.version, "main");
+            let jobs = app.runner.jobs.lock().expect("lock");
+            let job = jobs.iter().find(|j| j.deploy_id == id).expect("ran job");
+            assert_eq!(job.trigger.kind, "github_push");
+            assert_eq!(job.trigger.branch.as_deref(), Some("main"));
+            assert_eq!(job.trigger.tag, None);
+            assert_eq!(
+                job.trigger.sha.as_deref(),
+                Some("0123456789abcdef0123456789abcdef01234567")
+            );
+            assert_eq!(job.trigger.repo.as_deref(), Some("owner/staging-app"));
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("branch push deploy did not reach succeeded");
 }

@@ -99,6 +99,7 @@ async fn docker_compose_real_pull_and_up_wait() {
         version: "latest".into(),
         image: image.into(),
         digest: digest.as_str().into(),
+        trigger: deployer_targets::TriggerContext::default(),
     };
     let runner = Runner::new(tools);
     let target = Target::Compose {
@@ -267,6 +268,7 @@ async fn ssh_real_sshd_with_command_pinning() {
         version: "v1.2.3".into(),
         image: "ghcr.io/owner/my-app".into(),
         digest: format!("sha256:{}", "b".repeat(64)),
+        trigger: deployer_targets::TriggerContext::default(),
     };
     let target = Target::Ssh {
         host: "127.0.0.1".into(),
