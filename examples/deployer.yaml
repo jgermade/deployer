@@ -98,3 +98,37 @@ projects:
           prefix: site/
           region: eu-west-1
           cloudfront_distribution_id: E2ABCDEF123456
+
+# Additional supported target types (uncomment and attach under an environment):
+#
+# Outbound webhook target (POSTs digest-pinned JSON payload, optionally HMAC-SHA256 signed):
+#   target:
+#     type: webhook
+#     url: https://deploy-hook.example.com/trigger
+#     secret_env: DEPLOYER_TARGET_WEBHOOK_SECRET
+#     timeout_secs: 30
+#
+# Kubernetes target (`kubectl set image` + `kubectl rollout status`, digest-pinned):
+#   target:
+#     type: kubernetes
+#     namespace: prod
+#     workload: deployment/my-app
+#     container: app
+#     kubeconfig: /etc/deployer/kubeconfig
+#     context: prod-cluster
+#     timeout_secs: 300
+#
+# Helm target (`helm upgrade --install --atomic --wait --set-string`, digest-pinned):
+#   target:
+#     type: helm
+#     release: my-app
+#     namespace: prod
+#     chart: oci://ghcr.io/owner/charts/my-app
+#     values_files:
+#       - /etc/deployer/values/my-app-prod.yaml
+#     set_image: image.repository
+#     set_digest: image.digest
+#     set_version: image.tag
+#     kubeconfig: /etc/deployer/kubeconfig
+#     timeout_secs: 300
+

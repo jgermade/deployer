@@ -41,14 +41,15 @@ Target is a trait; each implementation receives only validated, typed input.
 - **script**: escape hatch with fixed argv.
 - **s3 artifact format**: ORAS-style OCI artifact, one layer per file named by
   `org.opencontainers.image.title`; packed directories are refused.
-- Not done: outbound webhook target (needs a config schema change), k8s/helm
-  (later, or via GitOps tag bump).
+- **webhook**: outbound digest-pinned JSON POST with optional HMAC-SHA256 signing (PR #13).
+- **kubernetes & helm**: digest-pinned `kubectl set image` + `rollout status` and `helm upgrade --install --atomic --wait --set-string` (PR #19).
 
-## Phase 3 — ops & integrations (implemented)
+## Phase 3 — ops & integrations (done)
 
 ### Admin panel (done)
 
-- Embedded server-rendered UI at `/` with email OTP + WebAuthn passkeys.
+- Embedded server-rendered UI at `/` with industrial assembly-line design, `/styleguide`
+  component catalog, two-step `/login` (email/passkey → 6-digit OTP), and WebAuthn passkeys.
 - First-boot setup mode (`/setup`) gated by a one-time terminal bootstrap token
   and verified via owner email OTP before persisting SMTP settings and the
   initial `owner` user in SQLite.
@@ -62,19 +63,24 @@ Target is a trait; each implementation receives only validated, typed input.
 - Webhook trigger: `POST /v1/webhooks/github` (HMAC-SHA256 verified, replay-protected,
   and authorized via `core/policy::authorize_github_deployment`).
 
-### Pre-production hardening
+### Pre-production hardening (done)
 
 - Private registry authentication (`registries:`): done.
 - Outbound notifications (signed webhook + Slack): done.
-- Outbound webhook deploy target (`type: webhook`): implemented (PR #13).
-- Built-in rate limiting for sensitive endpoints: implemented (PR #11).
-- Still pending: end-to-end smoke tests in a real environment (cosign, ssh,
-  docker compose, S3, CloudFront, ghcr.io, SMTP relay, live GitHub App).
+- Outbound webhook deploy target (`type: webhook`): done (PR #13).
+- Built-in rate limiting for sensitive endpoints: done (PR #11).
+- Prometheus `/metrics`, multi-stage `Dockerfile`, systemd unit, `SIGHUP` config reload,
+  and GitHub Actions release workflow: done (PRs #15–#18).
+- Local real-environment smoke tests verified: `ghcr.io` anonymous resolution,
+  `docker compose` (`config --images`, `pull`, `up --wait`), OpenSSH `ssh` + `sshd`
+  with `command=` pinning, and `deployer serve` + `SIGHUP` reload.
+- Still pending in external environments: `cosign` binary, `kubectl`/`helm` against a
+  live cluster, AWS S3/CloudFront, external SMTP relay, and live GitHub App.
 
 ### Later / optional
 
-Config reload without restart (`SIGHUP`), k8s/helm target, pull mode, native
-Sigstore verification instead of the `cosign` binary.
+Pull/polling mode, GitHub Custom Deployment Protection Rules, native Sigstore
+verification in Rust instead of the `cosign` binary.
 
 ## Risks
 
