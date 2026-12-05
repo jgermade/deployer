@@ -525,8 +525,9 @@ pub(crate) async fn webhook_handler<B: crate::Backends>(
         .map(|u| u.login)
         .unwrap_or_default();
 
+    let config = app.config();
     let grant = match authorize_github_deployment(
-        &app.config,
+        &config,
         &GitHubDeploymentEvent {
             repo: &payload.repository.full_name,
             environment: &payload.deployment.environment,

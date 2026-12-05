@@ -12,6 +12,7 @@
 mod fetch;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use deployer_config::Config;
@@ -73,45 +74,67 @@ struct KeyCache {
 struct TrustedIssuer {
     url: String,
     audiences: HashSet<String>,
-    cache: Mutex<KeyCache>,
+    cache: Arc<Mutex<KeyCache>>,
 }
 
 /// Verifies tokens from the issuers trusted by a configuration.
 pub struct TokenVerifier<F> {
-    issuers: Vec<TrustedIssuer>,
+    issuers: RwLock<Vec<Arc<TrustedIssuer>>>,
     fetcher: F,
+}
+
+fn build_issuers(config: &Config, existing: &[Arc<TrustedIssuer>]) -> Vec<Arc<TrustedIssuer>> {
+    config
+        .issuers
+        .iter()
+        .map(|(name, issuer)| {
+            let audiences = config
+                .projects
+                .values()
+                .flat_map(|p| p.environments.values())
+                .flat_map(|e| e.allow.iter())
+                .filter(|rule| rule.issuer == *name)
+                .map(|rule| rule.audience.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let cache = existing
+                .iter()
+                .find(|old| old.url == issuer.url)
+                .map(|old| Arc::clone(&old.cache))
+                .unwrap_or_else(|| {
+                    Arc::new(Mutex::new(KeyCache {
+                        keys: HashMap::new(),
+                        fetched_at: None,
+                        attempted_at: None,
+                    }))
+                });
+            Arc::new(TrustedIssuer {
+                url: issuer.url.clone(),
+                audiences,
+                cache,
+            })
+        })
+        .collect()
 }
 
 impl<F: JwksFetcher> TokenVerifier<F> {
     /// Trusts every issuer in `config`; each accepts only the audiences that some
     /// allow rule for it names.
     pub fn new(config: &Config, fetcher: F) -> Self {
-        let issuers = config
-            .issuers
-            .iter()
-            .map(|(name, issuer)| {
-                let audiences = config
-                    .projects
-                    .values()
-                    .flat_map(|p| p.environments.values())
-                    .flat_map(|e| e.allow.iter())
-                    .filter(|rule| rule.issuer == *name)
-                    .map(|rule| rule.audience.clone())
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect();
-                TrustedIssuer {
-                    url: issuer.url.clone(),
-                    audiences,
-                    cache: Mutex::new(KeyCache {
-                        keys: HashMap::new(),
-                        fetched_at: None,
-                        attempted_at: None,
-                    }),
-                }
-            })
-            .collect();
-        Self { issuers, fetcher }
+        let issuers = build_issuers(config, &[]);
+        Self {
+            issuers: RwLock::new(issuers),
+            fetcher,
+        }
+    }
+
+    /// Atomically replaces the trusted issuers and allowed audiences from a
+    /// reloaded configuration, preserving cached JWKS keys for unchanged URLs.
+    pub fn reload(&self, config: &Config) {
+        let mut guard = self.issuers.write().unwrap_or_else(|e| e.into_inner());
+        let next = build_issuers(config, &guard);
+        *guard = next;
     }
 
     /// Verifies `token` and returns its claims.
@@ -134,17 +157,20 @@ impl<F: JwksFetcher> TokenVerifier<F> {
         }
         let unverified: Unverified = jsonwebtoken::dangerous::insecure_decode_claims(token)
             .map_err(|e| OidcError::Malformed(e.to_string()))?;
-        let issuer = self
-            .issuers
-            .iter()
-            .find(|i| i.url == unverified.iss)
-            .ok_or_else(|| OidcError::UntrustedIssuer(unverified.iss.clone()))?;
+        let issuer = {
+            let guard = self.issuers.read().unwrap_or_else(|e| e.into_inner());
+            guard
+                .iter()
+                .find(|i| i.url == unverified.iss)
+                .cloned()
+                .ok_or_else(|| OidcError::UntrustedIssuer(unverified.iss.clone()))?
+        };
         if issuer.audiences.is_empty() {
             // No rule names this issuer: nothing it signs could be authorized.
             return Err(OidcError::UntrustedIssuer(issuer.url.clone()));
         }
 
-        let jwk = self.key(issuer, &kid).await?;
+        let jwk = self.key(&issuer, &kid).await?;
         let key = decoding_key(&jwk, header.alg).ok_or(OidcError::UnusableKey(kid))?;
 
         let mut validation = Validation::new(header.alg);

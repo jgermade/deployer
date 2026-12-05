@@ -204,6 +204,33 @@ async fn run(path: &Path) -> Result<(), String> {
              ============================================================\n"
         );
     }
+
+    let reload_app = Arc::clone(&app);
+    let reload_path = path.to_path_buf();
+    tokio::spawn(async move {
+        let mut hup = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
+            Ok(sig) => sig,
+            Err(e) => {
+                tracing::error!(error = %e, "cannot listen for SIGHUP");
+                return;
+            }
+        };
+        while hup.recv().await.is_some() {
+            tracing::info!(path = %reload_path.display(), "SIGHUP received; reloading configuration");
+            match Config::load(&reload_path) {
+                Ok(next) => match reload_app.reload_config(next) {
+                    Ok(()) => tracing::info!("configuration reloaded successfully"),
+                    Err(e) => {
+                        tracing::error!(error = %e, "configuration reload rejected; keeping previous config")
+                    }
+                },
+                Err(e) => {
+                    tracing::error!(error = %e, "invalid configuration on SIGHUP; keeping previous config");
+                }
+            }
+        }
+    });
+
     axum::serve(listener, router(app))
         .with_graceful_shutdown(shutdown_signal())
         .await

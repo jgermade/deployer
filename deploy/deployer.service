@@ -15,6 +15,7 @@ EnvironmentFile=-/etc/deployer/env
 
 ExecStartPre=/usr/local/bin/deployer check-config /etc/deployer/deployer.yaml
 ExecStart=/usr/local/bin/deployer serve /etc/deployer/deployer.yaml
+ExecReload=/bin/kill -HUP $MAINPID
 
 Restart=on-failure
 RestartSec=5s
