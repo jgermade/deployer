@@ -23,6 +23,84 @@ use deployer_config::Target;
 
 pub use s3::{ArtifactSource, AwsObjectStore, ObjectStore, OciArtifactSource, Unavailable};
 
+/// Validated trigger metadata captured in Stage 01 (Trigger) and propagated
+/// through Stage 02 (Fetch), Stage 03 (Transform), and Stage 04 (Delivery).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TriggerContext {
+    /// Trigger kind (`oidc`, `github_deployment`, `github_release`, `github_push`,
+    /// `custom_webhook`, `manual`, `rollback`).
+    pub kind: String,
+    /// Git tag name without `refs/tags/` prefix, when triggered by a tag or release.
+    pub tag: Option<String>,
+    /// Git branch name without `refs/heads/` prefix, when triggered by a branch push.
+    pub branch: Option<String>,
+    /// Git commit SHA (hex), when supplied by the trigger event.
+    pub sha: Option<String>,
+    /// Source repository (`owner/repo`), when known.
+    pub repo: Option<String>,
+}
+
+impl TriggerContext {
+    /// Serializes the trigger context to a compact JSON object (omitting unset fields).
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut map = serde_json::Map::new();
+        map.insert("kind".into(), serde_json::Value::String(self.kind.clone()));
+        if let Some(ref tag) = self.tag {
+            map.insert("tag".into(), serde_json::Value::String(tag.clone()));
+        }
+        if let Some(ref branch) = self.branch {
+            map.insert("branch".into(), serde_json::Value::String(branch.clone()));
+        }
+        if let Some(ref sha) = self.sha {
+            map.insert("sha".into(), serde_json::Value::String(sha.clone()));
+        }
+        if let Some(ref repo) = self.repo {
+            map.insert("repo".into(), serde_json::Value::String(repo.clone()));
+        }
+        serde_json::Value::Object(map)
+    }
+
+    /// Returns `true` if `value` is a safe, non-empty ref/tag/branch/sha token
+    /// (no control chars, whitespace, path traversal `..`, or shell metacharacters).
+    pub fn is_safe_value(value: &str) -> bool {
+        !value.is_empty()
+            && value.len() <= 128
+            && !value.contains("..")
+            && !value.starts_with('/')
+            && !value.ends_with('/')
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
+    }
+
+    /// Sanitizes an optional trigger metadata string, returning `None` if empty
+    /// or unsafe.
+    pub fn clean(value: Option<&str>) -> Option<String> {
+        value
+            .map(str::trim)
+            .filter(|v| Self::is_safe_value(v))
+            .map(str::to_owned)
+    }
+
+    /// Renders a safe template string by substituting only explicit allowlisted
+    /// placeholders (`{{version}}`, `{{tag}}`, `{{branch}}`, `{{sha}}`,
+    /// `{{short_sha}}`, `{{repo}}`). Never evaluates expressions or invokes a shell.
+    pub fn render_template(&self, template: &str, version: &str) -> String {
+        let short_sha = self
+            .sha
+            .as_deref()
+            .map(|s| &s[..s.len().min(7)])
+            .unwrap_or("");
+        template
+            .replace("{{version}}", version)
+            .replace("{{tag}}", self.tag.as_deref().unwrap_or(""))
+            .replace("{{branch}}", self.branch.as_deref().unwrap_or(""))
+            .replace("{{sha}}", self.sha.as_deref().unwrap_or(""))
+            .replace("{{short_sha}}", short_sha)
+            .replace("{{repo}}", self.repo.as_deref().unwrap_or(""))
+    }
+}
+
 /// One artifact to deploy to one project/environment.
 #[derive(Debug, Clone)]
 pub struct Job {
@@ -34,6 +112,8 @@ pub struct Job {
     pub image: String,
     /// `sha256:<hex>`.
     pub digest: String,
+    /// Structured metadata from Stage 01 (Trigger) for downstream stages.
+    pub trigger: TriggerContext,
 }
 
 impl Job {
@@ -44,14 +124,30 @@ impl Job {
 
     /// Environment variables describing the job, for local programs.
     pub fn env(&self) -> Vec<(String, String)> {
-        vec![
+        let mut vars = vec![
             ("DEPLOYER_DEPLOY_ID".into(), self.deploy_id.to_string()),
             ("DEPLOYER_PROJECT".into(), self.project.clone()),
             ("DEPLOYER_ENVIRONMENT".into(), self.environment.clone()),
             ("DEPLOYER_VERSION".into(), self.version.clone()),
             ("DEPLOYER_IMAGE".into(), self.reference()),
             ("DEPLOYER_DIGEST".into(), self.digest.clone()),
-        ]
+        ];
+        if !self.trigger.kind.is_empty() {
+            vars.push(("DEPLOYER_TRIGGER_KIND".into(), self.trigger.kind.clone()));
+        }
+        if let Some(ref tag) = self.trigger.tag {
+            vars.push(("DEPLOYER_TAG".into(), tag.clone()));
+        }
+        if let Some(ref branch) = self.trigger.branch {
+            vars.push(("DEPLOYER_BRANCH".into(), branch.clone()));
+        }
+        if let Some(ref sha) = self.trigger.sha {
+            vars.push(("DEPLOYER_SHA".into(), sha.clone()));
+        }
+        if let Some(ref repo) = self.trigger.repo {
+            vars.push(("DEPLOYER_REPO".into(), repo.clone()));
+        }
+        vars
     }
 }
 

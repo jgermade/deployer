@@ -1632,6 +1632,10 @@ async fn rollback_deploy<B: Backends>(
             environment,
             version,
             actor: admin_email,
+            trigger: crate::TriggerContext {
+                kind: "rollback".into(),
+                ..Default::default()
+            },
             pinned_digest: Some(digest),
             github_deployment_id: None,
         },

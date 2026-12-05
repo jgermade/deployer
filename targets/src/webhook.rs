@@ -76,6 +76,7 @@ pub async fn run(
         "version": job.version,
         "image": job.reference(),
         "digest": job.digest,
+        "trigger": job.trigger.to_json(),
     });
     let body = serde_json::to_vec(&payload)
         .map_err(|e| format!("cannot serialize webhook payload: {e}"))?;

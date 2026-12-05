@@ -32,13 +32,32 @@ pub enum TransformStep {
 /// Applies `steps` sequentially to `files`, enforcing strict path and size
 /// invariants at every step.
 pub fn apply(
+    files: Vec<ArtifactFile>,
+    steps: &[TransformStep],
+) -> Result<Vec<ArtifactFile>, String> {
+    apply_with_context(files, steps, &crate::TriggerContext::default(), "")
+}
+
+/// Applies `steps` sequentially to `files`, substituting safe trigger
+/// placeholders (`{{version}}`, `{{tag}}`, `{{branch}}`, `{{sha}}`,
+/// `{{short_sha}}`, `{{repo}}`) in path arguments before enforcing path
+/// traversal and size invariants.
+pub fn apply_with_context(
     mut files: Vec<ArtifactFile>,
     steps: &[TransformStep],
+    ctx: &crate::TriggerContext,
+    version: &str,
 ) -> Result<Vec<ArtifactFile>, String> {
     for step in steps {
         files = match step {
-            TransformStep::Subdir { path } => apply_subdir(files, path)?,
-            TransformStep::StripPrefix { prefix } => apply_strip_prefix(files, prefix)?,
+            TransformStep::Subdir { path } => {
+                let rendered = ctx.render_template(path, version);
+                apply_subdir(files, &rendered)?
+            }
+            TransformStep::StripPrefix { prefix } => {
+                let rendered = ctx.render_template(prefix, version);
+                apply_strip_prefix(files, &rendered)?
+            }
             TransformStep::ExtractTar { strip_components } => {
                 apply_extract_tar(files, *strip_components)?
             }
@@ -388,5 +407,42 @@ mod tests {
         )
         .expect_err("traversal must be rejected");
         assert!(err.contains("traversal"));
+    }
+
+    #[test]
+    fn trigger_context_renders_templates_and_validates_values() {
+        let ctx = crate::TriggerContext {
+            kind: "github_push".into(),
+            tag: Some("v2.3.4".into()),
+            branch: Some("main".into()),
+            sha: Some("0123456789abcdef0123456789abcdef01234567".into()),
+            repo: Some("owner/app".into()),
+        };
+        assert_eq!(
+            ctx.render_template("builds/{{branch}}/{{tag}}-{{short_sha}}", "v2.3.4"),
+            "builds/main/v2.3.4-0123456"
+        );
+        assert!(crate::TriggerContext::clean(Some("../etc/passwd")).is_none());
+        assert!(crate::TriggerContext::clean(Some("v1.0.0;rm -rf /")).is_none());
+        assert_eq!(
+            crate::TriggerContext::clean(Some("release/2026-12")),
+            Some("release/2026-12".into())
+        );
+
+        let files = vec![ArtifactFile {
+            path: "builds/main/index.html".into(),
+            bytes: b"ok".to_vec(),
+        }];
+        let out = apply_with_context(
+            files,
+            &[TransformStep::Subdir {
+                path: "builds/{{branch}}".into(),
+            }],
+            &ctx,
+            "main",
+        )
+        .expect("context-aware subdir");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].path, "index.html");
     }
 }
