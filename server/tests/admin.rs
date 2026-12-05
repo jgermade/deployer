@@ -1531,3 +1531,233 @@ async fn rate_limiting_protects_setup_otp_and_webhook_endpoints() {
     .await;
     assert_eq!(other_ok.status(), StatusCode::SEE_OTHER);
 }
+
+#[tokio::test]
+async fn admin_json_api_lifecycle() {
+    let h = start_admin_fresh().await;
+    let setup_token = h.app.setup_token().expect("setup token");
+
+    // 1. State reports setup_mode: true before commissioning.
+    let state: serde_json::Value = h
+        .http
+        .get(format!("{}/api/admin/state", h.base))
+        .send()
+        .await
+        .expect("get state")
+        .json()
+        .await
+        .expect("state json");
+    assert_eq!(state["setup_mode"], true);
+    assert!(state["user"].is_null());
+
+    // Bad setup token is rejected with 403.
+    let bad = h
+        .http
+        .post(format!("{}/api/admin/setup/start", h.base))
+        .json(&serde_json::json!({
+            "setup_token": "wrong",
+            "owner_email": "owner@example.com",
+            "smtp_host": "127.0.0.1",
+            "smtp_port": 1025,
+            "smtp_from": "deployer@example.com",
+            "smtp_tls": "none"
+        }))
+        .send()
+        .await
+        .expect("bad setup start");
+    assert_eq!(bad.status(), StatusCode::FORBIDDEN);
+
+    // Valid setup start sends verification OTP and reports pending_email.
+    let start = h
+        .http
+        .post(format!("{}/api/admin/setup/start", h.base))
+        .json(&serde_json::json!({
+            "setup_token": setup_token,
+            "owner_email": "owner@example.com",
+            "smtp_host": "127.0.0.1",
+            "smtp_port": 1025,
+            "smtp_from": "deployer@example.com",
+            "smtp_tls": "none"
+        }))
+        .send()
+        .await
+        .expect("setup start");
+    assert_eq!(start.status(), StatusCode::OK);
+    let code = h
+        .app
+        .mailer
+        .last_code("owner@example.com")
+        .expect("setup otp");
+
+    // Bad code returns 401; valid code completes setup and sets session cookie.
+    let bad_ver = h
+        .http
+        .post(format!("{}/api/admin/setup/verify", h.base))
+        .json(&serde_json::json!({ "code": "000000" }))
+        .send()
+        .await
+        .expect("bad setup verify");
+    assert_eq!(bad_ver.status(), StatusCode::UNAUTHORIZED);
+
+    let ok_ver = h
+        .http
+        .post(format!("{}/api/admin/setup/verify", h.base))
+        .json(&serde_json::json!({ "code": code }))
+        .send()
+        .await
+        .expect("setup verify");
+    assert_eq!(ok_ver.status(), StatusCode::OK);
+    let cookie = extract_cookie_header(&ok_ver).expect("session cookie");
+
+    // 2. Authenticated state returns user + csrf_token.
+    let state: serde_json::Value = h
+        .http
+        .get(format!("{}/api/admin/state", h.base))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .expect("authed state")
+        .json()
+        .await
+        .expect("authed state json");
+    assert_eq!(state["setup_mode"], false);
+    assert_eq!(state["user"]["email"], "owner@example.com");
+    assert_eq!(state["user"]["role"], "owner");
+    let csrf = state["user"]["csrf_token"]
+        .as_str()
+        .expect("csrf_token")
+        .to_owned();
+
+    // 3. Dashboard returns environments, deploys, projects, env_names.
+    let dash: serde_json::Value = h
+        .http
+        .get(format!("{}/api/admin/dashboard", h.base))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .expect("dashboard")
+        .json()
+        .await
+        .expect("dashboard json");
+    assert_eq!(dash["projects"], serde_json::json!(["app"]));
+    assert_eq!(dash["env_names"], serde_json::json!(["production"]));
+
+    // 4. Users CRUD requires X-CSRF-Token and protects last owner.
+    let no_csrf = h
+        .http
+        .post(format!("{}/api/admin/users", h.base))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&serde_json::json!({ "email": "dev@example.com", "role": "member" }))
+        .send()
+        .await
+        .expect("add user without csrf");
+    assert_eq!(no_csrf.status(), StatusCode::FORBIDDEN);
+
+    let add_user = h
+        .http
+        .post(format!("{}/api/admin/users", h.base))
+        .header(reqwest::header::COOKIE, &cookie)
+        .header("x-csrf-token", &csrf)
+        .json(&serde_json::json!({ "email": "dev@example.com", "role": "member" }))
+        .send()
+        .await
+        .expect("add user");
+    assert_eq!(add_user.status(), StatusCode::OK);
+
+    let promote = h
+        .http
+        .post(format!("{}/api/admin/users/role", h.base))
+        .header(reqwest::header::COOKIE, &cookie)
+        .header("x-csrf-token", &csrf)
+        .json(&serde_json::json!({ "email": "dev@example.com", "role": "admin" }))
+        .send()
+        .await
+        .expect("promote user");
+    assert_eq!(promote.status(), StatusCode::OK);
+
+    let delete_last_owner = h
+        .http
+        .post(format!("{}/api/admin/users/delete", h.base))
+        .header(reqwest::header::COOKIE, &cookie)
+        .header("x-csrf-token", &csrf)
+        .json(&serde_json::json!({ "email": "owner@example.com" }))
+        .send()
+        .await
+        .expect("delete last owner");
+    assert_eq!(delete_last_owner.status(), StatusCode::CONFLICT);
+
+    let delete_dev = h
+        .http
+        .post(format!("{}/api/admin/users/delete", h.base))
+        .header(reqwest::header::COOKIE, &cookie)
+        .header("x-csrf-token", &csrf)
+        .json(&serde_json::json!({ "email": "dev@example.com" }))
+        .send()
+        .await
+        .expect("delete dev");
+    assert_eq!(delete_dev.status(), StatusCode::OK);
+
+    // 5. Settings GET & POST.
+    let settings: serde_json::Value = h
+        .http
+        .get(format!("{}/api/admin/settings", h.base))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .expect("get settings")
+        .json()
+        .await
+        .expect("settings json");
+    assert_eq!(settings["smtp"]["host"], "127.0.0.1");
+
+    let save_smtp = h
+        .http
+        .post(format!("{}/api/admin/settings/smtp", h.base))
+        .header(reqwest::header::COOKIE, &cookie)
+        .header("x-csrf-token", &csrf)
+        .json(&serde_json::json!({
+            "smtp_host": "smtp.internal",
+            "smtp_port": 2525,
+            "smtp_from": "ops@example.com",
+            "smtp_tls": "none"
+        }))
+        .send()
+        .await
+        .expect("save smtp");
+    assert_eq!(save_smtp.status(), StatusCode::OK);
+
+    // 6. Logout clears session, then OTP login via JSON API signs back in.
+    let out = h
+        .http
+        .post(format!("{}/api/admin/auth/logout", h.base))
+        .header(reqwest::header::COOKIE, &cookie)
+        .header("x-csrf-token", &csrf)
+        .send()
+        .await
+        .expect("logout");
+    assert_eq!(out.status(), StatusCode::OK);
+
+    let otp_req = h
+        .http
+        .post(format!("{}/api/admin/auth/otp/request", h.base))
+        .json(&serde_json::json!({ "email": "owner@example.com" }))
+        .send()
+        .await
+        .expect("otp request");
+    assert_eq!(otp_req.status(), StatusCode::OK);
+    let login_code = h
+        .app
+        .mailer
+        .last_code("owner@example.com")
+        .expect("login otp");
+
+    let otp_ver = h
+        .http
+        .post(format!("{}/api/admin/auth/otp/verify", h.base))
+        .json(&serde_json::json!({ "email": "owner@example.com", "code": login_code }))
+        .send()
+        .await
+        .expect("otp verify");
+    assert_eq!(otp_ver.status(), StatusCode::OK);
+    assert!(extract_cookie_header(&otp_ver).is_some());
+}
