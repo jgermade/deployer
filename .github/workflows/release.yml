@@ -216,5 +216,6 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           gh release create "${TAG}" artifacts/* \
+            --repo "${GITHUB_REPOSITORY}" \
             --title "deployer ${TAG}" \
             --generate-notes
