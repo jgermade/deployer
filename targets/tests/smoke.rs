@@ -101,6 +101,7 @@ async fn docker_compose_real_pull_and_up_wait() {
         digest: digest.as_str().into(),
         trigger: deployer_targets::TriggerContext::default(),
         transforms: Vec::new(),
+        ssh_identity_file: None,
     };
     let runner = Runner::new(tools);
     let target = Target::Compose {
@@ -271,6 +272,7 @@ async fn ssh_real_sshd_with_command_pinning() {
         digest: format!("sha256:{}", "b".repeat(64)),
         trigger: deployer_targets::TriggerContext::default(),
         transforms: Vec::new(),
+        ssh_identity_file: None,
     };
     let target = Target::Ssh {
         host: "127.0.0.1".into(),

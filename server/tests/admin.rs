@@ -2349,3 +2349,139 @@ async fn ui_managed_deploy_target_and_github_secret_work_live_without_yaml_edits
         .expect("dispatch after delete");
     assert_eq!(after_del.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn ui_generated_ssh_keypair_pins_identity_file_on_dispatched_job() {
+    let h = start_admin(0).await;
+    let (owner_cookie, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
+
+    // 1. Generate a dedicated ed25519 SSH keypair via UI API.
+    let gen_res = h
+        .http
+        .post(format!("{}/api/admin/ssh-keys/generate", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({ "name": "ssh-pin-test" }))
+        .send()
+        .await
+        .expect("generate ssh key");
+    assert_eq!(gen_res.status(), StatusCode::OK);
+    let stored_key = h
+        .app
+        .store
+        .get_ssh_key("ssh-pin-test")
+        .expect("get key")
+        .expect("key exists");
+    let expected_path = std::path::PathBuf::from(&stored_key.private_key_path);
+    assert!(expected_path.is_absolute());
+
+    // 2. Create an SSH target linked to that keypair.
+    let tgt = h
+        .http
+        .post(format!("{}/api/admin/targets", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({
+            "name": "ssh-prod",
+            "kind": "ssh",
+            "ssh_key_name": "ssh-pin-test",
+            "config": { "host": "10.0.0.50", "user": "deploy", "port": 22, "command": ["deploy-app"] }
+        }))
+        .send()
+        .await
+        .expect("create ssh target");
+    assert_eq!(tgt.status(), StatusCode::OK);
+
+    // 3. Create a UI-managed deploy delivering to ssh-prod.
+    let proj = h
+        .http
+        .post(format!("{}/api/admin/projects", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({
+            "name": "ssh-app",
+            "config": {
+                "default_environment": "production",
+                "triggers": [{ "kind": "manual" }],
+                "fetches": [{
+                    "source": "oci",
+                    "image": "ghcr.io/acme/ssh-app",
+                    "version_pattern": "^v\\d+\\.\\d+\\.\\d+$"
+                }],
+                "transforms": [],
+                "deliveries": [{ "environment": "production", "target": "ssh-prod" }]
+            }
+        }))
+        .send()
+        .await
+        .expect("create ssh-app");
+    assert_eq!(proj.status(), StatusCode::OK);
+
+    // 4. Dispatch ssh-app and assert Job.ssh_identity_file equals the generated private key path.
+    let dispatch: Value = h
+        .http
+        .post(format!("{}/api/admin/deploys/dispatch", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({
+            "project": "ssh-app",
+            "environment": "production",
+            "version": "v1.0.0"
+        }))
+        .send()
+        .await
+        .expect("dispatch ssh-app")
+        .json()
+        .await
+        .expect("dispatch json");
+    let id = dispatch["deploy_id"].as_i64().expect("deploy_id");
+    for _ in 0..100 {
+        if h.app.store.get(id).expect("get").expect("row").status == Status::Succeeded {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    {
+        let jobs = h.app.runner.jobs.lock().expect("lock");
+        let ran = jobs.iter().find(|j| j.deploy_id == id).expect("ran job");
+        assert_eq!(ran.ssh_identity_file.as_ref(), Some(&expected_path));
+    }
+
+    // 5. Revoking the SSH key removes it from disk and clears ssh_identity_file in runtime.
+    let del = h
+        .http
+        .post(format!("{}/api/admin/ssh-keys/ssh-pin-test/delete", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .send()
+        .await
+        .expect("revoke ssh key");
+    assert_eq!(del.status(), StatusCode::OK);
+
+    let dispatch2: Value = h
+        .http
+        .post(format!("{}/api/admin/deploys/dispatch", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({
+            "project": "ssh-app",
+            "environment": "production",
+            "version": "v1.0.1"
+        }))
+        .send()
+        .await
+        .expect("dispatch2")
+        .json()
+        .await
+        .expect("dispatch2 json");
+    let id2 = dispatch2["deploy_id"].as_i64().expect("deploy_id 2");
+    for _ in 0..100 {
+        if h.app.store.get(id2).expect("get").expect("row").status == Status::Succeeded {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let jobs = h.app.runner.jobs.lock().expect("lock");
+    let ran2 = jobs.iter().find(|j| j.deploy_id == id2).expect("ran job 2");
+    assert_eq!(ran2.ssh_identity_file, None);
+}
