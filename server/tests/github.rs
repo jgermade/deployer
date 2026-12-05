@@ -609,3 +609,199 @@ projects:
     assert!(statuses.contains(&("owner/app".into(), 888, "in_progress".into())));
     assert!(statuses.contains(&("owner/app".into(), 888, "success".into())));
 }
+
+#[tokio::test]
+async fn github_webhook_handles_release_published_and_push_tag_events() {
+    let (api_base, _mock) = start_mock_github().await;
+    let yaml = format!(
+        r#"
+server:
+  listen: 127.0.0.1:0
+  database: /unused.db
+  cosign_binary: /usr/local/bin/cosign
+github:
+  app_id: 42
+  installation_id: 99
+  private_key_path: /unused/app.pem
+  api_base: {api_base}
+  webhook_secret_env: GH_WEBHOOK_SECRET
+issuers:
+  github:
+    url: https://token.actions.githubusercontent.com
+projects:
+  app:
+    github_repo: owner/app
+    artifact:
+      image: ghcr.io/owner/app
+      version_pattern: '^v\d+\.\d+\.\d+$'
+      cosign:
+        identity: https://github.com/owner/app/.github/workflows/build.yml@refs/heads/main
+        issuer: https://token.actions.githubusercontent.com
+    environments:
+      production:
+        allow_github_deployments:
+          - creators: [octocat]
+        allow:
+          - issuer: github
+            audience: https://deploy.example.com
+            claims:
+              sub: repo:owner/app:environment:production
+        target:
+          type: script
+          command: [/usr/local/bin/deploy, production]
+"#
+    );
+    let config = Config::from_yaml(&yaml).expect("config");
+    let gh_cfg = config.github.clone().expect("github config");
+    let reporter = GitHubReporter::with_encoding_key(&gh_cfg, EncodingKey::from_rsa_der(KEY))
+        .expect("reporter");
+
+    let secret = b"release-tag-secret";
+    let app = Arc::new(
+        App::<GitHubBackends>::new(
+            config,
+            Fetcher,
+            FakeResolver,
+            FakeVerifier,
+            FakeRunner,
+            NoopMailer,
+            reporter,
+            NoopNotifier,
+            Store::open_in_memory().expect("store"),
+        )
+        .expect("app")
+        .with_github_webhook_secret(secret.to_vec()),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let service = router(Arc::clone(&app));
+    tokio::spawn(async move { axum::serve(listener, service).await });
+    let http = reqwest::Client::new();
+    let url = format!("http://{addr}/v1/webhooks/github");
+    let sign = |body: &[u8]| format!("sha256={}", deployer::hmac_sha256_hex(secret, body));
+
+    // 1. Draft release is ignored (200 OK, no deploy queued).
+    let draft_body = serde_json::to_vec(&json!({
+        "action": "published",
+        "repository": { "full_name": "owner/app" },
+        "release": { "tag_name": "v4.0.0", "draft": true },
+        "sender": { "login": "octocat" }
+    }))
+    .expect("json");
+    let draft = http
+        .post(&url)
+        .header("x-github-event", "release")
+        .header("x-github-delivery", "rel-draft-1")
+        .header("x-hub-signature-256", sign(&draft_body))
+        .body(draft_body)
+        .send()
+        .await
+        .expect("draft");
+    assert_eq!(draft.status(), StatusCode::OK);
+
+    // 2. Published non-draft release queues a deploy (202 Accepted).
+    let rel_body = serde_json::to_vec(&json!({
+        "action": "published",
+        "repository": { "full_name": "owner/app" },
+        "release": { "tag_name": "v4.1.0", "draft": false },
+        "sender": { "login": "octocat" }
+    }))
+    .expect("json");
+    let rel = http
+        .post(&url)
+        .header("x-github-event", "release")
+        .header("x-github-delivery", "rel-pub-1")
+        .header("x-hub-signature-256", sign(&rel_body))
+        .body(rel_body.clone())
+        .send()
+        .await
+        .expect("release");
+    assert_eq!(rel.status(), StatusCode::ACCEPTED);
+    let rel_json: serde_json::Value = rel.json().await.expect("rel json");
+    assert_eq!(rel_json["ids"].as_array().expect("ids").len(), 1);
+
+    // Replay of the same release delivery -> 409 Conflict.
+    let rel_replay = http
+        .post(&url)
+        .header("x-github-event", "release")
+        .header("x-github-delivery", "rel-pub-1")
+        .header("x-hub-signature-256", sign(&rel_body))
+        .body(rel_body)
+        .send()
+        .await
+        .expect("rel replay");
+    assert_eq!(rel_replay.status(), StatusCode::CONFLICT);
+
+    // 3. Branch push (non-tag) is ignored (200 OK).
+    let branch_push = serde_json::to_vec(&json!({
+        "ref": "refs/heads/main",
+        "deleted": false,
+        "repository": { "full_name": "owner/app" },
+        "sender": { "login": "octocat" }
+    }))
+    .expect("json");
+    let bp = http
+        .post(&url)
+        .header("x-github-event", "push")
+        .header("x-github-delivery", "push-branch-1")
+        .header("x-hub-signature-256", sign(&branch_push))
+        .body(branch_push)
+        .send()
+        .await
+        .expect("branch push");
+    assert_eq!(bp.status(), StatusCode::OK);
+
+    // 4. Tag push queues a deploy (202 Accepted).
+    let tag_push = serde_json::to_vec(&json!({
+        "ref": "refs/tags/v4.2.0",
+        "deleted": false,
+        "repository": { "full_name": "owner/app" },
+        "sender": { "login": "octocat" }
+    }))
+    .expect("json");
+    let tp = http
+        .post(&url)
+        .header("x-github-event", "push")
+        .header("x-github-delivery", "push-tag-1")
+        .header("x-hub-signature-256", sign(&tag_push))
+        .body(tag_push)
+        .send()
+        .await
+        .expect("tag push");
+    assert_eq!(tp.status(), StatusCode::ACCEPTED);
+    let tp_json: serde_json::Value = tp.json().await.expect("tp json");
+    let tag_deploy_id = tp_json["ids"][0].as_i64().expect("deploy id");
+
+    // 5. Unauthorized actor on tag push -> 403 Forbidden.
+    let bad_actor = serde_json::to_vec(&json!({
+        "ref": "refs/tags/v4.2.1",
+        "deleted": false,
+        "repository": { "full_name": "owner/app" },
+        "sender": { "login": "intruder" }
+    }))
+    .expect("json");
+    let denied = http
+        .post(&url)
+        .header("x-github-event", "push")
+        .header("x-github-delivery", "push-tag-2")
+        .header("x-hub-signature-256", sign(&bad_actor))
+        .body(bad_actor)
+        .send()
+        .await
+        .expect("denied tag");
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+    // Wait for tag deploy to succeed.
+    for _ in 0..100 {
+        if let Some(d) = app.store.get(tag_deploy_id).expect("get")
+            && d.status == deployer_store::Status::Succeeded
+        {
+            assert_eq!(d.version, "v4.2.0");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("tag push deploy did not reach succeeded");
+}

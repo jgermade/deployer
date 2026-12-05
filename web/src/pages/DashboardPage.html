@@ -14,6 +14,12 @@
   let filterEnv = "";
   let filterStatus = "";
 
+  // Manual dispatch form
+  let dispatchProject = "";
+  let dispatchEnv = "";
+  let dispatchVersion = "";
+  let dispatching = false;
+
   $: canOperate = store.user && (store.user.role === "owner" || store.user.role === "admin");
 
   const load = async () => {
@@ -30,10 +36,30 @@
       denials = data.denials || [];
       projects = data.projects || [];
       envNames = data.env_names || [];
+      if (!dispatchProject && projects.length > 0) dispatchProject = projects[0];
+      if (!dispatchEnv && envNames.length > 0) dispatchEnv = envNames[0];
     } catch (e) {
       notify("err", e.message);
     } finally {
       loading = false;
+    }
+  };
+
+  const dispatchDeploy = async () => {
+    dispatching = true;
+    try {
+      const res = await apiPost("/api/admin/deploys/dispatch", {
+        project: dispatchProject,
+        environment: dispatchEnv,
+        version: dispatchVersion,
+      });
+      notify("ok", res.message || "Deploy dispatched.");
+      dispatchVersion = "";
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      dispatching = false;
     }
   };
 
@@ -123,6 +149,35 @@
     </div>
   </div>
   <div class="card empty-state" :else>No projects configured yet.</div>
+
+  <div class="card" :if="canOperate && projects.length > 0">
+    <h2>Manual dispatch // Trigger 01</h2>
+    <form @submit.prevent="dispatchDeploy">
+      <div class="form-row">
+        <div>
+          <label for="d-proj">Project</label>
+          <select id="d-proj" class="cselect" :value="dispatchProject" @change="dispatchProject = $event.target.value">
+            <button type="button"><selectedcontent></selectedcontent></button>
+            <option :each="p of projects" :value="p">{{ p }}</option>
+          </select>
+        </div>
+        <div>
+          <label for="d-env">Environment</label>
+          <select id="d-env" class="cselect" :value="dispatchEnv" @change="dispatchEnv = $event.target.value">
+            <button type="button"><selectedcontent></selectedcontent></button>
+            <option :each="e of envNames" :value="e">{{ e }}</option>
+          </select>
+        </div>
+        <div>
+          <label for="d-ver">Version / tag</label>
+          <input id="d-ver" type="text" required placeholder="v1.2.3" :value="dispatchVersion" @input="dispatchVersion = $event.target.value" />
+        </div>
+      </div>
+      <button type="submit" :disabled="dispatching">
+        {{ dispatching ? "Dispatching…" : "Dispatch deploy" }}
+      </button>
+    </form>
+  </div>
 
   <div class="section-bar">
     <h2>Deploy ledger</h2>

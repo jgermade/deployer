@@ -11,6 +11,8 @@ mod config_api;
 mod spa;
 mod ui;
 
+pub(crate) use config_api::lookup_custom_webhook_secret;
+
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
