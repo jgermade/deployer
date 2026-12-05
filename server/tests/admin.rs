@@ -1288,6 +1288,27 @@ async fn dashboard_filtering_and_deploy_detail_page() {
         .await
         .expect("missing");
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    // Styleguide requires auth and renders the component catalog.
+    let unauth_sg = h
+        .http
+        .get(format!("{}/styleguide", h.base))
+        .send()
+        .await
+        .expect("unauth styleguide");
+    assert_eq!(unauth_sg.status(), StatusCode::SEE_OTHER);
+
+    let sg = h
+        .http
+        .get(format!("{}/styleguide", h.base))
+        .header("cookie", &member_cookie)
+        .send()
+        .await
+        .expect("member styleguide");
+    assert_eq!(sg.status(), StatusCode::OK);
+    let sg_html = sg.text().await.expect("body");
+    assert!(sg_html.contains("Industrial UI Styleguide"));
+    assert!(sg_html.contains("Assembly-line pipeline tracker"));
 }
 
 #[tokio::test]

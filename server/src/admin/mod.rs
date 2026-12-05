@@ -200,6 +200,7 @@ pub(crate) fn router<B: Backends>() -> Router<Arc<App<B>>> {
         .route("/users/delete", post(users_delete::<B>))
         .route("/settings", get(settings_get::<B>))
         .route("/settings/smtp", post(settings_smtp_post::<B>))
+        .route("/styleguide", get(styleguide_get::<B>))
 }
 
 // --- Security headers & response helpers -----------------------------------
@@ -2168,4 +2169,25 @@ async fn passkey_delete<B: Backends>(
             redirect_with_query("/passkeys", "err", "Internal error.")
         }
     }
+}
+
+async fn styleguide_get<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+) -> Response {
+    if is_setup_mode(&app) {
+        return with_security_headers(Redirect::to("/setup").into_response());
+    }
+    let auth = match load_session_for(&app, &headers, AdminAction::ViewDashboard).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return with_security_headers(Redirect::to("/login").into_response());
+        }
+        SessionAuth::Forbidden => return forbidden_response("forbidden"),
+    };
+    html_response(ui::styleguide_page(
+        &auth.session.email,
+        auth.role,
+        &auth.session.csrf_token,
+    ))
 }
