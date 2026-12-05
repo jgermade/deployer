@@ -1,0 +1,392 @@
+//! Stage 3 (`transform`): safe, shell-free transformation of fetched file
+//! artifacts before delivery.
+//!
+//! Supported transforms (zero external dependencies):
+//! - [`TransformStep::Subdir`]: keep only files under a relative subdirectory
+//!   (e.g. `dist`) and strip that prefix.
+//! - [`TransformStep::StripPrefix`]: strip a leading relative prefix from all
+//!   file paths.
+//! - [`TransformStep::ExtractTar`]: extract uncompressed POSIX/ustar `.tar`
+//!   archives from fetched files with strict anti-traversal, symlink/device
+//!   rejection, file-count, and uncompressed-size caps.
+
+use crate::s3::ArtifactFile;
+
+/// Maximum number of files produced by a transform pipeline.
+pub const MAX_TRANSFORM_FILES: usize = 2_000;
+/// Maximum total uncompressed bytes produced by a transform pipeline (128 MiB).
+pub const MAX_TRANSFORM_BYTES: usize = 128 * 1024 * 1024;
+
+/// A single transformation step applied to fetched [`ArtifactFile`] entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransformStep {
+    /// Keep only entries under `path` (e.g. `"dist"`) and strip that prefix.
+    Subdir { path: String },
+    /// Strip a leading directory prefix from every entry path.
+    StripPrefix { prefix: String },
+    /// Extract any `.tar` file in the input set, stripping up to
+    /// `strip_components` leading path segments.
+    ExtractTar { strip_components: u8 },
+}
+
+/// Applies `steps` sequentially to `files`, enforcing strict path and size
+/// invariants at every step.
+pub fn apply(
+    mut files: Vec<ArtifactFile>,
+    steps: &[TransformStep],
+) -> Result<Vec<ArtifactFile>, String> {
+    for step in steps {
+        files = match step {
+            TransformStep::Subdir { path } => apply_subdir(files, path)?,
+            TransformStep::StripPrefix { prefix } => apply_strip_prefix(files, prefix)?,
+            TransformStep::ExtractTar { strip_components } => {
+                apply_extract_tar(files, *strip_components)?
+            }
+        };
+        enforce_limits(&files)?;
+    }
+    Ok(files)
+}
+
+fn enforce_limits(files: &[ArtifactFile]) -> Result<(), String> {
+    if files.len() > MAX_TRANSFORM_FILES {
+        return Err(format!(
+            "transform produced {} files (limit {MAX_TRANSFORM_FILES})",
+            files.len()
+        ));
+    }
+    let total: usize = files.iter().map(|f| f.bytes.len()).sum();
+    if total > MAX_TRANSFORM_BYTES {
+        return Err(format!(
+            "transform produced {total} bytes (limit {MAX_TRANSFORM_BYTES})"
+        ));
+    }
+    Ok(())
+}
+
+/// Normalizes and validates a relative POSIX path. Rejects absolute paths,
+/// `..` traversal, empty segments, NUL bytes, and backslashes.
+pub fn sanitize_rel_path(raw: &str) -> Result<String, String> {
+    if raw.contains('\0') || raw.contains('\\') {
+        return Err(format!("invalid path {raw:?}: illegal character"));
+    }
+    let trimmed = raw.trim_start_matches("./");
+    if trimmed.starts_with('/') {
+        return Err(format!("absolute path {raw:?} is not allowed"));
+    }
+    let mut parts = Vec::new();
+    for seg in trimmed.split('/') {
+        match seg {
+            "" | "." => continue,
+            ".." => return Err(format!("path traversal in {raw:?} is not allowed")),
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        return Err(format!("path {raw:?} resolves to empty"));
+    }
+    Ok(parts.join("/"))
+}
+
+fn apply_subdir(files: Vec<ArtifactFile>, raw_subdir: &str) -> Result<Vec<ArtifactFile>, String> {
+    let subdir = sanitize_rel_path(raw_subdir)?;
+    let prefix = format!("{subdir}/");
+    let mut out = Vec::new();
+    for file in files {
+        let clean = sanitize_rel_path(&file.path)?;
+        if let Some(rest) = clean.strip_prefix(&prefix)
+            && !rest.is_empty()
+        {
+            out.push(ArtifactFile {
+                path: rest.to_owned(),
+                bytes: file.bytes,
+            });
+        }
+    }
+    if out.is_empty() {
+        return Err(format!("subdir transform {subdir:?} matched no files"));
+    }
+    Ok(out)
+}
+
+fn apply_strip_prefix(
+    files: Vec<ArtifactFile>,
+    raw_prefix: &str,
+) -> Result<Vec<ArtifactFile>, String> {
+    let clean_prefix = sanitize_rel_path(raw_prefix)?;
+    let prefix = format!("{clean_prefix}/");
+    let mut out = Vec::with_capacity(files.len());
+    for file in files {
+        let clean = sanitize_rel_path(&file.path)?;
+        let stripped = clean.strip_prefix(&prefix).unwrap_or(&clean);
+        out.push(ArtifactFile {
+            path: stripped.to_owned(),
+            bytes: file.bytes,
+        });
+    }
+    Ok(out)
+}
+
+fn apply_extract_tar(
+    files: Vec<ArtifactFile>,
+    strip_components: u8,
+) -> Result<Vec<ArtifactFile>, String> {
+    let mut out = Vec::new();
+    let mut total_bytes: usize = 0;
+
+    for file in files {
+        if !file.path.ends_with(".tar") {
+            let clean = sanitize_rel_path(&file.path)?;
+            total_bytes = total_bytes
+                .checked_add(file.bytes.len())
+                .ok_or_else(|| "artifact size overflow".to_owned())?;
+            if total_bytes > MAX_TRANSFORM_BYTES {
+                return Err(format!(
+                    "transform exceeded {MAX_TRANSFORM_BYTES} bytes limit"
+                ));
+            }
+            out.push(ArtifactFile {
+                path: clean,
+                bytes: file.bytes,
+            });
+            continue;
+        }
+        extract_ustar(&file.bytes, strip_components, &mut out, &mut total_bytes)?;
+    }
+
+    Ok(out)
+}
+
+fn parse_octal(field: &[u8]) -> Result<usize, String> {
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    let s = std::str::from_utf8(&field[..end])
+        .map_err(|_| "invalid UTF-8 in tar numeric header".to_owned())?
+        .trim();
+    if s.is_empty() {
+        return Ok(0);
+    }
+    usize::from_str_radix(s, 8).map_err(|_| format!("invalid octal field {s:?} in tar header"))
+}
+
+fn cstr(field: &[u8]) -> Result<&str, String> {
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    std::str::from_utf8(&field[..end]).map_err(|_| "invalid UTF-8 in tar header".to_owned())
+}
+
+fn extract_ustar(
+    archive: &[u8],
+    strip_components: u8,
+    out: &mut Vec<ArtifactFile>,
+    total_bytes: &mut usize,
+) -> Result<(), String> {
+    let mut offset = 0usize;
+    while offset + 512 <= archive.len() {
+        let header = &archive[offset..offset + 512];
+        if header.iter().all(|&b| b == 0) {
+            break;
+        }
+        offset += 512;
+
+        let name = cstr(&header[0..100])?;
+        let prefix = cstr(&header[345..500])?;
+        let raw_path = if prefix.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        let size = parse_octal(&header[124..136])?;
+        let typeflag = header[156];
+
+        let padded = size.div_ceil(512).saturating_mul(512);
+        if offset.saturating_add(size) > archive.len() {
+            return Err(format!("truncated tar entry {raw_path:?}"));
+        }
+        let body = &archive[offset..offset + size];
+        offset = offset.saturating_add(padded);
+
+        match typeflag {
+            // Regular file ('0' or NUL).
+            b'0' | 0 => {
+                let clean = sanitize_rel_path(&raw_path)?;
+                let stripped = strip_n_components(&clean, strip_components);
+                let Some(final_path) = stripped else {
+                    continue;
+                };
+                if out.len() >= MAX_TRANSFORM_FILES {
+                    return Err(format!(
+                        "tar archive exceeds {MAX_TRANSFORM_FILES} files limit"
+                    ));
+                }
+                *total_bytes = total_bytes
+                    .checked_add(body.len())
+                    .ok_or_else(|| "tar archive size overflow".to_owned())?;
+                if *total_bytes > MAX_TRANSFORM_BYTES {
+                    return Err(format!(
+                        "tar archive exceeds {MAX_TRANSFORM_BYTES} bytes limit"
+                    ));
+                }
+                out.push(ArtifactFile {
+                    path: final_path,
+                    bytes: body.to_vec(),
+                });
+            }
+            // Directory entry — skip safely (still validate path).
+            b'5' => {
+                let _ = sanitize_rel_path(&raw_path)?;
+            }
+            // Reject symlinks ('2'), hardlinks ('1'), devices ('3','4'), FIFOs ('6'), etc.
+            other => {
+                return Err(format!(
+                    "unsupported or unsafe tar entry type {:?} for {raw_path:?}",
+                    char::from(other)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn strip_n_components(path: &str, n: u8) -> Option<String> {
+    if n == 0 {
+        return Some(path.to_owned());
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() <= usize::from(n) {
+        return None;
+    }
+    Some(parts[usize::from(n)..].join("/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_tar_entry(path: &str, typeflag: u8, body: &[u8]) -> Vec<u8> {
+        let mut header = [0u8; 512];
+        let p = path.as_bytes();
+        header[..p.len()].copy_from_slice(p);
+        header[100..108].copy_from_slice(b"0000644\0");
+        let size_oct = format!("{:011o}\0", body.len());
+        header[124..136].copy_from_slice(size_oct.as_bytes());
+        header[156] = typeflag;
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        // Checksum field filled with spaces during calculation.
+        header[148..156].copy_from_slice(b"        ");
+        let sum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+        let chk = format!("{sum:06o}\0 ");
+        header[148..156].copy_from_slice(chk.as_bytes());
+
+        let mut out = header.to_vec();
+        out.extend_from_slice(body);
+        let rem = body.len() % 512;
+        if rem != 0 {
+            out.resize(out.len() + (512 - rem), 0);
+        }
+        out
+    }
+
+    fn finish_tar(mut data: Vec<u8>) -> Vec<u8> {
+        data.resize(data.len() + 1024, 0);
+        data
+    }
+
+    #[test]
+    fn subdir_and_strip_prefix_work_and_reject_traversal() {
+        let files = vec![
+            ArtifactFile {
+                path: "dist/index.html".into(),
+                bytes: b"<h1>ok</h1>".to_vec(),
+            },
+            ArtifactFile {
+                path: "README.md".into(),
+                bytes: b"ignore".to_vec(),
+            },
+        ];
+        let out = apply(
+            files,
+            &[TransformStep::Subdir {
+                path: "dist".into(),
+            }],
+        )
+        .expect("subdir");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].path, "index.html");
+
+        let bad = apply(
+            vec![ArtifactFile {
+                path: "../etc/passwd".into(),
+                bytes: vec![],
+            }],
+            &[TransformStep::StripPrefix {
+                prefix: "dist".into(),
+            }],
+        );
+        assert!(bad.is_err());
+    }
+
+    #[test]
+    fn extract_tar_unpacks_regular_files_and_strips_components() {
+        let mut tar = Vec::new();
+        tar.extend_from_slice(&make_tar_entry(
+            "release-1.0/dist/app.js",
+            b'0',
+            b"console.log(1)",
+        ));
+        tar.extend_from_slice(&make_tar_entry(
+            "release-1.0/dist/index.html",
+            b'0',
+            b"<html/>",
+        ));
+        let archive = finish_tar(tar);
+
+        let out = apply(
+            vec![ArtifactFile {
+                path: "site.tar".into(),
+                bytes: archive,
+            }],
+            &[
+                TransformStep::ExtractTar {
+                    strip_components: 1,
+                },
+                TransformStep::Subdir {
+                    path: "dist".into(),
+                },
+            ],
+        )
+        .expect("extract + subdir");
+
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].path, "app.js");
+        assert_eq!(out[1].path, "index.html");
+    }
+
+    #[test]
+    fn extract_tar_rejects_symlinks_and_path_traversal() {
+        let symlink_tar = finish_tar(make_tar_entry("evil", b'2', b""));
+        let err = apply(
+            vec![ArtifactFile {
+                path: "a.tar".into(),
+                bytes: symlink_tar,
+            }],
+            &[TransformStep::ExtractTar {
+                strip_components: 0,
+            }],
+        )
+        .expect_err("symlink must be rejected");
+        assert!(err.contains("unsafe tar entry type"));
+
+        let trav_tar = finish_tar(make_tar_entry("../escape.txt", b'0', b"nope"));
+        let err = apply(
+            vec![ArtifactFile {
+                path: "b.tar".into(),
+                bytes: trav_tar,
+            }],
+            &[TransformStep::ExtractTar {
+                strip_components: 0,
+            }],
+        )
+        .expect_err("traversal must be rejected");
+        assert!(err.contains("traversal"));
+    }
+}

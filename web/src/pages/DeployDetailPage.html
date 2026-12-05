@@ -52,11 +52,17 @@
   const stageClass = (stage) => {
     if (!deploy) return "stage";
     const s = deploy.status;
-    if (stage === 1) return "stage done";
+    if (stage === 1) return "stage done"; // Trigger accepted & authorized
     if (stage === 2) {
       if (s === "queued") return "stage";
-      if (s === "running") return "stage active";
-      return "stage done";
+      if (deploy.digest) return "stage done";
+      return s === "running" ? "stage active" : "stage fail";
+    }
+    if (stage === 3) {
+      if (s === "queued") return "stage";
+      if (s === "succeeded") return "stage done";
+      if (s === "running") return deploy.digest ? "stage active" : "stage";
+      return deploy.digest ? "stage done" : "stage";
     }
     if (s === "succeeded") return "stage done";
     if (s === "failed" || s === "canceled") return "stage fail";
@@ -95,10 +101,11 @@
     </div>
 
     <div class="stages">
-      <div :class="stageClass(1)">01 // Queued</div>
-      <div :class="stageClass(2)">02 // Verified &amp; Running</div>
-      <div :class="stageClass(3)">
-        03 // {{ deploy.status === 'failed' ? 'Fault' : deploy.status === 'canceled' ? 'Halted' : 'Delivered' }}
+      <div :class="stageClass(1)">01 // Trigger</div>
+      <div :class="stageClass(2)">02 // Fetch</div>
+      <div :class="stageClass(3)">03 // Transform</div>
+      <div :class="stageClass(4)">
+        04 // {{ deploy.status === 'failed' ? 'Delivery Fault' : deploy.status === 'canceled' ? 'Halted' : 'Delivery' }}
       </div>
     </div>
 

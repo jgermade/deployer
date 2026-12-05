@@ -12,6 +12,7 @@ pub mod process;
 pub mod s3;
 mod script;
 mod ssh;
+pub mod transform;
 pub mod webhook;
 
 use std::future::Future;
