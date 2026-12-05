@@ -7,6 +7,7 @@
 //! `member`). Every authorization decision goes through `deployer-policy`.
 
 mod api;
+mod config_api;
 mod spa;
 mod ui;
 
@@ -194,7 +195,8 @@ pub(crate) fn router<B: Backends>() -> Router<Arc<App<B>>> {
         .route("/users/role", post(users_role::<B>))
         .route("/users/delete", post(users_delete::<B>))
         .route("/settings/smtp", post(settings_smtp_post::<B>))
-        .merge(api::router::<B>());
+        .merge(api::router::<B>())
+        .merge(config_api::router::<B>());
 
     if spa::HAS_SPA {
         base.route("/", get(spa::index))
@@ -204,6 +206,10 @@ pub(crate) fn router<B: Backends>() -> Router<Arc<App<B>>> {
             .route("/deploys/{id}", get(spa::index))
             .route("/users", get(spa::index))
             .route("/settings", get(spa::index))
+            .route("/targets", get(spa::index))
+            .route("/integrations", get(spa::index))
+            .route("/projects", get(spa::index))
+            .route("/audit", get(spa::index))
             .route("/styleguide", get(spa::index))
     } else {
         base.route("/assets/admin.css", get(asset_css))

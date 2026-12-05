@@ -6,8 +6,12 @@
     LoginPage,
     DashboardPage,
     DeployDetailPage,
+    ProjectsPage,
+    TargetsPage,
+    IntegrationsPage,
     UsersPage,
     SettingsPage,
+    AuditPage,
     PasskeysPage,
     StyleguidePage,
   ] = await $importAll([
@@ -17,8 +21,12 @@
     "./pages/LoginPage.html",
     "./pages/DashboardPage.html",
     "./pages/DeployDetailPage.html",
+    "./pages/ProjectsPage.html",
+    "./pages/TargetsPage.html",
+    "./pages/IntegrationsPage.html",
     "./pages/UsersPage.html",
     "./pages/SettingsPage.html",
+    "./pages/AuditPage.html",
     "./pages/PasskeysPage.html",
     "./pages/StyleguidePage.html",
   ]);
@@ -69,6 +77,20 @@
         <a href="/" :class.active="store.path === '/' || Boolean(deployId)" @click.prevent="go('/')">
           Stations
         </a>
+        <a href="/projects" :class.active="store.path === '/projects'" @click.prevent="go('/projects')">
+          Projects
+        </a>
+        <a href="/targets" :class.active="store.path === '/targets'" @click.prevent="go('/targets')">
+          Targets
+        </a>
+        <a
+          href="/integrations"
+          :if="canManageSettings"
+          :class.active="store.path === '/integrations'"
+          @click.prevent="go('/integrations')"
+        >
+          Integrations
+        </a>
         <a
           href="/users"
           :if="canManageUsers"
@@ -77,26 +99,21 @@
         >
           Operators
         </a>
+        <a href="/audit" :class.active="store.path === '/audit'" @click.prevent="go('/audit')">
+          Audit
+        </a>
         <a
           href="/settings"
           :if="canManageSettings"
           :class.active="store.path === '/settings'"
           @click.prevent="go('/settings')"
         >
-          Settings
+          SMTP
         </a>
-        <a
-          href="/passkeys"
-          :class.active="store.path === '/passkeys'"
-          @click.prevent="go('/passkeys')"
-        >
+        <a href="/passkeys" :class.active="store.path === '/passkeys'" @click.prevent="go('/passkeys')">
           Passkeys
         </a>
-        <a
-          href="/styleguide"
-          :class.active="store.path === '/styleguide'"
-          @click.prevent="go('/styleguide')"
-        >
+        <a href="/styleguide" :class.active="store.path === '/styleguide'" @click.prevent="go('/styleguide')">
           Styleguide
         </a>
       </nav>
@@ -110,7 +127,11 @@
   </header>
 
   <DeployDetailPage :if="deployId" :deploy-id="deployId" />
+  <ProjectsPage :elseif="store.path === '/projects'" />
+  <TargetsPage :elseif="store.path === '/targets'" />
+  <IntegrationsPage :elseif="store.path === '/integrations' && canManageSettings" />
   <UsersPage :elseif="store.path === '/users' && canManageUsers" />
+  <AuditPage :elseif="store.path === '/audit'" />
   <SettingsPage :elseif="store.path === '/settings' && canManageSettings" />
   <PasskeysPage :elseif="store.path === '/passkeys'" />
   <StyleguidePage :elseif="store.path === '/styleguide'" />

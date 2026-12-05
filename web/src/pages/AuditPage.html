@@ -1,0 +1,117 @@
+<script :setup>
+  const [{ apiGet, notify }, fmt] = await $importAll([
+    "../lib/api.js",
+    "../lib/format.js",
+  ]);
+
+  let entries = [];
+  let filterActor = "";
+  let filterResource = "";
+  let loading = true;
+
+  const load = async () => {
+    loading = true;
+    try {
+      const qs = new URLSearchParams();
+      if (filterActor.trim()) qs.set("actor", filterActor.trim());
+      if (filterResource) qs.set("resource_type", filterResource);
+      const q = qs.toString();
+      const data = await apiGet(`/api/admin/audit${q ? `?${q}` : ""}`);
+      entries = data.entries || [];
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      loading = false;
+    }
+  };
+
+  const onResourceChange = (val) => {
+    filterResource = val;
+    load();
+  };
+
+  const formatDetails = (details) => {
+    if (!details || (typeof details === "object" && Object.keys(details).length === 0)) {
+      return "—";
+    }
+    return JSON.stringify(details);
+  };
+
+  await load();
+</script>
+
+<main class="wrap view-enter">
+  <div class="card-head">
+    <div>
+      <div class="kicker">Compliance // Append-Only Ledger</div>
+      <h1>Configuration audit log</h1>
+    </div>
+    <button type="button" class="secondary sm" :disabled="loading" @click="load">
+      {{ loading ? "Refreshing…" : "Refresh" }}
+    </button>
+  </div>
+  <p class="muted">
+    Every configuration, credential, role, and deploy action is recorded immutably with the operator's email and the exact role they held at the time of the change.
+  </p>
+
+  <div class="filter-bar">
+    <div class="field">
+      <label for="a-actor">Actor email</label>
+      <input
+        id="a-actor"
+        type="text"
+        placeholder="owner@example.com"
+        :value="filterActor"
+        @input="filterActor = $event.target.value"
+      />
+    </div>
+    <div class="field">
+      <label for="a-res">Resource type</label>
+      <select
+        id="a-res"
+        class="cselect"
+        :value="filterResource"
+        @change="onResourceChange($event.target.value)"
+      >
+        <button type="button"><selectedcontent></selectedcontent></button>
+        <option value="">All resources</option>
+        <option value="target">Targets</option>
+        <option value="ssh_key">SSH Keypairs</option>
+        <option value="integration">Integrations &amp; SMTP</option>
+        <option value="project">Projects</option>
+        <option value="user">Operators &amp; Roles</option>
+        <option value="deploy">Deploy Actions</option>
+        <option value="system">System Setup</option>
+      </select>
+    </div>
+    <button type="button" class="secondary sm" @click="load">Filter</button>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Time (UTC)</th>
+          <th>Operator</th>
+          <th>Role at change</th>
+          <th>Action</th>
+          <th>Resource</th>
+          <th>Details (redacted)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr :if="entries.length === 0">
+          <td colspan="6" class="empty-state">No audit entries match the current filter.</td>
+        </tr>
+        <tr :each="e of entries">
+          <td class="mono muted">{{ fmt.fmtTime(e.at) }}</td>
+          <td class="mono"><strong>{{ e.actor_email }}</strong></td>
+          <td><span :class="fmt.roleBadgeClass(e.actor_role)">{{ e.actor_role }}</span></td>
+          <td class="mono">{{ e.action }}</td>
+          <td class="mono">{{ e.resource_type }} / {{ e.resource_id }}</td>
+          <td class="mono muted">{{ formatDetails(e.details) }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</main>
