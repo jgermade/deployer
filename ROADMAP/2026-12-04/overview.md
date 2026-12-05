@@ -77,9 +77,20 @@ Audit log and deploy history: SQLite.
     `deploy/deployer.service` systemd unit.
   - PR #17 (`feat/sighup-reload`): zero-downtime `SIGHUP` configuration reload
     (with warm JWKS cache preservation and `ExecReload` in systemd).
-- Still pending in a real environment: cosign binary, ssh, docker daemon
-  (`compose up`), AWS S3/CloudFront calls, OCI registry resolution against
-  ghcr.io, SMTP relay, and live GitHub App.
+  - PR #18 (`ci/release-workflow`): `.github/workflows/release.yml` for Linux
+    (`x86_64`/`aarch64`) and macOS (`aarch64`) tarballs + `SHA256SUMS.txt`.
+  - PR #19 (`feat/k8s-helm-targets`): digest-pinned `type: kubernetes` and
+    `type: helm` deploy targets.
+  - PR #20 (`feat/industrial-ui-styleguide`): industrial assembly-line UI
+    redesign, `/styleguide` component catalog, and two-step `/login` flow.
+- Real-environment smoke tests verified:
+  - Anonymous OCI tag→digest resolution against live `ghcr.io` (`core/artifact/tests/smoke.rs`).
+  - Live `docker compose` (`config --images` digest check, `pull --quiet`, `up --detach --wait`) (`targets/tests/smoke.rs`).
+  - Live OpenSSH `ssh` against `sshd` with `command="...",restrict` in `authorized_keys` (`targets/tests/smoke.rs`).
+  - Compiled `deployer` binary (`check-config`, `serve`, `/healthz`, `/metrics`, `/setup`, and zero-downtime `SIGHUP` reload).
+- Still pending in external environments (requires credentials/clusters/binaries not present locally):
+  `cosign` binary verification, `kubectl`/`helm` against a live cluster, AWS S3/CloudFront,
+  external SMTP relay, and live GitHub App.
 
 ## Schedule
 
@@ -92,7 +103,7 @@ gantt
     section Phase 1 — secure core
     Policy, OIDC, digest, cosign, audit, API   :done, p1, 2026-12-04, 1d
     section Phase 2 — targets
-    Compose, SSH, script, S3, webhook          :done, p2, 2026-12-04, 1d
+    Compose, SSH, script, S3, webhook, k8s/helm :done, p2, 2026-12-04, 1d
     section Phase 3 — ops & integrations
     Admin panel (OTP, passkeys, rollback)      :done, p3a, 2026-12-04, 1d
     GitHub Deployments & webhook trigger       :done, p3b, 2026-12-04, 1d
@@ -101,6 +112,8 @@ gantt
     Setup mode & RBAC (owner/admin/member)     :done, p3e, 2026-12-04, 1d
     Rate limiting, detail view, /metrics       :done, p3f, 2026-12-04, 1d
     SIGHUP reload, Docker, systemd, release CI :done, p3g, 2026-12-04, 1d
+    Industrial UI redesign & /styleguide       :done, p3h, 2026-12-04, 1d
     section Phase 4 — pre-production
-    Real-environment smoke tests               :p4a, 2026-12-07, 5d
+    Local real-env smoke tests (ghcr/docker/ssh/SIGHUP) :done, p4a, 2026-12-04, 1d
+    External smoke tests (cosign/k8s/S3/GitHub App)     :p4b, 2026-12-07, 4d
 ```
