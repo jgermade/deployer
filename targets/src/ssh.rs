@@ -105,6 +105,7 @@ mod tests {
             trigger: crate::TriggerContext::default(),
             transforms: Vec::new(),
             ssh_identity_file: None,
+            fetch: None,
         }
     }
 

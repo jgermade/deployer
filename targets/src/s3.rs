@@ -282,7 +282,14 @@ pub async fn sync<A: ArtifactSource, S: ObjectStore>(
     bucket: Bucket<'_>,
     job: &Job,
 ) -> Result<SyncReport, String> {
-    let raw_files = source.files(&job.image, &job.digest).await?;
+    let raw_files = match job.fetch.as_ref() {
+        Some(fetch_src) => {
+            crate::fetch::fetch_archive(fetch_src, &job.trigger, &job.version)
+                .await?
+                .files
+        }
+        None => source.files(&job.image, &job.digest).await?,
+    };
     let mut files = if job.transforms.is_empty() {
         raw_files
     } else {
