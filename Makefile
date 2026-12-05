@@ -94,8 +94,20 @@ install-mailpit:
 
 # Build the embedded Vite+ / jq79 admin SPA into web/dist/.
 web-build:
-	pnpm --dir web install --frozen-lockfile
-	pnpm --dir web run build
+	@set -e; \
+	if command -v vp >/dev/null 2>&1; then \
+		(cd web && vp install && vp build); \
+	elif command -v pnpm >/dev/null 2>&1; then \
+		pnpm --dir web install --frozen-lockfile && pnpm --dir web run build; \
+	elif command -v corepack >/dev/null 2>&1; then \
+		corepack pnpm --dir web install --frozen-lockfile && corepack pnpm --dir web run build; \
+	elif command -v npm >/dev/null 2>&1; then \
+		npm --prefix web install --no-audit --no-fund && npm --prefix web run build; \
+	else \
+		echo "error: Vite+ (vp), pnpm, or npm is required to build web/."; \
+		echo "Install Vite+: curl -fsSL https://vite.plus | bash"; \
+		exit 1; \
+	fi
 
 # Start the local development environment: Mailpit (SMTP + web UI) and deployer.
 # No Docker required; uses `.tmp/bin/mailpit` or `mailpit` from PATH.
