@@ -274,6 +274,16 @@ fn redirect_with_query(path: &str, key: &str, value: &str) -> Response {
     with_security_headers(Redirect::to(&format!("{path}?{encoded}")).into_response())
 }
 
+fn redirect_login_with_email(email: &str, key: &str, value: &str) -> Response {
+    let mut ser = url::form_urlencoded::Serializer::new(String::new());
+    if !email.is_empty() {
+        ser.append_pair("email", email);
+    }
+    ser.append_pair(key, value);
+    let encoded = ser.finish();
+    with_security_headers(Redirect::to(&format!("/login?{encoded}")).into_response())
+}
+
 async fn asset_css() -> Response {
     let mut res = ([(CONTENT_TYPE, "text/css; charset=utf-8")], ui::ADMIN_CSS).into_response();
     res.headers_mut().insert(
@@ -913,7 +923,7 @@ async fn otp_request<B: Backends>(
     let role = lookup_user_role(&app, &form.email).await;
     let Ok((canonical_email, _)) = authorize_admin_login(&app.config(), &form.email, role) else {
         tracing::info!("admin OTP requested for unauthorized email");
-        return redirect_with_query("/login", "msg", generic_msg);
+        return redirect_login_with_email(&normalized_email, "msg", generic_msg);
     };
 
     let smtp = match load_smtp_settings(&app).await {
@@ -960,11 +970,7 @@ async fn otp_request<B: Backends>(
     }
 
     tracing::info!(email = %canonical_email, "admin OTP sent");
-    let qs: String = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("email", &canonical_email)
-        .append_pair("msg", generic_msg)
-        .finish();
-    with_security_headers(Redirect::to(&format!("/login?{qs}")).into_response())
+    redirect_login_with_email(&canonical_email, "msg", generic_msg)
 }
 
 async fn otp_verify<B: Backends>(
@@ -988,11 +994,11 @@ async fn otp_verify<B: Backends>(
     let role = lookup_user_role(&app, &form.email).await;
     let Ok((canonical_email, _)) = authorize_admin_login(&app.config(), &form.email, role) else {
         tracing::info!("admin OTP verify attempted for unauthorized email");
-        return redirect_with_query("/login", "err", invalid);
+        return redirect_login_with_email(&normalized_email, "err", invalid);
     };
     let code = form.code.trim();
     if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
-        return redirect_with_query("/login", "err", invalid);
+        return redirect_login_with_email(&canonical_email, "err", invalid);
     }
 
     let now_secs = now();
@@ -1002,7 +1008,7 @@ async fn otp_verify<B: Backends>(
         .await
     {
         Ok(Some(otp)) => otp,
-        Ok(None) => return redirect_with_query("/login", "err", invalid),
+        Ok(None) => return redirect_login_with_email(&canonical_email, "err", invalid),
         Err(e) => {
             tracing::error!(error = %e, "cannot query admin OTP");
             return redirect_with_query("/login", "err", "Internal error.");
@@ -1014,7 +1020,7 @@ async fn otp_verify<B: Backends>(
         let _ = app
             .with_store(move |s| s.consume_admin_otp(otp_id, db_time(now_secs)))
             .await;
-        return redirect_with_query("/login", "err", invalid);
+        return redirect_login_with_email(&canonical_email, "err", invalid);
     }
 
     let candidate_hash = hash_otp(&otp.code_salt, &canonical_email, code);
@@ -1023,7 +1029,7 @@ async fn otp_verify<B: Backends>(
         let _ = app
             .with_store(move |s| s.increment_admin_otp_attempts(otp_id))
             .await;
-        return redirect_with_query("/login", "err", invalid);
+        return redirect_login_with_email(&canonical_email, "err", invalid);
     }
 
     let otp_id = otp.id;
@@ -1038,7 +1044,7 @@ async fn otp_verify<B: Backends>(
         }
     };
     if !consumed {
-        return redirect_with_query("/login", "err", invalid);
+        return redirect_login_with_email(&canonical_email, "err", invalid);
     }
 
     let cookie = match create_session_and_cookie(&app, &canonical_email).await {

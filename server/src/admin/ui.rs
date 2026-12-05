@@ -1016,34 +1016,53 @@ pub(crate) fn login_page(
     msg: Option<&str>,
     err: Option<&str>,
 ) -> String {
-    let email = escape_html(email_prefill.unwrap_or(""));
+    let prefill = email_prefill.map(str::trim).filter(|s| !s.is_empty());
     let flash = render_flash(msg, err);
-    let body = format!(
-        "<div class=\"hazard-bar\"></div>\n\
-         <main class=\"login-wrap\">\n\
-           <div class=\"card\">\n\
-             <div class=\"kicker\">Operator Access // Gate 01</div>\n\
+    let content = match prefill {
+        Some(email_raw) => {
+            let email = escape_html(email_raw);
+            format!(
+                "<div class=\"kicker\">Operator Access // Gate 02</div>\n\
+                 <h1>Verify sign-in code</h1>\n\
+                 <p class=\"muted\">Enter the 6-digit code sent to <strong>{email}</strong>.</p>\n\
+                 {flash}\n\
+                 <form method=\"post\" action=\"/auth/otp/verify\">\n\
+                   <input type=\"hidden\" name=\"email\" value=\"{email}\">\n\
+                   <label for=\"otp-code\">6-digit code</label>\n\
+                   <input id=\"otp-code\" name=\"code\" type=\"text\" required autofocus inputmode=\"numeric\" autocomplete=\"one-time-code\" placeholder=\"123456\">\n\
+                   <div class=\"row-actions\">\n\
+                     <button type=\"submit\">Verify code</button>\n\
+                     <a href=\"/login\" class=\"btn secondary\">Use different email</a>\n\
+                   </div>\n\
+                 </form>\n\
+                 <hr class=\"divider\">\n\
+                 <form method=\"post\" action=\"/auth/otp/request\">\n\
+                   <input type=\"hidden\" name=\"email\" value=\"{email}\">\n\
+                   <button type=\"submit\" class=\"secondary sm\">Resend code</button>\n\
+                 </form>"
+            )
+        }
+        None => format!(
+            "<div class=\"kicker\">Operator Access // Gate 01</div>\n\
              <h1>deployer control</h1>\n\
              <p class=\"muted\">Authenticate with a hardware passkey or request a 6-digit one-time dispatch code by email.</p>\n\
              {flash}\n\
              <form method=\"post\" action=\"/auth/otp/request\">\n\
                <label for=\"login-email\">Operator email</label>\n\
-               <input id=\"login-email\" name=\"email\" type=\"email\" required autocomplete=\"username webauthn\" value=\"{email}\" placeholder=\"ops@example.com\">\n\
+               <input id=\"login-email\" name=\"email\" type=\"email\" required autofocus autocomplete=\"username webauthn\" placeholder=\"ops@example.com\">\n\
                <div class=\"row-actions\">\n\
                  <button type=\"button\" id=\"passkey-login-btn\">Sign in with passkey</button>\n\
                  <button type=\"submit\" class=\"secondary\">Send email code</button>\n\
                </div>\n\
                <div id=\"passkey-login-status\" class=\"status-msg muted\"></div>\n\
-             </form>\n\
-             <hr class=\"divider\">\n\
-             <form method=\"post\" action=\"/auth/otp/verify\">\n\
-               <h2>Verify one-time code</h2>\n\
-               <label for=\"otp-email\">Operator email</label>\n\
-               <input id=\"otp-email\" name=\"email\" type=\"email\" required autocomplete=\"username\" value=\"{email}\" placeholder=\"ops@example.com\">\n\
-               <label for=\"otp-code\">6-digit code</label>\n\
-               <input id=\"otp-code\" name=\"code\" type=\"text\" required inputmode=\"numeric\" autocomplete=\"one-time-code\" placeholder=\"123456\">\n\
-               <button type=\"submit\">Verify code</button>\n\
-             </form>\n\
+             </form>"
+        ),
+    };
+    let body = format!(
+        "<div class=\"hazard-bar\"></div>\n\
+         <main class=\"login-wrap\">\n\
+           <div class=\"card\">\n\
+             {content}\n\
            </div>\n\
          </main>"
     );
