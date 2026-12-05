@@ -783,8 +783,8 @@
               <label for="tf-type">Operation</label>
               <select id="tf-type" class="cselect" :value="newTransformType" @change="newTransformType = $event.target.value">
                 <button type="button"><selectedcontent></selectedcontent></button>
-                <option value="extract_tar">extract_tar (uncompressed .tar, anti zip-slip)</option>
-                <option value="extract_zip">extract_zip (.zip archive — planned)</option>
+                <option value="extract_tar">extract_tar (.tar / .tar.gz / .tgz, anti zip-slip &amp; gzip-bomb)</option>
+                <option value="extract_zip">extract_zip (.zip archive, anti zip-slip &amp; zip-bomb)</option>
                 <option value="subdir">subdir (select subdirectory, e.g. dist/)</option>
                 <option value="strip_prefix">strip_prefix (strip leading path prefix)</option>
                 <option value="rename">rename (move/rename file inside bundle)</option>

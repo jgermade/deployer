@@ -131,6 +131,16 @@ fn extract_transforms(val: &Value) -> Vec<TransformStep> {
                     strip_components: strip,
                 });
             }
+            "extract_zip" => {
+                let strip = item
+                    .get("strip_components")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u8::try_from(n).ok())
+                    .unwrap_or(0);
+                steps.push(TransformStep::ExtractZip {
+                    strip_components: strip,
+                });
+            }
             "js" => {
                 if let Some(script) = item.get("script").and_then(Value::as_str)
                     && !script.trim().is_empty()

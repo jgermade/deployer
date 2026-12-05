@@ -12,6 +12,7 @@ aws-sdk-cloudfront.workspace = true
 aws-sdk-s3.workspace = true
 deployer-artifact.workspace = true
 deployer-config.workspace = true
+flate2.workspace = true
 hex.workspace = true
 oci-client.workspace = true
 regex.workspace = true
@@ -21,6 +22,7 @@ serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
