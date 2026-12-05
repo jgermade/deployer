@@ -7,6 +7,7 @@
 
 mod compose;
 mod helm;
+pub mod js_transform;
 mod kubernetes;
 pub mod process;
 pub mod s3;
