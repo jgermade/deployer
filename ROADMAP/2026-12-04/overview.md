@@ -66,13 +66,17 @@ Audit log and deploy history: SQLite.
   - PR #10 (`feat/setup-mode-and-rbac`): interactive first-boot `/setup` wizard
     (terminal bootstrap token + SMTP OTP verification), SQLite schema v3, and
     three-tier RBAC (`owner`, `admin`, `member`) with `/users` and `/settings`.
-- Open PRs ready for review:
   - PR #11 (`feat/rate-limiting`): bounded in-memory rate limiting (`429` + `Retry-After`)
     for setup, OTP, passkeys, deploy API, and GitHub webhook endpoints.
   - PR #12 (`feat/deploy-detail-and-filters`): `/deploys/{id}` detail page and
     dashboard filters (`project`, `env`, `status`).
   - PR #13 (`feat/webhook-target`): outbound `type: webhook` deploy target with
     optional HMAC-SHA256 signing.
+  - PR #15 (`feat/prometheus-metrics`): Prometheus `GET /metrics` endpoint.
+  - PR #16 (`ops/packaging`): multi-stage non-root `Dockerfile` and hardened
+    `deploy/deployer.service` systemd unit.
+  - PR #17 (`feat/sighup-reload`): zero-downtime `SIGHUP` configuration reload
+    (with warm JWKS cache preservation and `ExecReload` in systemd).
 - Still pending in a real environment: cosign binary, ssh, docker daemon
   (`compose up`), AWS S3/CloudFront calls, OCI registry resolution against
   ghcr.io, SMTP relay, and live GitHub App.
@@ -88,15 +92,15 @@ gantt
     section Phase 1 — secure core
     Policy, OIDC, digest, cosign, audit, API   :done, p1, 2026-12-04, 1d
     section Phase 2 — targets
-    Compose, SSH, script, S3                   :done, p2, 2026-12-04, 1d
-    Outbound webhook target                    :active, p2b, 2026-12-04, 1d
+    Compose, SSH, script, S3, webhook          :done, p2, 2026-12-04, 1d
     section Phase 3 — ops & integrations
     Admin panel (OTP, passkeys, rollback)      :done, p3a, 2026-12-04, 1d
     GitHub Deployments & webhook trigger       :done, p3b, 2026-12-04, 1d
     Outbound notifications (webhook, Slack)    :done, p3c, 2026-12-04, 1d
     Private registry auth                      :done, p3d, 2026-12-04, 1d
     Setup mode & RBAC (owner/admin/member)     :done, p3e, 2026-12-04, 1d
-    Rate limiting & deploy detail / filters    :active, p3f, 2026-12-04, 1d
+    Rate limiting, detail view, /metrics       :done, p3f, 2026-12-04, 1d
+    SIGHUP reload, Docker, systemd, release CI :done, p3g, 2026-12-04, 1d
     section Phase 4 — pre-production
     Real-environment smoke tests               :p4a, 2026-12-07, 5d
 ```
