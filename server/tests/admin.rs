@@ -2139,3 +2139,192 @@ async fn custom_hmac_webhook_manages_secrets_verifies_signatures_and_blocks_repl
     assert!(audit_text.contains("webhook_trigger.upsert"));
     assert!(audit_text.contains("webhook_trigger.delete"));
 }
+
+#[tokio::test]
+async fn ui_managed_deploy_target_and_github_secret_work_live_without_yaml_edits() {
+    let h = start_admin(0).await;
+    let (owner_cookie, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
+
+    // 1. Create a target via UI API.
+    let tgt = h
+        .http
+        .post(format!("{}/api/admin/targets", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({
+            "name": "ui-runner",
+            "kind": "script",
+            "config": { "command": ["/usr/local/bin/deploy", "staging"] }
+        }))
+        .send()
+        .await
+        .expect("create target");
+    assert_eq!(tgt.status(), StatusCode::OK);
+
+    // 2. Create a 4-stage deploy via UI API (not present in YAML config).
+    let proj = h
+        .http
+        .post(format!("{}/api/admin/projects", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({
+            "name": "ui-service",
+            "config": {
+                "default_environment": "staging",
+                "triggers": [
+                    { "kind": "manual" },
+                    {
+                        "kind": "github_release",
+                        "github_repo": "acme/ui-service",
+                        "creators": ["octocat"],
+                        "ref_pattern": "^v\\d+\\.\\d+\\.\\d+$"
+                    }
+                ],
+                "fetches": [
+                    {
+                        "source": "oci",
+                        "image": "ghcr.io/acme/ui-service",
+                        "version_pattern": "^v\\d+\\.\\d+\\.\\d+$",
+                        "cosign": {
+                            "identity": "https://github.com/acme/ui-service/.github/workflows/build.yml@refs/heads/main",
+                            "issuer": "https://token.actions.githubusercontent.com"
+                        }
+                    }
+                ],
+                "transforms": [],
+                "deliveries": [
+                    { "environment": "staging", "target": "ui-runner" }
+                ]
+            }
+        }))
+        .send()
+        .await
+        .expect("create deploy");
+    assert_eq!(proj.status(), StatusCode::OK);
+
+    // 3. Save a GitHub webhook secret via UI API (YAML has no github section at all).
+    let ui_gh_secret = "ui-managed-github-webhook-secret";
+    let gh = h
+        .http
+        .post(format!("{}/api/admin/integrations/github", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({
+            "app_id": 100,
+            "installation_id": 200,
+            "webhook_secret": ui_gh_secret
+        }))
+        .send()
+        .await
+        .expect("save github");
+    assert_eq!(gh.status(), StatusCode::OK);
+
+    // 4. Manual dispatch for the brand-new UI-managed deploy succeeds immediately.
+    let dispatch = h
+        .http
+        .post(format!("{}/api/admin/deploys/dispatch", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({
+            "project": "ui-service",
+            "environment": "staging",
+            "version": "v1.0.0"
+        }))
+        .send()
+        .await
+        .expect("dispatch ui-service");
+    assert_eq!(dispatch.status(), StatusCode::OK);
+    let d_json: Value = dispatch.json().await.expect("dispatch json");
+    let d_id = d_json["deploy_id"].as_i64().expect("deploy_id");
+    for _ in 0..100 {
+        if h.app.store.get(d_id).expect("get").expect("row").status == Status::Succeeded {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        h.app.store.get(d_id).expect("get").expect("row").status,
+        Status::Succeeded
+    );
+
+    // 5. GitHub release webhook signed with UI-saved secret triggers ui-service immediately.
+    let rel_body = serde_json::to_vec(&json!({
+        "action": "published",
+        "repository": { "full_name": "acme/ui-service" },
+        "release": { "tag_name": "v1.1.0", "draft": false },
+        "sender": { "login": "octocat" }
+    }))
+    .expect("json");
+    let sig = format!(
+        "sha256={}",
+        deployer::hmac_sha256_hex(ui_gh_secret.as_bytes(), &rel_body)
+    );
+    let wh = h
+        .http
+        .post(format!("{}/v1/webhooks/github", h.base))
+        .header("x-github-event", "release")
+        .header("x-github-delivery", "ui-rel-1")
+        .header("x-hub-signature-256", sig)
+        .body(rel_body)
+        .send()
+        .await
+        .expect("github release webhook");
+    assert_eq!(wh.status(), StatusCode::ACCEPTED);
+    let wh_json: Value = wh.json().await.expect("wh json");
+    let wh_id = wh_json["ids"][0].as_i64().expect("wh deploy id");
+    for _ in 0..100 {
+        if h.app.store.get(wh_id).expect("get").expect("row").status == Status::Succeeded {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        h.app.store.get(wh_id).expect("get").expect("row").status,
+        Status::Succeeded
+    );
+
+    // 6. GET /api/admin/projects keeps YAML and UI-managed lists cleanly separated.
+    let plist: Value = h
+        .http
+        .get(format!("{}/api/admin/projects", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("list projects")
+        .json()
+        .await
+        .expect("plist json");
+    let yaml_names: Vec<&str> = plist["yaml_projects"]
+        .as_array()
+        .expect("yaml")
+        .iter()
+        .filter_map(|p| p["name"].as_str())
+        .collect();
+    assert_eq!(yaml_names, vec!["app"]);
+
+    // 7. Deleting ui-service removes it from live runtime config.
+    let del = h
+        .http
+        .post(format!("{}/api/admin/projects/ui-service/delete", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .send()
+        .await
+        .expect("delete ui-service");
+    assert_eq!(del.status(), StatusCode::OK);
+
+    let after_del = h
+        .http
+        .post(format!("{}/api/admin/deploys/dispatch", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({
+            "project": "ui-service",
+            "environment": "staging",
+            "version": "v1.2.0"
+        }))
+        .send()
+        .await
+        .expect("dispatch after delete");
+    assert_eq!(after_del.status(), StatusCode::NOT_FOUND);
+}

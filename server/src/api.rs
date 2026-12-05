@@ -40,18 +40,17 @@ pub fn router<B: Backends>(app: Arc<App<B>>) -> Router {
     if app.admin.is_some() {
         r = r.merge(crate::admin::router::<B>());
     }
-    let mut r = r.layer(DefaultBodyLimit::max(MAX_BODY_BYTES)).route(
-        "/v1/webhooks/custom/{project}/{environment}",
-        post(custom_webhook_handler::<B>).layer(DefaultBodyLimit::max(MAX_WEBHOOK_BODY_BYTES)),
-    );
-    if app.github_webhook_secret.is_some() {
-        r = r.route(
+    r.layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .route(
+            "/v1/webhooks/custom/{project}/{environment}",
+            post(custom_webhook_handler::<B>).layer(DefaultBodyLimit::max(MAX_WEBHOOK_BODY_BYTES)),
+        )
+        .route(
             "/v1/webhooks/github",
             post(crate::github::webhook_handler::<B>)
                 .layer(DefaultBodyLimit::max(MAX_WEBHOOK_BODY_BYTES)),
-        );
-    }
-    r.with_state(app)
+        )
+        .with_state(app)
 }
 
 #[derive(Debug)]
