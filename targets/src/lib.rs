@@ -118,6 +118,8 @@ pub struct Job {
     pub trigger: TriggerContext,
     /// Ordered Stage 03 (Transform) steps to run before file delivery.
     pub transforms: Vec<TransformStep>,
+    /// Optional absolute path to a dedicated SSH private key (`-i <path> -o IdentitiesOnly=yes`).
+    pub ssh_identity_file: Option<PathBuf>,
 }
 
 impl Job {

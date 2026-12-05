@@ -26,6 +26,7 @@ fn job() -> Job {
             repo: Some("owner/app".into()),
         },
         transforms: Vec::new(),
+        ssh_identity_file: None,
     }
 }
 

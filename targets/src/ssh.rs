@@ -50,6 +50,23 @@ pub(crate) fn args(remote: &Remote<'_>, job: &Job) -> Result<Vec<String>, String
     ]
     .map(String::from)
     .to_vec();
+    if let Some(ref key_path) = job.ssh_identity_file {
+        if !key_path.is_absolute() {
+            return Err(format!(
+                "ssh identity file {:?} must be an absolute path",
+                key_path
+            ));
+        }
+        let key_str = key_path
+            .to_str()
+            .ok_or_else(|| "ssh identity file path is not valid UTF-8".to_owned())?;
+        args.extend([
+            "-i".into(),
+            key_str.to_owned(),
+            "-o".into(),
+            "IdentitiesOnly=yes".into(),
+        ]);
+    }
     if let Some(port) = remote.port {
         args.extend(["-p".into(), port.to_string()]);
     }
@@ -87,6 +104,7 @@ mod tests {
             digest: format!("sha256:{}", "a".repeat(64)),
             trigger: crate::TriggerContext::default(),
             transforms: Vec::new(),
+            ssh_identity_file: None,
         }
     }
 
@@ -150,5 +168,27 @@ mod tests {
             };
             assert!(args(&remote, &job("v1")).is_err(), "{word}");
         }
+    }
+
+    #[test]
+    fn pins_identity_file_and_rejects_relative_key_paths() {
+        let command = vec!["deploy-web".to_owned()];
+        let remote = Remote {
+            host: "10.0.0.10",
+            user: "deploy",
+            port: Some(2222),
+            command: &command,
+        };
+        let mut j = job("v1.0.0");
+        j.ssh_identity_file = Some(std::path::PathBuf::from("/var/lib/deployer/keys/prod"));
+        let argv = args(&remote, &j).expect("absolute key path allowed");
+        let idx = argv.iter().position(|a| a == "-i").expect("-i flag");
+        assert_eq!(argv[idx + 1], "/var/lib/deployer/keys/prod");
+        assert_eq!(argv[idx + 2], "-o");
+        assert_eq!(argv[idx + 3], "IdentitiesOnly=yes");
+
+        j.ssh_identity_file = Some(std::path::PathBuf::from("relative/id_ed25519"));
+        let err = args(&remote, &j).expect_err("relative key path rejected");
+        assert!(err.contains("absolute"));
     }
 }

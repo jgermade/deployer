@@ -23,6 +23,7 @@ pub(crate) struct EffectiveOverlay {
     pub config: Config,
     pub github_webhook_secret: Option<Vec<u8>>,
     pub transforms: HashMap<String, Vec<TransformStep>>,
+    pub ssh_identities: HashMap<(String, String), PathBuf>,
 }
 
 /// Builds the effective runtime [`Config`] and optional UI-configured GitHub
@@ -36,11 +37,12 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
     // 1. GitHub App integration overlay (webhook secret + metadata).
     let github_webhook_secret = apply_github_overlay(&mut cfg, store);
 
-    // 2. Managed targets lookup map.
-    let targets = load_managed_targets(store);
+    // 2. Managed targets lookup map (including optional SSH private key paths).
+    let (targets, target_ssh_keys) = load_managed_targets(store);
 
-    // 3. Managed projects overlay (4-stage JSON -> typed deployer_config::Project + transforms).
+    // 3. Managed projects overlay (4-stage JSON -> typed deployer_config::Project + transforms + SSH keys).
     let mut transforms = HashMap::new();
+    let mut ssh_identities = HashMap::new();
     if let Ok(managed_projects) = store.list_managed_projects() {
         let default_aud = cfg
             .admin
@@ -53,6 +55,11 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
                 let steps = extract_transforms(&val);
                 if !steps.is_empty() {
                     transforms.insert(rec.name.clone(), steps);
+                }
+                for (env_raw, target_name) in extract_deliveries(&val) {
+                    if let Some(key_path) = target_ssh_keys.get(&target_name) {
+                        ssh_identities.insert((rec.name.clone(), env_raw), key_path.clone());
+                    }
                 }
             }
             if let Some((name, project)) =
@@ -67,6 +74,7 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
         config: cfg,
         github_webhook_secret,
         transforms,
+        ssh_identities,
     }
 }
 
@@ -184,17 +192,27 @@ fn apply_github_overlay(cfg: &mut Config, store: &Store) -> Option<Vec<u8>> {
     secret
 }
 
-fn load_managed_targets(store: &Store) -> HashMap<String, Target> {
+fn load_managed_targets(store: &Store) -> (HashMap<String, Target>, HashMap<String, PathBuf>) {
     let mut map = HashMap::new();
+    let mut ssh_keys = HashMap::new();
     let Ok(records) = store.list_managed_targets() else {
-        return map;
+        return (map, ssh_keys);
     };
     for rec in records {
         if let Some(target) = convert_managed_target(&rec) {
+            if rec.kind == "ssh"
+                && let Some(ref key_name) = rec.ssh_key_name
+                && let Ok(Some(key_rec)) = store.get_ssh_key(key_name)
+            {
+                let path = PathBuf::from(&key_rec.private_key_path);
+                if path.is_absolute() {
+                    ssh_keys.insert(rec.name.clone(), path);
+                }
+            }
             map.insert(rec.name, target);
         }
     }
-    map
+    (map, ssh_keys)
 }
 
 fn convert_managed_target(rec: &ManagedTargetRecord) -> Option<Target> {

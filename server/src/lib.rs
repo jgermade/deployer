@@ -59,6 +59,7 @@ pub struct App<B: Backends> {
     pub(crate) github_webhook_secret: Option<Vec<u8>>,
     ui_github_webhook_secret: RwLock<Option<Vec<u8>>>,
     managed_transforms: RwLock<HashMap<String, Vec<TransformStep>>>,
+    managed_ssh_identities: RwLock<HashMap<(String, String), std::path::PathBuf>>,
     pub(crate) rate_limiter: RateLimiter,
     pub(crate) rate_limits: RateLimits,
     pub(crate) started_at: Instant,
@@ -102,6 +103,7 @@ impl<B: Backends> App<B> {
             github_webhook_secret: None,
             ui_github_webhook_secret: RwLock::new(effective.github_webhook_secret),
             managed_transforms: RwLock::new(effective.transforms),
+            managed_ssh_identities: RwLock::new(effective.ssh_identities),
             rate_limiter: RateLimiter::new(),
             rate_limits: RateLimits::default(),
             started_at: Instant::now(),
@@ -129,6 +131,19 @@ impl<B: Backends> App<B> {
             .unwrap_or_default()
     }
 
+    /// Returns the dedicated SSH private key path for `(project, environment)`, if any.
+    pub(crate) fn ssh_identity_for(
+        &self,
+        project: &str,
+        environment: &str,
+    ) -> Option<std::path::PathBuf> {
+        self.managed_ssh_identities
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(project.to_owned(), environment.to_owned()))
+            .cloned()
+    }
+
     /// Rebuilds the effective runtime config by overlaying SQLite UI-managed
     /// targets, deploys, and GitHub webhook secret on top of `base_config`.
     pub(crate) async fn sync_managed_overlay(&self) {
@@ -149,6 +164,10 @@ impl<B: Backends> App<B> {
             .managed_transforms
             .write()
             .unwrap_or_else(|e| e.into_inner()) = effective.transforms;
+        *self
+            .managed_ssh_identities
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = effective.ssh_identities;
     }
 
     /// Returns the active GitHub webhook HMAC secret, preferring a secret saved
@@ -198,6 +217,10 @@ impl<B: Backends> App<B> {
             .managed_transforms
             .write()
             .unwrap_or_else(|e| e.into_inner()) = effective.transforms;
+        *self
+            .managed_ssh_identities
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = effective.ssh_identities;
         Ok(())
     }
 

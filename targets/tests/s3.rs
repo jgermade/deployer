@@ -19,6 +19,7 @@ fn job() -> Job {
         digest: format!("sha256:{}", "b".repeat(64)),
         trigger: deployer_targets::TriggerContext::default(),
         transforms: Vec::new(),
+        ssh_identity_file: None,
     }
 }
 

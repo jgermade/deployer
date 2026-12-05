@@ -474,6 +474,8 @@ async fn ssh_keys_delete<B: Backends>(
     )
     .await;
 
+    app.sync_managed_overlay().await;
+
     json_ok(json!({
         "ok": true,
         "message": format!("Revoked SSH keypair '{name}'."),
