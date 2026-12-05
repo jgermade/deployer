@@ -272,7 +272,7 @@
               <select id="ssh-key" class="cselect" :value="sshKeyName" @change="sshKeyName = $event.target.value">
                 <button type="button"><selectedcontent></selectedcontent></button>
                 <option value="">Host default SSH agent / key</option>
-                <option :each="k of sshKeys" :value="k.name">{{ k.name }} ({{ k.fingerprint }})</option>
+                <option :each="k in sshKeys" :value="k.name">{{ k.name }} ({{ k.fingerprint }})</option>
               </select>
             </div>
           </div>
@@ -363,7 +363,7 @@
             <tr :if="targets.length === 0">
               <td colspan="6" class="empty-state">No UI-managed destinations configured yet.</td>
             </tr>
-            <tr :each="t of targets">
+            <tr :each="t in targets">
               <td class="mono"><strong>{{ t.name }}</strong></td>
               <td><span class="badge admin">{{ t.kind }}</span></td>
               <td class="mono">{{ summarize(t) }}</td>
@@ -422,7 +422,7 @@
             <tr :if="sshKeys.length === 0">
               <td colspan="5" class="empty-state">No dedicated SSH keypairs generated yet.</td>
             </tr>
-            <tr :each="k of sshKeys">
+            <tr :each="k in sshKeys">
               <td class="mono"><strong>{{ k.name }}</strong></td>
               <td class="mono muted">{{ k.fingerprint }}</td>
               <td class="mono">{{ k.public_key.slice(0, 44) }}…</td>

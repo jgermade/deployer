@@ -103,7 +103,7 @@
         <tr :if="entries.length === 0">
           <td colspan="6" class="empty-state">No audit entries match the current filter.</td>
         </tr>
-        <tr :each="e of entries">
+        <tr :each="e in entries">
           <td class="mono muted">{{ fmt.fmtTime(e.at) }}</td>
           <td class="mono"><strong>{{ e.actor_email }}</strong></td>
           <td><span :class="fmt.roleBadgeClass(e.actor_role)">{{ e.actor_role }}</span></td>

@@ -535,7 +535,7 @@
             No UI-managed deploys yet. Click <strong>+ New deploy</strong> to configure one.
           </td>
         </tr>
-        <tr :each="p of managedProjects">
+        <tr :each="p in managedProjects">
           <td class="mono"><strong>{{ p.name }}</strong></td>
           <td>
             <span class="badge accent">{{ countTriggers(p) }}</span>
@@ -569,7 +569,7 @@
         <tr :if="yamlProjects.length === 0">
           <td colspan="4" class="empty-state">No YAML deploys loaded.</td>
         </tr>
-        <tr :each="p of yamlProjects">
+        <tr :each="p in yamlProjects">
           <td class="mono"><strong>{{ p.name }}</strong></td>
           <td class="mono muted">{{ p.image }}</td>
           <td class="mono">{{ (p.environments || []).join(", ") }}</td>
@@ -641,7 +641,7 @@
       <!-- TAB 1: TRIGGERS -->
       <div :if="activeTab === 'triggers'">
         <div class="stage-item-list" :if="triggers.length > 0">
-          <div class="stage-item" :each="(t, idx) of triggers">
+          <div class="stage-item" :each="(t, idx) in triggers">
             <div class="stage-item-meta">
               <div class="stage-item-title">{{ triggerLabel(t) }}</div>
               <div class="stage-item-sub">{{ triggerDetail(t) }}</div>
@@ -705,7 +705,7 @@
       <!-- TAB 2: FETCHES -->
       <div :elseif="activeTab === 'fetches'">
         <div class="stage-item-list" :if="fetches.length > 0">
-          <div class="stage-item" :each="(f, idx) of fetches">
+          <div class="stage-item" :each="(f, idx) in fetches">
             <div class="stage-item-meta">
               <div class="stage-item-title">{{ fetchTitle(f) }}</div>
               <div class="stage-item-sub">{{ fetchDetail(f) }}</div>
@@ -758,7 +758,7 @@
       <!-- TAB 3: TRANSFORMS -->
       <div :elseif="activeTab === 'transforms'">
         <div class="stage-item-list" :if="transforms.length > 0">
-          <div class="stage-item" :each="(tr, idx) of transforms">
+          <div class="stage-item" :each="(tr, idx) in transforms">
             <div class="stage-item-meta">
               <div class="stage-item-title">#{{ idx + 1 }} · {{ tr.type }}</div>
               <div class="stage-item-sub">{{ transformDetail(tr) }}</div>
@@ -825,7 +825,7 @@
       <!-- TAB 4: DELIVERIES -->
       <div :else>
         <div class="stage-item-list" :if="deliveries.length > 0">
-          <div class="stage-item" :each="(d, idx) of deliveries">
+          <div class="stage-item" :each="(d, idx) in deliveries">
             <div class="stage-item-meta">
               <div class="stage-item-title">{{ d.environment }} → {{ d.target }}</div>
               <div class="stage-item-sub">{{ d.target_kind ? `Target kind: ${d.target_kind}` : "Digest-pinned delivery" }}</div>
@@ -847,7 +847,7 @@
               <select id="dl-tgt" class="cselect" :value="newDelivTarget" @change="newDelivTarget = $event.target.value">
                 <button type="button"><selectedcontent></selectedcontent></button>
                 <option value="">Select target…</option>
-                <option :each="t of targets" :value="t.name">{{ t.name }} ({{ t.kind }})</option>
+                <option :each="t in targets" :value="t.name">{{ t.name }} ({{ t.kind }})</option>
               </select>
             </div>
           </div>

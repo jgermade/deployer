@@ -103,7 +103,7 @@
         <tr :if="passkeys.length === 0">
           <td colspan="4" class="empty-state">No passkeys registered for your account yet.</td>
         </tr>
-        <tr :each="pk of passkeys">
+        <tr :each="pk in passkeys">
           <td class="mono">
             <div class="row-actions" :if="editingId === pk.id">
               <input

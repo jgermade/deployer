@@ -43,7 +43,7 @@
 </script>
 
 <div class="toast-stack" aria-live="polite">
-  <div :each="t of store.toasts" :class="`toast ${t.kind}`">
+  <div :each="t in store.toasts" :class="`toast ${t.kind}`">
     <span>{{ t.text }}</span>
     <button
       type="button"
