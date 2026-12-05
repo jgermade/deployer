@@ -70,6 +70,10 @@ and `/bin`, not `PATH`.
 - **webhook** — sends a JSON `POST` carrying `image@digest` and `digest` to an
   `https://` URL, optionally signed with HMAC-SHA256 (`X-Deployer-Signature`)
   via `secret_env`, with redirects disabled.
+- **kubernetes** — runs `kubectl set image <workload> <container>=<image@digest>`
+  and waits for `kubectl rollout status`.
+- **helm** — runs `helm upgrade --install --atomic --wait` pinning `<image@digest>`
+  and/or `<digest>` via `--set-string`.
 
 ## Deployment
 

@@ -653,5 +653,172 @@ fn check_target(errors: &mut Errors, path: &str, target: &Target) {
                 );
             }
         }
+        Target::Kubernetes {
+            namespace,
+            workload,
+            container,
+            kubeconfig,
+            context,
+            timeout_secs,
+        } => {
+            if !is_k8s_label(namespace, 63) {
+                errors.push(
+                    format!("{path}.namespace"),
+                    "must be a valid Kubernetes DNS label (lowercase alphanumeric and '-')",
+                );
+            }
+            if !is_k8s_workload(workload) {
+                errors.push(
+                    format!("{path}.workload"),
+                    "must be deployment/<name>, statefulset/<name>, or daemonset/<name>",
+                );
+            }
+            if !is_k8s_label(container, 63) {
+                errors.push(
+                    format!("{path}.container"),
+                    "must be a valid Kubernetes container name (lowercase alphanumeric and '-')",
+                );
+            }
+            check_kube_common(
+                errors,
+                path,
+                kubeconfig.as_deref(),
+                context.as_deref(),
+                *timeout_secs,
+            );
+        }
+        Target::Helm {
+            release,
+            namespace,
+            chart,
+            values_files,
+            set_image,
+            set_digest,
+            set_version,
+            kubeconfig,
+            context,
+            timeout_secs,
+        } => {
+            if !is_k8s_label(release, 53) {
+                errors.push(
+                    format!("{path}.release"),
+                    "must be a valid Helm release name (1..53 lowercase alphanumeric and '-')",
+                );
+            }
+            if !is_k8s_label(namespace, 63) {
+                errors.push(
+                    format!("{path}.namespace"),
+                    "must be a valid Kubernetes DNS label (lowercase alphanumeric and '-')",
+                );
+            }
+            if !is_valid_helm_chart(chart) {
+                errors.push(
+                    format!("{path}.chart"),
+                    "must be an absolute path or an oci:// chart reference",
+                );
+            }
+            for (i, vf) in values_files.iter().enumerate() {
+                if !vf.is_absolute() {
+                    errors.push(
+                        format!("{path}.values_files[{i}]"),
+                        "must be an absolute path",
+                    );
+                }
+            }
+            if set_image.is_none() && set_digest.is_none() {
+                errors.push(
+                    path,
+                    "at least one of set_image or set_digest is required to pin the deploy by digest",
+                );
+            }
+            for (field, key) in [
+                ("set_image", set_image),
+                ("set_digest", set_digest),
+                ("set_version", set_version),
+            ] {
+                if let Some(k) = key
+                    && !is_valid_helm_key(k)
+                {
+                    errors.push(
+                        format!("{path}.{field}"),
+                        "must contain only letters, digits, '.', '_' or '-' and not start with '-'",
+                    );
+                }
+            }
+            check_kube_common(
+                errors,
+                path,
+                kubeconfig.as_deref(),
+                context.as_deref(),
+                *timeout_secs,
+            );
+        }
     }
+}
+
+fn check_kube_common(
+    errors: &mut Errors,
+    path: &str,
+    kubeconfig: Option<&std::path::Path>,
+    context: Option<&str>,
+    timeout_secs: Option<u64>,
+) {
+    if let Some(kc) = kubeconfig
+        && !kc.is_absolute()
+    {
+        errors.push(format!("{path}.kubeconfig"), "must be an absolute path");
+    }
+    if let Some(ctx) = context
+        && (!is_clean(ctx) || ctx.starts_with('-') || ctx.chars().any(char::is_whitespace))
+    {
+        errors.push(
+            format!("{path}.context"),
+            "must be non-empty, contain no whitespace, and not start with '-'",
+        );
+    }
+    if let Some(secs) = timeout_secs
+        && (secs == 0 || secs > 3600)
+    {
+        errors.push(
+            format!("{path}.timeout_secs"),
+            "must be between 1 and 3600 seconds",
+        );
+    }
+}
+
+fn is_k8s_label(value: &str, max_len: usize) -> bool {
+    if value.is_empty() || value.len() > max_len {
+        return false;
+    }
+    let bytes = value.as_bytes();
+    let is_alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    is_alnum(bytes[0])
+        && is_alnum(bytes[bytes.len() - 1])
+        && bytes.iter().all(|&b| is_alnum(b) || b == b'-')
+}
+
+fn is_k8s_workload(value: &str) -> bool {
+    let Some((kind, name)) = value.split_once('/') else {
+        return false;
+    };
+    matches!(kind, "deployment" | "statefulset" | "daemonset") && is_k8s_label(name, 253)
+}
+
+fn is_valid_helm_chart(value: &str) -> bool {
+    if !is_clean(value) || value.chars().any(char::is_whitespace) || value.starts_with('-') {
+        return false;
+    }
+    if let Some(rest) = value.strip_prefix("oci://") {
+        !rest.is_empty() && !rest.contains("..")
+    } else {
+        std::path::Path::new(value).is_absolute()
+    }
+}
+
+fn is_valid_helm_key(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('-')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }

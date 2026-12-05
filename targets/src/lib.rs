@@ -6,6 +6,8 @@
 //! [`process`], with an argument list and a scrubbed environment, never a shell.
 
 mod compose;
+mod helm;
+mod kubernetes;
 pub mod process;
 pub mod s3;
 mod script;
@@ -65,6 +67,8 @@ const TRUSTED_DIRS: &[&str] = &["/usr/local/bin", "/usr/bin", "/bin"];
 pub struct Tools {
     pub docker: Option<PathBuf>,
     pub ssh: Option<PathBuf>,
+    pub kubectl: Option<PathBuf>,
+    pub helm: Option<PathBuf>,
 }
 
 impl Tools {
@@ -73,6 +77,8 @@ impl Tools {
         Self {
             docker: find_tool("docker"),
             ssh: find_tool("ssh"),
+            kubectl: find_tool("kubectl"),
+            helm: find_tool("helm"),
         }
     }
 }
@@ -96,6 +102,8 @@ pub struct Timeouts {
     pub ssh: Duration,
     pub script: Duration,
     pub webhook: Duration,
+    pub kubernetes: Duration,
+    pub helm: Duration,
 }
 
 impl Default for Timeouts {
@@ -105,6 +113,8 @@ impl Default for Timeouts {
             ssh: Duration::from_secs(30 * 60),
             script: Duration::from_secs(30 * 60),
             webhook: Duration::from_secs(60),
+            kubernetes: Duration::from_secs(5 * 60),
+            helm: Duration::from_secs(5 * 60),
         }
     }
 }
@@ -185,6 +195,56 @@ impl<A: ArtifactSource, S: ObjectStore> TargetRunner for Runner<A, S> {
                     .map(Duration::from_secs)
                     .unwrap_or(self.timeouts.webhook);
                 webhook::run(url, secret_env.as_deref(), job, timeout).await
+            }
+            Target::Kubernetes {
+                namespace,
+                workload,
+                container,
+                kubeconfig,
+                context,
+                timeout_secs,
+            } => {
+                let kubectl = require(&self.tools.kubectl, "kubectl")?;
+                let timeout = timeout_secs
+                    .map(Duration::from_secs)
+                    .unwrap_or(self.timeouts.kubernetes);
+                let spec = kubernetes::TargetSpec {
+                    namespace,
+                    workload,
+                    container,
+                    kubeconfig: kubeconfig.as_deref(),
+                    context: context.as_deref(),
+                };
+                kubernetes::run(kubectl, &spec, job, timeout).await
+            }
+            Target::Helm {
+                release,
+                namespace,
+                chart,
+                values_files,
+                set_image,
+                set_digest,
+                set_version,
+                kubeconfig,
+                context,
+                timeout_secs,
+            } => {
+                let helm_bin = require(&self.tools.helm, "helm")?;
+                let timeout = timeout_secs
+                    .map(Duration::from_secs)
+                    .unwrap_or(self.timeouts.helm);
+                let spec = helm::TargetSpec {
+                    release,
+                    namespace,
+                    chart,
+                    values_files,
+                    set_image: set_image.as_deref(),
+                    set_digest: set_digest.as_deref(),
+                    set_version: set_version.as_deref(),
+                    kubeconfig: kubeconfig.as_deref(),
+                    context: context.as_deref(),
+                };
+                helm::run(helm_bin, &spec, job, timeout).await
             }
         }
     }

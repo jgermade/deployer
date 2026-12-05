@@ -183,7 +183,7 @@ async fn compose_checks_pins_pulls_and_starts() {
     };
     runner(Tools {
         docker: Some(docker.clone()),
-        ssh: None,
+        ..Default::default()
     })
     .run(&target, &job())
     .await
@@ -213,7 +213,7 @@ async fn compose_refuses_project_not_using_the_pinned_image() {
     };
     let err = runner(Tools {
         docker: Some(docker.clone()),
-        ssh: None,
+        ..Default::default()
     })
     .run(&target, &job())
     .await
@@ -252,8 +252,8 @@ async fn ssh_runs_the_fixed_remote_command() {
         command: vec!["deploy-compose".into(), "app".into()],
     };
     runner(Tools {
-        docker: None,
         ssh: Some(ssh.clone()),
+        ..Default::default()
     })
     .run(&target, &job())
     .await
@@ -285,8 +285,8 @@ async fn ssh_refuses_unsafe_remote_words_without_connecting() {
         command: vec!["deploy; rm -rf /".into()],
     };
     let err = runner(Tools {
-        docker: None,
         ssh: Some(ssh.clone()),
+        ..Default::default()
     })
     .run(&target, &job())
     .await
@@ -311,8 +311,8 @@ async fn ssh_failure_reports_stderr() {
         command: vec!["deploy".into()],
     };
     let err = runner(Tools {
-        docker: None,
         ssh: Some(ssh),
+        ..Default::default()
     })
     .run(&target, &job())
     .await
@@ -420,4 +420,123 @@ async fn webhook_target_posts_digest_payload_and_handles_errors() {
         ),
         "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
     );
+}
+
+// ---------------------------------------------------------------- kubernetes & helm
+
+#[tokio::test]
+async fn kubernetes_sets_digest_image_and_waits_for_rollout() {
+    let _guard = SCRIPT_LOCK.lock().await;
+    let dir = test_dir("k8s-ok");
+    let kubectl = fake(&dir, "kubectl", "exit 0");
+    let target = Target::Kubernetes {
+        namespace: "prod".into(),
+        workload: "deployment/api".into(),
+        container: "app".into(),
+        kubeconfig: Some(PathBuf::from("/etc/deployer/kubeconfig")),
+        context: Some("prod-ctx".into()),
+        timeout_secs: Some(120),
+    };
+    runner(Tools {
+        kubectl: Some(kubectl.clone()),
+        ..Default::default()
+    })
+    .run(&target, &job())
+    .await
+    .expect("k8s deployed");
+
+    let recorded = calls(&kubectl);
+    assert_eq!(recorded.len(), 2);
+    assert!(
+        recorded[0].starts_with(&format!(
+            "|--kubeconfig|/etc/deployer/kubeconfig|--context|prod-ctx|--namespace|prod|set|image|deployment/api|app={} @ ",
+            reference()
+        )),
+        "{}",
+        recorded[0]
+    );
+    assert!(
+        recorded[1].starts_with(
+            "|--kubeconfig|/etc/deployer/kubeconfig|--context|prod-ctx|--namespace|prod|rollout|status|deployment/api|--timeout=120s @ "
+        ),
+        "{}",
+        recorded[1]
+    );
+}
+
+#[tokio::test]
+async fn kubernetes_without_kubectl_fails() {
+    let target = Target::Kubernetes {
+        namespace: "prod".into(),
+        workload: "deployment/api".into(),
+        container: "app".into(),
+        kubeconfig: None,
+        context: None,
+        timeout_secs: None,
+    };
+    let err = runner(Tools::default())
+        .run(&target, &job())
+        .await
+        .expect_err("no kubectl");
+    assert!(err.contains("kubectl not found"), "{err}");
+}
+
+#[tokio::test]
+async fn helm_upgrades_with_atomic_wait_and_digest_set_string() {
+    let _guard = SCRIPT_LOCK.lock().await;
+    let dir = test_dir("helm-ok");
+    let helm = fake(&dir, "helm", "exit 0");
+    let target = Target::Helm {
+        release: "api".into(),
+        namespace: "prod".into(),
+        chart: "oci://ghcr.io/owner/charts/api".into(),
+        values_files: vec![PathBuf::from("/etc/deployer/values-prod.yaml")],
+        set_image: Some("image.ref".into()),
+        set_digest: Some("image.digest".into()),
+        set_version: Some("image.tag".into()),
+        kubeconfig: Some(PathBuf::from("/etc/deployer/kubeconfig")),
+        context: Some("prod-ctx".into()),
+        timeout_secs: Some(240),
+    };
+    runner(Tools {
+        helm: Some(helm.clone()),
+        ..Default::default()
+    })
+    .run(&target, &job())
+    .await
+    .expect("helm deployed");
+
+    let recorded = calls(&helm);
+    assert_eq!(recorded.len(), 1);
+    let expected_prefix = format!(
+        "|upgrade|--install|--atomic|--wait|--timeout|240s|--namespace|prod|--kubeconfig|/etc/deployer/kubeconfig|--kube-context|prod-ctx|-f|/etc/deployer/values-prod.yaml|--set-string|image.ref={}|--set-string|image.digest={}|--set-string|image.tag=v1.2.3|api|oci://ghcr.io/owner/charts/api @ ",
+        reference(),
+        job().digest
+    );
+    assert!(
+        recorded[0].starts_with(&expected_prefix),
+        "actual:   {}\nexpected: {expected_prefix}",
+        recorded[0]
+    );
+}
+
+#[tokio::test]
+async fn helm_without_binary_fails() {
+    let target = Target::Helm {
+        release: "api".into(),
+        namespace: "prod".into(),
+        chart: "/srv/charts/api".into(),
+        values_files: vec![],
+        set_image: Some("image.ref".into()),
+        set_digest: None,
+        set_version: None,
+        kubeconfig: None,
+        context: None,
+        timeout_secs: None,
+    };
+    let err = runner(Tools::default())
+        .run(&target, &job())
+        .await
+        .expect_err("no helm");
+    assert!(err.contains("helm not found"), "{err}");
 }
