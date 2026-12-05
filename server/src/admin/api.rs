@@ -45,6 +45,7 @@ pub(super) fn router<B: Backends>() -> Router<Arc<App<B>>> {
         .route("/api/admin/auth/otp/verify", post(otp_verify::<B>))
         .route("/api/admin/auth/logout", post(logout::<B>))
         .route("/api/admin/dashboard", get(dashboard_get::<B>))
+        .route("/api/admin/deploys/dispatch", post(deploy_dispatch::<B>))
         .route("/api/admin/deploys/{id}", get(deploy_detail_get::<B>))
         .route("/api/admin/deploys/{id}/cancel", post(deploy_cancel::<B>))
         .route(
@@ -1136,6 +1137,154 @@ async fn deploy_rollback<B: Backends>(
         "ok": true,
         "deploy_id": new_id,
         "message": format!("Rollback queued as deploy #{new_id} (from #{source_id})."),
+    }));
+    if let Ok(val) = HeaderValue::from_str(&format!("/deploys/{new_id}")) {
+        res.headers_mut().insert(LOCATION, val);
+    }
+    res
+}
+
+#[derive(Deserialize)]
+struct DispatchDeployBody {
+    project: String,
+    environment: String,
+    version: String,
+}
+
+async fn deploy_dispatch<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Json(body): Json<DispatchDeployBody>,
+) -> Response {
+    if is_setup_mode(&app) {
+        return json_error(StatusCode::CONFLICT, "setup required");
+    }
+    let auth = match load_session_for(&app, &headers, AdminAction::ViewDashboard).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "forbidden"),
+    };
+    if !check_csrf_header(&headers, &auth.session.csrf_token) {
+        return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
+    }
+
+    let project_in = body.project.trim();
+    let env_in = body.environment.trim();
+    let version_in = body.version.trim();
+    if project_in.is_empty() || env_in.is_empty() || version_in.is_empty() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Project, environment, and version are required.",
+        );
+    }
+
+    let now_secs = now();
+    let expires_at = u64::try_from(auth.session.expires_at).unwrap_or(0);
+    let grant = match authorize_admin(
+        &app.config(),
+        &auth.session.email,
+        Some(auth.role),
+        expires_at,
+        AdminAction::TriggerDeploy {
+            project: project_in,
+            environment: env_in,
+            version: version_in,
+        },
+        now_secs,
+    ) {
+        Ok(g) => g,
+        Err(denial) => {
+            tracing::warn!(email = %auth.session.email, reason = %denial, "manual deploy dispatch denied");
+            return match denial {
+                AdminDenial::InsufficientRole { .. } => {
+                    json_error(StatusCode::FORBIDDEN, "insufficient role")
+                }
+                AdminDenial::InvalidVersion(_) => {
+                    json_error(StatusCode::BAD_REQUEST, &denial.to_string())
+                }
+                AdminDenial::UnknownProject(_) | AdminDenial::UnknownEnvironment(_) => {
+                    json_error(StatusCode::NOT_FOUND, &denial.to_string())
+                }
+                _ => json_error(StatusCode::FORBIDDEN, "Action not permitted."),
+            };
+        }
+    };
+
+    let (Some(project_name), Some(env_name)) = (grant.project, grant.environment) else {
+        return json_error(StatusCode::FORBIDDEN, "Action not permitted.");
+    };
+    let project = project_name.to_string();
+    let environment = env_name.to_string();
+    let version = version_in.to_owned();
+    let admin_email = grant.email;
+    let audit_claims = json!({
+        "admin_email": admin_email,
+        "trigger": "manual",
+    });
+
+    let new_id = {
+        let (p, e, v, a) = (
+            project.clone(),
+            environment.clone(),
+            version.clone(),
+            admin_email.clone(),
+        );
+        match app
+            .with_store(move |s| {
+                s.create_deploy(&NewDeploy {
+                    project: &p,
+                    environment: &e,
+                    version: &v,
+                    issuer: "admin",
+                    subject: Some(&a),
+                    claims: &audit_claims,
+                    requested_at: db_time(now_secs),
+                })
+            })
+            .await
+        {
+            Ok(id) => id,
+            Err(e) => {
+                tracing::error!(error = %e, "cannot create manually dispatched deploy");
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+            }
+        }
+    };
+
+    super::config_api::record_audit_event(
+        &app,
+        &admin_email,
+        auth.role.as_str(),
+        "deploy.dispatch",
+        "deploy",
+        &new_id.to_string(),
+        json!({
+            "project": project,
+            "environment": environment,
+            "version": version,
+        }),
+    )
+    .await;
+
+    tokio::spawn(pipeline::run(
+        Arc::clone(&app),
+        Accepted {
+            id: new_id,
+            project: project.clone(),
+            environment: environment.clone(),
+            version: version.clone(),
+            actor: admin_email,
+            pinned_digest: None,
+            github_deployment_id: None,
+        },
+    ));
+
+    let mut res = json_ok(json!({
+        "ok": true,
+        "deploy_id": new_id,
+        "message": format!("Dispatched deploy #{new_id} ({project}/{environment} @ {version})."),
     }));
     if let Ok(val) = HeaderValue::from_str(&format!("/deploys/{new_id}")) {
         res.headers_mut().insert(LOCATION, val);

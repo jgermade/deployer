@@ -40,7 +40,10 @@ pub fn router<B: Backends>(app: Arc<App<B>>) -> Router {
     if app.admin.is_some() {
         r = r.merge(crate::admin::router::<B>());
     }
-    let mut r = r.layer(DefaultBodyLimit::max(MAX_BODY_BYTES));
+    let mut r = r.layer(DefaultBodyLimit::max(MAX_BODY_BYTES)).route(
+        "/v1/webhooks/custom/{project}/{environment}",
+        post(custom_webhook_handler::<B>).layer(DefaultBodyLimit::max(MAX_WEBHOOK_BODY_BYTES)),
+    );
     if app.github_webhook_secret.is_some() {
         r = r.route(
             "/v1/webhooks/github",
@@ -400,4 +403,218 @@ async fn metrics<B: Backends>(State(app): State<Arc<App<B>>>) -> Result<Response
         out,
     )
         .into_response())
+}
+
+#[derive(Deserialize)]
+struct CustomWebhookBody {
+    version: String,
+    #[serde(default)]
+    actor: String,
+}
+
+const CUSTOM_WEBHOOK_DELIVERY_TTL_SECS: u64 = 24 * 3600;
+
+/// Handles `POST /v1/webhooks/custom/{project}/{environment}` with
+/// constant-time HMAC-SHA256 verification (`X-Deployer-Signature-256`),
+/// delivery replay protection (`X-Deployer-Delivery`), and `core/policy`
+/// version validation.
+async fn custom_webhook_handler<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    Path((project_in, env_in)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    use deployer_policy::authorize_custom_webhook;
+    use deployer_store::Denial;
+    use subtle::ConstantTimeEq as _;
+
+    let bucket = format!("webhook:custom:{project_in}:{env_in}");
+    if let Err(retry) = app
+        .rate_limiter
+        .check(&bucket, app.rate_limits.github_webhook)
+    {
+        let mut res = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "too many requests" })),
+        )
+            .into_response();
+        if let Ok(val) = axum::http::HeaderValue::from_str(
+            &crate::ratelimit::retry_after_secs(retry).to_string(),
+        ) {
+            res.headers_mut().insert(header::RETRY_AFTER, val);
+        }
+        return res;
+    }
+
+    let Some(secret) = crate::admin::lookup_custom_webhook_secret(&app, &project_in, &env_in).await
+    else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response();
+    };
+
+    let provided_sig = headers
+        .get("x-deployer-signature-256")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("sha256="));
+    let expected_sig = crate::notify::hmac_sha256_hex(secret.as_bytes(), &body);
+    let sig_ok =
+        provided_sig.is_some_and(|sig| bool::from(sig.as_bytes().ct_eq(expected_sig.as_bytes())));
+    if !sig_ok {
+        tracing::warn!(project = %project_in, env = %env_in, "custom webhook rejected: invalid signature");
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "unauthorized" })),
+        )
+            .into_response();
+    }
+
+    let Some(delivery) = headers
+        .get("x-deployer-delivery")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|d| !d.is_empty() && d.len() <= 128 && !d.chars().any(char::is_control))
+        .map(str::to_owned)
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "missing or invalid X-Deployer-Delivery header" })),
+        )
+            .into_response();
+    };
+
+    let now_secs = now();
+    let delivery_store = delivery.clone();
+    let first = match app
+        .with_store(move |s| {
+            s.consume_token(
+                "custom-webhook",
+                &delivery_store,
+                db_time(now_secs.saturating_add(CUSTOM_WEBHOOK_DELIVERY_TTL_SECS)),
+                db_time(now_secs),
+            )
+        })
+        .await
+    {
+        Ok(ok) => ok,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot record custom webhook delivery");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "internal error" })),
+            )
+                .into_response();
+        }
+    };
+    if !first {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "duplicate delivery" })),
+        )
+            .into_response();
+    }
+
+    let payload: CustomWebhookBody = match serde_json::from_slice(&body) {
+        Ok(p) => p,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid JSON payload" })),
+            )
+                .into_response();
+        }
+    };
+    let version = payload.version.trim().to_owned();
+    let actor = payload.actor.trim().to_owned();
+
+    let config = app.config();
+    let (project_name, env_name) =
+        match authorize_custom_webhook(&config, &project_in, &env_in, &version) {
+            Ok(pair) => pair,
+            Err(denial) => {
+                let reason = denial.to_string();
+                let (p_c, e_c, v_c, a_c) = (
+                    project_in.clone(),
+                    env_in.clone(),
+                    version.clone(),
+                    actor.clone(),
+                );
+                let _ = app
+                    .with_store(move |s| {
+                        s.record_denial(&Denial {
+                            at: db_time(now_secs),
+                            issuer: "custom-webhook",
+                            subject: (!a_c.is_empty()).then_some(a_c.as_str()),
+                            project: &p_c,
+                            environment: &e_c,
+                            version: Some(&v_c),
+                            reason: &reason,
+                        })
+                    })
+                    .await;
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": denial.to_string() })),
+                )
+                    .into_response();
+            }
+        };
+
+    let project = project_name.to_string();
+    let environment = env_name.to_string();
+    let audit_claims = json!({
+        "webhook_delivery": delivery,
+        "webhook_actor": actor,
+    });
+    let (p_s, e_s, v_s, a_s) = (
+        project.clone(),
+        environment.clone(),
+        version.clone(),
+        actor.clone(),
+    );
+    let id = match app
+        .with_store(move |s| {
+            s.create_deploy(&NewDeploy {
+                project: &p_s,
+                environment: &e_s,
+                version: &v_s,
+                issuer: "custom-webhook",
+                subject: (!a_s.is_empty()).then_some(a_s.as_str()),
+                claims: &audit_claims,
+                requested_at: db_time(now_secs),
+            })
+        })
+        .await
+    {
+        Ok(id) => id,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot create deploy from custom webhook");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "internal error" })),
+            )
+                .into_response();
+        }
+    };
+
+    tokio::spawn(pipeline::run(
+        Arc::clone(&app),
+        Accepted {
+            id,
+            project,
+            environment,
+            version,
+            actor,
+            pinned_digest: None,
+            github_deployment_id: None,
+        },
+    ));
+
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "id": id,
+            "status": "queued",
+            "url": format!("/v1/deploys/{id}"),
+        })),
+    )
+        .into_response()
 }

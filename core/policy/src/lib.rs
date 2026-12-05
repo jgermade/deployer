@@ -158,6 +158,12 @@ pub enum AdminAction<'a> {
         project: &'a str,
         environment: &'a str,
     },
+    /// Manually trigger a deploy of a specific version from the admin panel.
+    TriggerDeploy {
+        project: &'a str,
+        environment: &'a str,
+        version: &'a str,
+    },
     /// View, add, update roles, or remove admin panel users.
     ManageUsers,
     /// View or update SMTP relay settings.
@@ -169,7 +175,9 @@ impl AdminAction<'_> {
     pub fn required_role(self) -> AdminRole {
         match self {
             Self::ViewDashboard | Self::ManageOwnPasskeys => AdminRole::Member,
-            Self::CancelQueuedDeploy { .. } | Self::Rollback { .. } => AdminRole::Admin,
+            Self::CancelQueuedDeploy { .. }
+            | Self::Rollback { .. }
+            | Self::TriggerDeploy { .. } => AdminRole::Admin,
             Self::ManageUsers | Self::ManageSettings => AdminRole::Owner,
         }
     }
@@ -206,6 +214,8 @@ pub enum AdminDenial {
     UnknownProject(String),
     #[error("unknown environment {0:?}")]
     UnknownEnvironment(String),
+    #[error("version {0:?} does not match the project's version pattern")]
+    InvalidVersion(String),
 }
 
 /// Normalizes an email address for comparison.
@@ -272,6 +282,24 @@ pub fn authorize_admin(
                 .environments
                 .get_key_value(environment)
                 .ok_or_else(|| AdminDenial::UnknownEnvironment(environment.to_owned()))?;
+            (Some(project_name.clone()), Some(env_name.clone()))
+        }
+        AdminAction::TriggerDeploy {
+            project,
+            environment,
+            version,
+        } => {
+            let (project_name, project_config) = config
+                .projects
+                .get_key_value(project)
+                .ok_or_else(|| AdminDenial::UnknownProject(project.to_owned()))?;
+            let (env_name, _) = project_config
+                .environments
+                .get_key_value(environment)
+                .ok_or_else(|| AdminDenial::UnknownEnvironment(environment.to_owned()))?;
+            if !project_config.artifact.version_pattern.is_match(version) {
+                return Err(AdminDenial::InvalidVersion(version.to_owned()));
+            }
             (Some(project_name.clone()), Some(env_name.clone()))
         }
     };
@@ -382,4 +410,109 @@ pub fn authorize_github_deployment(
         environment: env_name.clone(),
         rule,
     })
+}
+
+/// Authorizes a verified GitHub `release` (`published`) or `push` (tag) event
+/// against all configured environments of matching `github_repo` projects.
+pub fn authorize_github_ref_event(
+    config: &Config,
+    repo: &str,
+    tag: &str,
+    actor: &str,
+) -> Result<Vec<GitHubDeploymentGrant>, GitHubDeploymentDenial> {
+    let webhook_enabled = config
+        .github
+        .as_ref()
+        .and_then(|g| g.webhook_secret_env.as_ref())
+        .is_some();
+    if !webhook_enabled {
+        return Err(GitHubDeploymentDenial::WebhookDisabled);
+    }
+
+    let matching_projects: Vec<_> = config
+        .projects
+        .iter()
+        .filter(|(_, p)| {
+            p.github_repo
+                .as_deref()
+                .is_some_and(|r| r.eq_ignore_ascii_case(repo))
+        })
+        .collect();
+
+    if matching_projects.is_empty() {
+        return Err(GitHubDeploymentDenial::UnknownTarget {
+            repo: repo.to_owned(),
+            environment: "*".to_owned(),
+        });
+    }
+
+    let mut grants = Vec::new();
+    let mut version_mismatch = false;
+    for (project_name, project) in matching_projects {
+        if !project.artifact.version_pattern.is_match(tag) {
+            version_mismatch = true;
+            continue;
+        }
+        for (env_name, env) in &project.environments {
+            if let Some(rule) = env.allow_github_deployments.iter().position(|rule| {
+                let creator_ok = rule.creators.is_empty()
+                    || rule
+                        .creators
+                        .iter()
+                        .any(|allowed| allowed.eq_ignore_ascii_case(actor));
+                let ref_ok = rule
+                    .ref_pattern
+                    .as_ref()
+                    .is_none_or(|pat| pat.is_match(tag));
+                creator_ok && ref_ok
+            }) {
+                grants.push(GitHubDeploymentGrant {
+                    project: project_name.clone(),
+                    environment: env_name.clone(),
+                    rule,
+                });
+            }
+        }
+    }
+
+    if !grants.is_empty() {
+        Ok(grants)
+    } else if version_mismatch {
+        Err(GitHubDeploymentDenial::InvalidVersion(tag.to_owned()))
+    } else {
+        Err(GitHubDeploymentDenial::NoMatchingRule)
+    }
+}
+
+/// Why a verified custom HMAC webhook trigger was denied.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CustomWebhookDenial {
+    #[error("unknown project {0:?}")]
+    UnknownProject(String),
+    #[error("unknown environment {0:?}")]
+    UnknownEnvironment(String),
+    #[error("version {0:?} does not match the project's version pattern")]
+    InvalidVersion(String),
+}
+
+/// Authorizes a signature-verified custom HMAC webhook trigger for
+/// `(project, environment)` and `version`.
+pub fn authorize_custom_webhook(
+    config: &Config,
+    project: &str,
+    environment: &str,
+    version: &str,
+) -> Result<(Name, Name), CustomWebhookDenial> {
+    let (project_name, project_config) = config
+        .projects
+        .get_key_value(project)
+        .ok_or_else(|| CustomWebhookDenial::UnknownProject(project.to_owned()))?;
+    let (env_name, _) = project_config
+        .environments
+        .get_key_value(environment)
+        .ok_or_else(|| CustomWebhookDenial::UnknownEnvironment(environment.to_owned()))?;
+    if !project_config.artifact.version_pattern.is_match(version) {
+        return Err(CustomWebhookDenial::InvalidVersion(version.to_owned()));
+    }
+    Ok((project_name.clone(), env_name.clone()))
 }

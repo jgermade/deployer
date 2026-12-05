@@ -28,9 +28,19 @@
   let rUser = "";
   let rPass = "";
 
+  // Custom inbound webhook triggers
+  let webhooks = [];
+  let whProject = "";
+  let whEnv = "production";
+  let whSecret = "";
+  let lastCreatedWebhook = null;
+
   const load = async () => {
     try {
-      const data = await apiGet("/api/admin/integrations");
+      const [data, whData] = await Promise.all([
+        apiGet("/api/admin/integrations"),
+        apiGet("/api/admin/webhooks"),
+      ]);
       if (data.github) {
         ghAppId = String(data.github.app_id || "");
         ghInstId = String(data.github.installation_id || "");
@@ -40,6 +50,7 @@
       }
       notifications = data.notifications || [];
       registries = data.registries || [];
+      webhooks = whData.webhooks || [];
     } catch (e) {
       notify("err", e.message);
     }
@@ -149,6 +160,39 @@
     }
   };
 
+  const saveWebhook = async () => {
+    busy = true;
+    try {
+      const res = await apiPost("/api/admin/webhooks", {
+        project: whProject,
+        environment: whEnv,
+        secret: whSecret,
+      });
+      notify("ok", res.message || "Webhook trigger saved.");
+      lastCreatedWebhook = res.secret
+        ? { endpoint: res.endpoint, secret: res.secret }
+        : null;
+      whSecret = "";
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      busy = false;
+    }
+  };
+
+  const removeWebhook = async (project, env) => {
+    try {
+      const res = await apiPost(
+        `/api/admin/webhooks/${encodeURIComponent(project)}/${encodeURIComponent(env)}/delete`,
+      );
+      notify("ok", res.message || "Webhook trigger removed.");
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
   await load();
 </script>
 
@@ -156,7 +200,7 @@
   <div class="kicker">External Connectors // Owner Managed</div>
   <h1>Integrations</h1>
   <p class="muted">
-    Connect GitHub App deployments &amp; webhooks, outbound Slack/Webhook alerts, and private OCI registries. Secrets are write-only and every change is audited.
+    Connect GitHub App deployments &amp; webhooks, outbound Slack/Webhook alerts, private OCI registries, and signed inbound webhook triggers. Secrets are write-only and every change is audited.
   </p>
 
   <div class="card">
@@ -168,7 +212,10 @@
         <span>02 // Notifications ({{ notifications.length }})</span>
       </button>
       <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'registries'" @click="selectTab('registries')">
-        <span>03 // OCI Registries ({{ registries.length }})</span>
+        <span>03 // Registries ({{ registries.length }})</span>
+      </button>
+      <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'webhooks'" @click="selectTab('webhooks')">
+        <span>04 // Inbound Webhooks ({{ webhooks.length }})</span>
       </button>
     </div>
 
@@ -258,7 +305,7 @@
       </div>
     </div>
 
-    <div :else>
+    <div :elseif="activeTab === 'registries'">
       <form @submit.prevent="addRegistry" class="mb-1">
         <div class="form-row">
           <div>
@@ -291,6 +338,52 @@
               <td class="mono">{{ r.username }}</td>
               <td><span :class="r.has_password ? 'badge ok' : 'badge muted'">{{ r.has_password ? 'Stored' : 'Empty' }}</span></td>
               <td><button type="button" class="danger sm" @click="removeRegistry(r.host)">Remove</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div :else>
+      <p class="muted">
+        Signed HMAC-SHA256 trigger endpoints (<code>POST /v1/webhooks/custom/&lt;project&gt;/&lt;env&gt;</code>) requiring <code>X-Deployer-Signature-256: sha256=&lt;hex&gt;</code> and <code>X-Deployer-Delivery</code>.
+      </p>
+      <form @submit.prevent="saveWebhook" class="mb-1">
+        <div class="form-row">
+          <div>
+            <label for="wh-p">Project</label>
+            <input id="wh-p" type="text" required placeholder="my-app" :value="whProject" @input="whProject = $event.target.value" />
+          </div>
+          <div>
+            <label for="wh-e">Environment</label>
+            <input id="wh-e" type="text" required placeholder="production" :value="whEnv" @input="whEnv = $event.target.value" />
+          </div>
+          <div>
+            <label for="wh-s">HMAC Secret (leave blank to auto-generate)</label>
+            <input id="wh-s" type="password" :value="whSecret" @input="whSecret = $event.target.value" />
+          </div>
+        </div>
+        <button type="submit" :disabled="busy">Create / rotate webhook trigger</button>
+      </form>
+
+      <div class="flash ok" :if="lastCreatedWebhook">
+        <strong>Generated HMAC secret (shown once):</strong>
+        <div class="mono break-all">{{ lastCreatedWebhook.endpoint }} → {{ lastCreatedWebhook.secret }}</div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Endpoint</th><th>Secret</th><th>Actions</th></tr>
+          </thead>
+          <tbody>
+            <tr :if="webhooks.length === 0">
+              <td colspan="3" class="empty-state">No custom inbound webhooks configured.</td>
+            </tr>
+            <tr :each="w of webhooks">
+              <td class="mono"><strong>{{ w.endpoint }}</strong></td>
+              <td><span class="badge ok">HMAC-SHA256</span></td>
+              <td><button type="button" class="danger sm" @click="removeWebhook(w.project, w.environment)">Revoke</button></td>
             </tr>
           </tbody>
         </table>

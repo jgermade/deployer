@@ -77,6 +77,14 @@ pub(super) fn router<B: Backends>() -> Router<Arc<App<B>>> {
             "/api/admin/projects/{name}/delete",
             post(projects_delete::<B>),
         )
+        .route(
+            "/api/admin/webhooks",
+            get(webhooks_list::<B>).post(webhooks_upsert::<B>),
+        )
+        .route(
+            "/api/admin/webhooks/{project}/{environment}/delete",
+            post(webhooks_delete::<B>),
+        )
 }
 
 fn json_ok<T: Serialize>(body: T) -> Response {
@@ -1189,4 +1197,234 @@ async fn projects_delete<B: Backends>(
             json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.")
         }
     }
+}
+
+// --- Custom HMAC-SHA256 Webhook Triggers ------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredWebhookTrigger {
+    project: String,
+    environment: String,
+    secret: String,
+    updated_at: i64,
+    updated_by: String,
+}
+
+/// Looks up the stored HMAC-SHA256 secret for a custom inbound webhook trigger
+/// (`POST /v1/webhooks/custom/{project}/{environment}`).
+pub(crate) async fn lookup_custom_webhook_secret<B: Backends>(
+    app: &App<B>,
+    project: &str,
+    environment: &str,
+) -> Option<String> {
+    let raw = app
+        .with_store(|s| s.get_admin_setting("webhook_triggers"))
+        .await
+        .ok()
+        .flatten()?;
+    let list: Vec<StoredWebhookTrigger> = serde_json::from_str(&raw).ok()?;
+    list.into_iter()
+        .find(|w| w.project == project && w.environment == environment)
+        .map(|w| w.secret)
+}
+
+async fn webhooks_list<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+) -> Response {
+    if is_setup_mode(&app) {
+        return json_error(StatusCode::CONFLICT, "setup required");
+    }
+    match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(_) => {}
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "owner role required"),
+    }
+
+    let list: Vec<StoredWebhookTrigger> = app
+        .with_store(|s| s.get_admin_setting("webhook_triggers"))
+        .await
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+
+    let items: Vec<serde_json::Value> = list
+        .into_iter()
+        .map(|w| {
+            json!({
+                "project": w.project,
+                "environment": w.environment,
+                "endpoint": format!("/v1/webhooks/custom/{}/{}", w.project, w.environment),
+                "has_secret": !w.secret.is_empty(),
+                "updated_at": w.updated_at,
+                "updated_by": w.updated_by,
+            })
+        })
+        .collect();
+
+    json_ok(json!({ "webhooks": items }))
+}
+
+#[derive(Deserialize)]
+struct UpsertWebhookTriggerBody {
+    project: String,
+    environment: String,
+    #[serde(default)]
+    secret: String,
+}
+
+async fn webhooks_upsert<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Json(body): Json<UpsertWebhookTriggerBody>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "owner role required"),
+    };
+    if !check_csrf_header(&headers, &auth.session.csrf_token) {
+        return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
+    }
+
+    let project = body.project.trim().to_owned();
+    let environment = body.environment.trim().to_owned();
+    if project.is_empty() || environment.is_empty() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Project and environment are required.",
+        );
+    }
+
+    let generated = body.secret.trim().is_empty();
+    let secret = if generated {
+        super::random_hex(32)
+    } else {
+        body.secret.trim().to_owned()
+    };
+    if secret.len() < 16 {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Webhook secret must be at least 16 characters.",
+        );
+    }
+
+    let mut list: Vec<StoredWebhookTrigger> = app
+        .with_store(|s| s.get_admin_setting("webhook_triggers"))
+        .await
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+
+    let at = db_time(now());
+    list.retain(|w| !(w.project == project && w.environment == environment));
+    list.push(StoredWebhookTrigger {
+        project: project.clone(),
+        environment: environment.clone(),
+        secret: secret.clone(),
+        updated_at: at,
+        updated_by: auth.session.email.clone(),
+    });
+
+    let serialized = match serde_json::to_string(&list) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot serialize webhook triggers");
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+        }
+    };
+    if let Err(e) = app
+        .with_store(move |s| s.set_admin_setting("webhook_triggers", &serialized, at))
+        .await
+    {
+        tracing::error!(error = %e, "cannot save webhook triggers");
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+    }
+
+    record_audit_event(
+        &app,
+        &auth.session.email,
+        auth.role.as_str(),
+        "webhook_trigger.upsert",
+        "webhook_trigger",
+        &format!("{project}/{environment}"),
+        json!({ "generated_secret": generated }),
+    )
+    .await;
+
+    json_ok(json!({
+        "ok": true,
+        "endpoint": format!("/v1/webhooks/custom/{project}/{environment}"),
+        "secret": if generated { serde_json::Value::String(secret) } else { serde_json::Value::Null },
+        "message": format!("Saved custom webhook trigger for {project}/{environment}."),
+    }))
+}
+
+async fn webhooks_delete<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    AxumPath((project, environment)): AxumPath<(String, String)>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "owner role required"),
+    };
+    if !check_csrf_header(&headers, &auth.session.csrf_token) {
+        return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
+    }
+
+    let mut list: Vec<StoredWebhookTrigger> = app
+        .with_store(|s| s.get_admin_setting("webhook_triggers"))
+        .await
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+
+    let before = list.len();
+    list.retain(|w| !(w.project == project && w.environment == environment));
+    if list.len() == before {
+        return json_error(StatusCode::NOT_FOUND, "Webhook trigger not found.");
+    }
+
+    let serialized = match serde_json::to_string(&list) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot serialize webhook triggers");
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+        }
+    };
+    let at = db_time(now());
+    if let Err(e) = app
+        .with_store(move |s| s.set_admin_setting("webhook_triggers", &serialized, at))
+        .await
+    {
+        tracing::error!(error = %e, "cannot save webhook triggers");
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+    }
+
+    record_audit_event(
+        &app,
+        &auth.session.email,
+        auth.role.as_str(),
+        "webhook_trigger.delete",
+        "webhook_trigger",
+        &format!("{project}/{environment}"),
+        json!({}),
+    )
+    .await;
+
+    json_ok(json!({
+        "ok": true,
+        "message": format!("Removed custom webhook trigger for {project}/{environment}."),
+    }))
 }

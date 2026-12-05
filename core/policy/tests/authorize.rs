@@ -736,3 +736,179 @@ fn github_deployment_policy_checks_all_grant_and_rejection_cases() {
         Err(GitHubDeploymentDenial::NoMatchingRule)
     );
 }
+
+#[test]
+fn admin_trigger_deploy_checks_role_target_and_version_pattern() {
+    use deployer_config::AdminRole;
+    use deployer_policy::{AdminAction, AdminDenial, authorize_admin};
+
+    let cfg = config_with_admin();
+    let expires = NOW + 600;
+
+    // Member is denied.
+    assert_eq!(
+        authorize_admin(
+            &cfg,
+            "member@example.com",
+            Some(AdminRole::Member),
+            expires,
+            AdminAction::TriggerDeploy {
+                project: "app",
+                environment: "production",
+                version: "v1.2.3",
+            },
+            NOW,
+        ),
+        Err(AdminDenial::InsufficientRole {
+            role: AdminRole::Member,
+            required: AdminRole::Admin,
+        })
+    );
+
+    // Admin is allowed for a valid version.
+    let grant = authorize_admin(
+        &cfg,
+        "admin@example.com",
+        Some(AdminRole::Admin),
+        expires,
+        AdminAction::TriggerDeploy {
+            project: "app",
+            environment: "production",
+            version: "v1.2.3",
+        },
+        NOW,
+    )
+    .expect("admin can trigger deploy");
+    assert_eq!(grant.role, AdminRole::Admin);
+    assert_eq!(grant.project.as_ref().map(|n| n.as_str()), Some("app"));
+    assert_eq!(
+        grant.environment.as_ref().map(|n| n.as_str()),
+        Some("production")
+    );
+
+    // Invalid version fails version_pattern.
+    assert_eq!(
+        authorize_admin(
+            &cfg,
+            "owner@example.com",
+            Some(AdminRole::Owner),
+            expires,
+            AdminAction::TriggerDeploy {
+                project: "app",
+                environment: "production",
+                version: "latest",
+            },
+            NOW,
+        ),
+        Err(AdminDenial::InvalidVersion("latest".into()))
+    );
+
+    // Unknown project / environment.
+    assert_eq!(
+        authorize_admin(
+            &cfg,
+            "owner@example.com",
+            Some(AdminRole::Owner),
+            expires,
+            AdminAction::TriggerDeploy {
+                project: "missing",
+                environment: "production",
+                version: "v1.2.3",
+            },
+            NOW,
+        ),
+        Err(AdminDenial::UnknownProject("missing".into()))
+    );
+    assert_eq!(
+        authorize_admin(
+            &cfg,
+            "owner@example.com",
+            Some(AdminRole::Owner),
+            expires,
+            AdminAction::TriggerDeploy {
+                project: "app",
+                environment: "missing",
+                version: "v1.2.3",
+            },
+            NOW,
+        ),
+        Err(AdminDenial::UnknownEnvironment("missing".into()))
+    );
+}
+
+#[test]
+fn github_ref_event_policy_matches_environments_and_checks_rules() {
+    use deployer_policy::{GitHubDeploymentDenial, authorize_github_ref_event};
+
+    assert_eq!(
+        authorize_github_ref_event(&config(), "owner/app", "v1.2.3", "octocat"),
+        Err(GitHubDeploymentDenial::WebhookDisabled)
+    );
+
+    let yaml = format!(
+        "{CONFIG}\ngithub:\n  app_id: 1\n  installation_id: 2\n  private_key_path: /etc/app.pem\n  webhook_secret_env: GH_SECRET\n"
+    )
+    .replacen(
+        "  app:\n    artifact:",
+        "  app:\n    github_repo: owner/app\n    artifact:",
+        1,
+    )
+    .replacen(
+        "      production:\n        allow:",
+        "      production:\n        allow_github_deployments:\n          - creators: [octocat]\n            ref_pattern: '^v1\\.\\d+\\.\\d+$'\n        allow:",
+        1,
+    );
+    let cfg = Config::from_yaml(&yaml).expect("valid config");
+
+    let grants =
+        authorize_github_ref_event(&cfg, "Owner/App", "v1.4.0", "Octocat").expect("granted");
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].project.as_str(), "app");
+    assert_eq!(grants[0].environment.as_str(), "production");
+
+    // Unknown repo -> UnknownTarget.
+    assert!(matches!(
+        authorize_github_ref_event(&cfg, "other/app", "v1.4.0", "octocat"),
+        Err(GitHubDeploymentDenial::UnknownTarget { .. })
+    ));
+
+    // Invalid version -> InvalidVersion.
+    assert_eq!(
+        authorize_github_ref_event(&cfg, "owner/app", "not-a-tag", "octocat"),
+        Err(GitHubDeploymentDenial::InvalidVersion("not-a-tag".into()))
+    );
+
+    // Wrong creator or ref_pattern -> NoMatchingRule.
+    assert_eq!(
+        authorize_github_ref_event(&cfg, "owner/app", "v1.4.0", "stranger"),
+        Err(GitHubDeploymentDenial::NoMatchingRule)
+    );
+    assert_eq!(
+        authorize_github_ref_event(&cfg, "owner/app", "v2.0.0", "octocat"),
+        Err(GitHubDeploymentDenial::NoMatchingRule)
+    );
+}
+
+#[test]
+fn custom_webhook_policy_checks_project_env_and_version() {
+    use deployer_policy::{CustomWebhookDenial, authorize_custom_webhook};
+
+    let cfg = config();
+    let (project, env) =
+        authorize_custom_webhook(&cfg, "app", "production", "v1.2.3").expect("allowed");
+    assert_eq!(project.as_str(), "app");
+    assert_eq!(env.as_str(), "production");
+
+    assert_eq!(
+        authorize_custom_webhook(&cfg, "unknown", "production", "v1.2.3"),
+        Err(CustomWebhookDenial::UnknownProject("unknown".into()))
+    );
+    assert_eq!(
+        authorize_custom_webhook(&cfg, "app", "unknown", "v1.2.3"),
+        Err(CustomWebhookDenial::UnknownEnvironment("unknown".into()))
+    );
+    assert_eq!(
+        authorize_custom_webhook(&cfg, "app", "production", "latest"),
+        Err(CustomWebhookDenial::InvalidVersion("latest".into()))
+    );
+}

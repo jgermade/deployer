@@ -1868,3 +1868,274 @@ async fn config_management_and_audit_log_records_actor_role_and_redacts_secrets(
             .all(|e| e["actor_email"] == "ops@example.com" && e["actor_role"] == "owner")
     );
 }
+
+#[tokio::test]
+async fn manual_dispatch_enforces_rbac_validates_version_runs_pipeline_and_audits() {
+    let h = start_admin(0).await;
+    let (owner_cookie, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
+
+    // Add a member user to verify RBAC blocks manual dispatch for members.
+    let add_member = h
+        .http
+        .post(format!("{}/api/admin/users", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({ "email": "viewer@example.com", "role": "member" }))
+        .send()
+        .await
+        .expect("add member");
+    assert_eq!(add_member.status(), StatusCode::OK);
+    let (member_cookie, member_csrf) = login_with_otp(&h, "viewer@example.com").await;
+
+    // Member is forbidden.
+    let forbidden = h
+        .http
+        .post(format!("{}/api/admin/deploys/dispatch", h.base))
+        .header(reqwest::header::COOKIE, &member_cookie)
+        .header("x-csrf-token", &member_csrf)
+        .json(&json!({
+            "project": "app",
+            "environment": "production",
+            "version": "v1.2.3"
+        }))
+        .send()
+        .await
+        .expect("member dispatch");
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+    // Invalid version -> 400.
+    let bad_ver = h
+        .http
+        .post(format!("{}/api/admin/deploys/dispatch", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({
+            "project": "app",
+            "environment": "production",
+            "version": "latest"
+        }))
+        .send()
+        .await
+        .expect("bad version dispatch");
+    assert_eq!(bad_ver.status(), StatusCode::BAD_REQUEST);
+
+    // Valid owner dispatch -> 200, queues & completes deploy, audited as deploy.dispatch.
+    let ok = h
+        .http
+        .post(format!("{}/api/admin/deploys/dispatch", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({
+            "project": "app",
+            "environment": "production",
+            "version": "v2.4.0"
+        }))
+        .send()
+        .await
+        .expect("owner dispatch");
+    assert_eq!(ok.status(), StatusCode::OK);
+    let body: Value = ok.json().await.expect("dispatch json");
+    let deploy_id = body["deploy_id"].as_i64().expect("deploy_id");
+
+    for _ in 0..100 {
+        let d = h.app.store.get(deploy_id).expect("get").expect("exists");
+        if d.status == Status::Succeeded {
+            assert_eq!(d.version, "v2.4.0");
+            assert_eq!(d.issuer, "admin");
+            assert_eq!(d.subject.as_deref(), Some("ops@example.com"));
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        h.app
+            .store
+            .get(deploy_id)
+            .expect("get")
+            .expect("row")
+            .status,
+        Status::Succeeded
+    );
+
+    let audit: Value = h
+        .http
+        .get(format!("{}/api/admin/audit", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("audit")
+        .json()
+        .await
+        .expect("audit json");
+    let dispatch_entry = audit["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .find(|e| e["action"] == "deploy.dispatch")
+        .expect("deploy.dispatch audit entry");
+    assert_eq!(dispatch_entry["actor_email"], "ops@example.com");
+    assert_eq!(dispatch_entry["actor_role"], "owner");
+}
+
+#[tokio::test]
+async fn custom_hmac_webhook_manages_secrets_verifies_signatures_and_blocks_replays() {
+    let h = start_admin(0).await;
+    let (owner_cookie, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
+
+    // 1. Before configuration, custom webhook returns 404.
+    let not_configured = h
+        .http
+        .post(format!("{}/v1/webhooks/custom/app/production", h.base))
+        .body("{}")
+        .send()
+        .await
+        .expect("unconfigured");
+    assert_eq!(not_configured.status(), StatusCode::NOT_FOUND);
+
+    // 2. Owner creates a custom webhook trigger with auto-generated secret.
+    let create: Value = h
+        .http
+        .post(format!("{}/api/admin/webhooks", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({ "project": "app", "environment": "production" }))
+        .send()
+        .await
+        .expect("create webhook")
+        .json()
+        .await
+        .expect("create json");
+    assert_eq!(create["ok"], true);
+    let secret = create["secret"]
+        .as_str()
+        .expect("generated secret")
+        .to_owned();
+    assert!(secret.len() >= 32);
+
+    // 3. Listing webhooks never exposes the secret.
+    let list_text = h
+        .http
+        .get(format!("{}/api/admin/webhooks", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("list webhooks")
+        .text()
+        .await
+        .expect("list text");
+    assert!(!list_text.contains(&secret));
+    assert!(list_text.contains("/v1/webhooks/custom/app/production"));
+
+    let url = format!("{}/v1/webhooks/custom/app/production", h.base);
+    let payload =
+        serde_json::to_vec(&json!({ "version": "v3.0.1", "actor": "ci-bot" })).expect("payload");
+    let sig = format!(
+        "sha256={}",
+        deployer::hmac_sha256_hex(secret.as_bytes(), &payload)
+    );
+
+    // 4. Invalid signature -> 401.
+    let bad_sig = h
+        .http
+        .post(&url)
+        .header("x-deployer-signature-256", "sha256=deadbeef")
+        .header("x-deployer-delivery", "deliv-1")
+        .body(payload.clone())
+        .send()
+        .await
+        .expect("bad sig");
+    assert_eq!(bad_sig.status(), StatusCode::UNAUTHORIZED);
+
+    // 5. Missing delivery header -> 400.
+    let no_deliv = h
+        .http
+        .post(&url)
+        .header("x-deployer-signature-256", &sig)
+        .body(payload.clone())
+        .send()
+        .await
+        .expect("no delivery");
+    assert_eq!(no_deliv.status(), StatusCode::BAD_REQUEST);
+
+    // 6. Valid signature + delivery -> 202 Accepted and completes deploy.
+    let accepted = h
+        .http
+        .post(&url)
+        .header("x-deployer-signature-256", &sig)
+        .header("x-deployer-delivery", "deliv-1")
+        .body(payload.clone())
+        .send()
+        .await
+        .expect("accepted");
+    assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+    let acc_json: Value = accepted.json().await.expect("acc json");
+    let deploy_id = acc_json["id"].as_i64().expect("deploy id");
+
+    // 7. Replay of same delivery ID -> 409 Conflict.
+    let replay = h
+        .http
+        .post(&url)
+        .header("x-deployer-signature-256", &sig)
+        .header("x-deployer-delivery", "deliv-1")
+        .body(payload)
+        .send()
+        .await
+        .expect("replay");
+    assert_eq!(replay.status(), StatusCode::CONFLICT);
+
+    // Wait for deploy to finish.
+    for _ in 0..100 {
+        if h.app
+            .store
+            .get(deploy_id)
+            .expect("get")
+            .expect("row")
+            .status
+            == Status::Succeeded
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let row = h.app.store.get(deploy_id).expect("get").expect("row");
+    assert_eq!(row.status, Status::Succeeded);
+    assert_eq!(row.issuer, "custom-webhook");
+    assert_eq!(row.subject.as_deref(), Some("ci-bot"));
+
+    // 8. Delete webhook -> 404 on subsequent deliveries, and audit log has zero secrets.
+    let del = h
+        .http
+        .post(format!(
+            "{}/api/admin/webhooks/app/production/delete",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .send()
+        .await
+        .expect("delete webhook");
+    assert_eq!(del.status(), StatusCode::OK);
+
+    let after_del = h
+        .http
+        .post(&url)
+        .body("{}")
+        .send()
+        .await
+        .expect("after del");
+    assert_eq!(after_del.status(), StatusCode::NOT_FOUND);
+
+    let audit_text = h
+        .http
+        .get(format!("{}/api/admin/audit", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("audit")
+        .text()
+        .await
+        .expect("audit text");
+    assert!(!audit_text.contains(&secret));
+    assert!(audit_text.contains("webhook_trigger.upsert"));
+    assert!(audit_text.contains("webhook_trigger.delete"));
+}
