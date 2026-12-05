@@ -453,7 +453,21 @@ async fn otp_login_security_dashboard_csrf_and_logout() {
         Some("/login")
     );
 
-    // Unauthorized email gets the same redirect without sending any email.
+    // Step 1 `/login` asks for the email once (no OTP code form yet).
+    let step1 = h
+        .http
+        .get(format!("{}/login", h.base))
+        .send()
+        .await
+        .expect("get /login")
+        .text()
+        .await
+        .expect("step1 body");
+    assert!(step1.contains("id=\"login-email\""));
+    assert!(!step1.contains("id=\"otp-code\""));
+    assert!(!step1.contains("id=\"otp-email\""));
+
+    // Unauthorized email gets the same step-2 redirect without sending any email.
     let res = post_form(
         &h,
         "/auth/otp/request",
@@ -462,6 +476,15 @@ async fn otp_login_security_dashboard_csrf_and_logout() {
     )
     .await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let stranger_loc = res
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        stranger_loc.starts_with("/login?email=stranger%40example.com&msg="),
+        "unexpected redirect for unauthorized email: {stranger_loc}"
+    );
     assert_eq!(h.app.mailer.count(), 0);
 
     // Authorized email receives a 6-digit OTP; wrong code fails; replay fails.
@@ -473,8 +496,32 @@ async fn otp_login_security_dashboard_csrf_and_logout() {
     )
     .await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let ops_loc = res
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        ops_loc.starts_with("/login?email=ops%40example.com&msg="),
+        "unexpected redirect for authorized email: {ops_loc}"
+    );
     let code = h.app.mailer.last_code("ops@example.com").expect("code");
     assert_eq!(code.len(), 6);
+
+    // Step 2 `/login?email=...` renders only the 6-digit code input + hidden email.
+    let step2 = h
+        .http
+        .get(format!("{}{}", h.base, ops_loc))
+        .send()
+        .await
+        .expect("get /login step 2")
+        .text()
+        .await
+        .expect("step2 body");
+    assert!(step2.contains("id=\"otp-code\""));
+    assert!(step2.contains("type=\"hidden\" name=\"email\" value=\"ops@example.com\""));
+    assert!(step2.contains("Use different email"));
+    assert!(!step2.contains("id=\"login-email\""));
 
     let wrong = post_form(
         &h,
@@ -484,6 +531,15 @@ async fn otp_login_security_dashboard_csrf_and_logout() {
     )
     .await;
     assert!(extract_cookie_header(&wrong).is_none());
+    let wrong_loc = wrong
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        wrong_loc.starts_with("/login?email=ops%40example.com&err="),
+        "wrong code should stay on step 2: {wrong_loc}"
+    );
 
     let ok = post_form(
         &h,
@@ -1288,6 +1344,27 @@ async fn dashboard_filtering_and_deploy_detail_page() {
         .await
         .expect("missing");
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    // Styleguide requires auth and renders the component catalog.
+    let unauth_sg = h
+        .http
+        .get(format!("{}/styleguide", h.base))
+        .send()
+        .await
+        .expect("unauth styleguide");
+    assert_eq!(unauth_sg.status(), StatusCode::SEE_OTHER);
+
+    let sg = h
+        .http
+        .get(format!("{}/styleguide", h.base))
+        .header("cookie", &member_cookie)
+        .send()
+        .await
+        .expect("member styleguide");
+    assert_eq!(sg.status(), StatusCode::OK);
+    let sg_html = sg.text().await.expect("body");
+    assert!(sg_html.contains("Industrial UI Styleguide"));
+    assert!(sg_html.contains("Assembly-line pipeline tracker"));
 }
 
 #[tokio::test]
