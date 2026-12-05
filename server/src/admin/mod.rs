@@ -6,6 +6,7 @@
 //! supports email OTP and WebAuthn passkeys with three roles (`owner`, `admin`,
 //! `member`). Every authorization decision goes through `deployer-policy`.
 
+mod api;
 mod ui;
 
 use std::collections::{BTreeSet, HashMap};
@@ -201,6 +202,7 @@ pub(crate) fn router<B: Backends>() -> Router<Arc<App<B>>> {
         .route("/settings", get(settings_get::<B>))
         .route("/settings/smtp", post(settings_smtp_post::<B>))
         .route("/styleguide", get(styleguide_get::<B>))
+        .merge(api::router::<B>())
 }
 
 // --- Security headers & response helpers -----------------------------------
