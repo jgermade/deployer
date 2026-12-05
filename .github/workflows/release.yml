@@ -5,6 +5,21 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      bump:
+        description: "Semver component to bump from Cargo.toml"
+        type: choice
+        required: true
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+      dry_run:
+        description: "Build and package without committing, tagging, or publishing a release"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -13,7 +28,115 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      ref: ${{ steps.resolve.outputs.ref }}
+      should_publish: ${{ steps.resolve.outputs.should_publish }}
+    steps:
+      - name: Checkout for manual release
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust for Cargo.lock update
+        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Resolve release version and tag
+        id: resolve
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_FULL: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          BUMP: ${{ inputs.bump }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            echo "tag=${REF_NAME}" >> "${GITHUB_OUTPUT}"
+            echo "ref=${SHA}" >> "${GITHUB_OUTPUT}"
+            echo "should_publish=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          if [[ "${DRY_RUN}" != "true" && "${REF_FULL}" != "refs/heads/main" ]]; then
+            echo "::error::Non-dry-run releases must be dispatched from main (got ${REF_FULL})."
+            exit 1
+          fi
+
+          NEXT_VERSION="$(python3 - <<'PY'
+          import os, re, sys
+
+          bump = os.environ["BUMP"]
+          with open("Cargo.toml", "r", encoding="utf-8") as f:
+              text = f.read()
+
+          m = re.search(
+              r'(\[workspace\.package\][^\[]*?version\s*=\s*")(\d+)\.(\d+)\.(\d+)(")',
+              text,
+              re.S,
+          )
+          if not m:
+              sys.exit("could not find [workspace.package] version in Cargo.toml")
+
+          major, minor, patch = int(m.group(2)), int(m.group(3)), int(m.group(4))
+          if bump == "major":
+              major, minor, patch = major + 1, 0, 0
+          elif bump == "minor":
+              minor, patch = minor + 1, 0
+          elif bump == "patch":
+              patch += 1
+          else:
+              sys.exit(f"unsupported bump: {bump}")
+
+          new_ver = f"{major}.{minor}.{patch}"
+          if os.environ.get("DRY_RUN") != "true":
+              updated = text[:m.start(2)] + new_ver + text[m.end(4):]
+              with open("Cargo.toml", "w", encoding="utf-8") as f:
+                  f.write(updated)
+          print(new_ver)
+          PY
+          )"
+
+          TAG="v${NEXT_VERSION}"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "::error::Tag ${TAG} already exists."
+            exit 1
+          fi
+
+          if [[ "${DRY_RUN}" == "true" ]]; then
+            echo "Dry run: would release ${TAG}"
+            echo "tag=${TAG}-dryrun" >> "${GITHUB_OUTPUT}"
+            echo "ref=${SHA}" >> "${GITHUB_OUTPUT}"
+            echo "should_publish=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          cargo update --workspace --offline
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.toml Cargo.lock
+          git commit -m "chore: release ${TAG}"
+          git tag -a "${TAG}" -m "Release ${TAG}"
+          git push origin HEAD:main "refs/tags/${TAG}"
+
+          NEW_SHA="$(git rev-parse HEAD)"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "ref=${NEW_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "should_publish=true" >> "${GITHUB_OUTPUT}"
+
   build:
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
@@ -28,6 +151,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.prepare.outputs.ref }}
           persist-credentials: false
       - name: Install Rust
         run: |
@@ -38,12 +162,14 @@ jobs:
         run: cargo build --release --locked --bin deployer --target ${{ matrix.target }}
       - name: Package tarball and checksum
         shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          ARCHIVE="deployer-${TAG}-${{ matrix.target }}.tar.gz"
+          ARCHIVE="deployer-${TAG}-${TARGET}.tar.gz"
           mkdir -p dist
-          tar -C "target/${{ matrix.target }}/release" -czf "dist/${ARCHIVE}" deployer
+          tar -C "target/${TARGET}/release" -czf "dist/${ARCHIVE}" deployer
           if command -v sha256sum >/dev/null 2>&1; then
             (cd dist && sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256")
           else
@@ -55,8 +181,8 @@ jobs:
           path: dist/*
 
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    if: needs.prepare.outputs.should_publish == 'true'
+    needs: [prepare, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -75,7 +201,8 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" artifacts/* \
-            --title "deployer ${GITHUB_REF_NAME}" \
+          gh release create "${TAG}" artifacts/* \
+            --title "deployer ${TAG}" \
             --generate-notes
