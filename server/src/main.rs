@@ -118,7 +118,13 @@ async fn run(path: &Path) -> Result<(), String> {
         registry_creds.clone(),
     );
     let tools = Tools::discover();
-    tracing::info!(docker = ?tools.docker, ssh = ?tools.ssh, "helper programs");
+    tracing::info!(
+        docker = ?tools.docker,
+        ssh = ?tools.ssh,
+        kubectl = ?tools.kubectl,
+        helm = ?tools.helm,
+        "helper programs"
+    );
     let has_s3 = config
         .projects
         .values()

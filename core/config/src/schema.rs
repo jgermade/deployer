@@ -371,4 +371,52 @@ pub enum Target {
         #[serde(default)]
         timeout_secs: Option<u64>,
     },
+    /// Update a Kubernetes workload container image by digest and wait for rollout.
+    Kubernetes {
+        /// Target Kubernetes namespace (RFC 1123 DNS label).
+        namespace: String,
+        /// Workload reference: `deployment/<name>`, `statefulset/<name>`, or `daemonset/<name>`.
+        workload: String,
+        /// Container name inside the workload pod template.
+        container: String,
+        /// Optional absolute path to a kubeconfig file.
+        #[serde(default)]
+        kubeconfig: Option<PathBuf>,
+        /// Optional kubeconfig context name.
+        #[serde(default)]
+        context: Option<String>,
+        /// Optional rollout timeout in seconds (defaults to 300, max 3600).
+        #[serde(default)]
+        timeout_secs: Option<u64>,
+    },
+    /// Upgrade or install a Helm release pinned to the verified digest.
+    Helm {
+        /// Helm release name (RFC 1123 DNS label, max 53 chars).
+        release: String,
+        /// Target Kubernetes namespace (RFC 1123 DNS label).
+        namespace: String,
+        /// Local absolute chart path or `oci://...` chart reference.
+        chart: String,
+        /// Optional absolute paths to Helm values YAML files (`-f`).
+        #[serde(default)]
+        values_files: Vec<PathBuf>,
+        /// Helm value key set to `<image@digest>` via `--set-string`.
+        #[serde(default)]
+        set_image: Option<String>,
+        /// Helm value key set to `<digest>` via `--set-string`.
+        #[serde(default)]
+        set_digest: Option<String>,
+        /// Optional Helm value key set to `<version>` via `--set-string`.
+        #[serde(default)]
+        set_version: Option<String>,
+        /// Optional absolute path to a kubeconfig file.
+        #[serde(default)]
+        kubeconfig: Option<PathBuf>,
+        /// Optional kubeconfig context name.
+        #[serde(default)]
+        context: Option<String>,
+        /// Optional Helm upgrade timeout in seconds (defaults to 300, max 3600).
+        #[serde(default)]
+        timeout_secs: Option<u64>,
+    },
 }

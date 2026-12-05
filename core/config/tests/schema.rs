@@ -577,3 +577,49 @@ fn webhook_target_validation() {
         ]
     );
 }
+
+#[test]
+fn kubernetes_and_helm_target_validation() {
+    let valid_k8s = with(
+        "          type: script\n          command: [/usr/local/bin/deploy, app]",
+        "          type: kubernetes\n          namespace: prod\n          workload: deployment/api\n          container: app\n          kubeconfig: /etc/deployer/kubeconfig\n          context: prod-cluster\n          timeout_secs: 180",
+    );
+    Config::from_yaml(&valid_k8s).expect("valid kubernetes target");
+
+    let bad_k8s = with(
+        "          type: script\n          command: [/usr/local/bin/deploy, app]",
+        "          type: kubernetes\n          namespace: PROD_NS\n          workload: pod/api\n          container: -bad\n          kubeconfig: relative.yaml\n          context: --evil\n          timeout_secs: 0",
+    );
+    assert_eq!(
+        invalid_paths(&bad_k8s),
+        [
+            "projects.app.environments.prod.target.namespace",
+            "projects.app.environments.prod.target.workload",
+            "projects.app.environments.prod.target.container",
+            "projects.app.environments.prod.target.kubeconfig",
+            "projects.app.environments.prod.target.context",
+            "projects.app.environments.prod.target.timeout_secs",
+        ]
+    );
+
+    let valid_helm = with(
+        "          type: script\n          command: [/usr/local/bin/deploy, app]",
+        "          type: helm\n          release: my-app\n          namespace: prod\n          chart: oci://ghcr.io/owner/charts/app\n          values_files: [/etc/deployer/values-prod.yaml]\n          set_image: image.ref\n          set_digest: image.digest\n          set_version: image.tag\n          timeout_secs: 300",
+    );
+    Config::from_yaml(&valid_helm).expect("valid helm target");
+
+    let bad_helm = with(
+        "          type: script\n          command: [/usr/local/bin/deploy, app]",
+        "          type: helm\n          release: BAD_REL\n          namespace: prod\n          chart: ./relative-chart\n          values_files: [relative.yaml]\n          set_version: bad,key=1",
+    );
+    assert_eq!(
+        invalid_paths(&bad_helm),
+        [
+            "projects.app.environments.prod.target.release",
+            "projects.app.environments.prod.target.chart",
+            "projects.app.environments.prod.target.values_files[0]",
+            "projects.app.environments.prod.target",
+            "projects.app.environments.prod.target.set_version",
+        ]
+    );
+}
