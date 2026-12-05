@@ -408,7 +408,7 @@ pub(crate) async fn webhook_handler<B: crate::Backends>(
     use deployer_store::{Denial, NewDeploy};
     use subtle::ConstantTimeEq as _;
 
-    let Some(secret) = app.github_webhook_secret.as_deref() else {
+    let Some(secret) = app.effective_github_webhook_secret() else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response();
     };
     if let Err(retry) = app
@@ -434,7 +434,7 @@ pub(crate) async fn webhook_handler<B: crate::Backends>(
         .get("x-hub-signature-256")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("sha256="));
-    let expected_sig = crate::notify::hmac_sha256_hex(secret, &body);
+    let expected_sig = crate::notify::hmac_sha256_hex(&secret, &body);
     let sig_ok =
         provided_sig.is_some_and(|sig| bool::from(sig.as_bytes().ct_eq(expected_sig.as_bytes())));
     if !sig_ok {

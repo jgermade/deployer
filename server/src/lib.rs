@@ -9,6 +9,7 @@ mod mailer;
 mod notify;
 mod pipeline;
 mod ratelimit;
+mod runtime_overlay;
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -44,6 +45,7 @@ pub trait Backends: Send + Sync + 'static {
 }
 
 pub struct App<B: Backends> {
+    base_config: RwLock<Arc<Config>>,
     config: RwLock<Arc<Config>>,
     pub tokens: TokenVerifier<B::Fetcher>,
     pub resolver: B::Resolver,
@@ -55,6 +57,7 @@ pub struct App<B: Backends> {
     pub store: Arc<Store>,
     pub(crate) admin: Option<admin::AdminState>,
     pub(crate) github_webhook_secret: Option<Vec<u8>>,
+    ui_github_webhook_secret: RwLock<Option<Vec<u8>>>,
     pub(crate) rate_limiter: RateLimiter,
     pub(crate) rate_limits: RateLimits,
     pub(crate) started_at: Instant,
@@ -81,9 +84,11 @@ impl<B: Backends> App<B> {
             }
             None => None,
         };
-        let tokens = TokenVerifier::new(&config, fetcher);
+        let effective = runtime_overlay::build_effective_config(&config, &store);
+        let tokens = TokenVerifier::new(&effective.config, fetcher);
         Ok(Self {
-            config: RwLock::new(Arc::new(config)),
+            base_config: RwLock::new(Arc::new(config)),
+            config: RwLock::new(Arc::new(effective.config)),
             tokens,
             resolver,
             signatures,
@@ -94,6 +99,7 @@ impl<B: Backends> App<B> {
             store: Arc::new(store),
             admin,
             github_webhook_secret: None,
+            ui_github_webhook_secret: RwLock::new(effective.github_webhook_secret),
             rate_limiter: RateLimiter::new(),
             rate_limits: RateLimits::default(),
             started_at: Instant::now(),
@@ -101,9 +107,46 @@ impl<B: Backends> App<B> {
         })
     }
 
-    /// Returns a snapshot of the currently active configuration.
+    /// Returns a snapshot of the currently active configuration (YAML + UI overlay).
     pub fn config(&self) -> Arc<Config> {
         Arc::clone(&self.config.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Returns a snapshot of the base YAML configuration without the UI overlay.
+    pub(crate) fn base_config(&self) -> Arc<Config> {
+        Arc::clone(&self.base_config.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Rebuilds the effective runtime config by overlaying SQLite UI-managed
+    /// targets, deploys, and GitHub webhook secret on top of `base_config`.
+    pub(crate) async fn sync_managed_overlay(&self) {
+        let base = self.base_config();
+        let store = Arc::clone(&self.store);
+        let effective = tokio::task::spawn_blocking(move || {
+            runtime_overlay::build_effective_config(&base, &store)
+        })
+        .await
+        .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()));
+        self.tokens.reload(&effective.config);
+        *self.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(effective.config);
+        *self
+            .ui_github_webhook_secret
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = effective.github_webhook_secret;
+    }
+
+    /// Returns the active GitHub webhook HMAC secret, preferring a secret saved
+    /// via the Admin UI over the static environment-variable secret.
+    pub(crate) fn effective_github_webhook_secret(&self) -> Option<Vec<u8>> {
+        if let Some(secret) = self
+            .ui_github_webhook_secret
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Some(secret);
+        }
+        self.github_webhook_secret.clone()
     }
 
     /// Hot-reloads projects, environments, allow rules, and OIDC issuers from a
@@ -111,8 +154,8 @@ impl<B: Backends> App<B> {
     /// `database`, `cosign_binary`, or `admin.public_url` / enabled state) so
     /// operators never silently assume a listener or DB path moved.
     pub fn reload_config(&self, next: Config) -> Result<(), String> {
-        let mut guard = self.config.write().unwrap_or_else(|e| e.into_inner());
-        let cur = &*guard;
+        let mut base_guard = self.base_config.write().unwrap_or_else(|e| e.into_inner());
+        let cur = &*base_guard;
         if next.server.listen != cur.server.listen {
             return Err("server.listen changed; restart required".into());
         }
@@ -127,8 +170,14 @@ impl<B: Backends> App<B> {
         {
             return Err("admin enabled state or public_url changed; restart required".into());
         }
-        self.tokens.reload(&next);
-        *guard = Arc::new(next);
+        let effective = runtime_overlay::build_effective_config(&next, &self.store);
+        self.tokens.reload(&effective.config);
+        *base_guard = Arc::new(next);
+        *self.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(effective.config);
+        *self
+            .ui_github_webhook_secret
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = effective.github_webhook_secret;
         Ok(())
     }
 
