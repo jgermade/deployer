@@ -11,10 +11,6 @@
   const triggerVarsHint = "{{version}}, {{tag}}, {{branch}}, {{sha}}, {{short_sha}}, {{repo}}";
 
   // Modal state (shared between New deploy & Edit deploy)
-  let modalOpen = false;
-  let modalClosing = false;
-  let closeTimer = null;
-  const MODAL_CLOSE_MS = 180;
   let editingExisting = false;
   let activeTab = "triggers";
 
@@ -96,13 +92,11 @@
     newDelivTarget = targets.length > 0 ? targets[0].name : "";
   };
 
+  const getDialog = () => document.getElementById("deploy-modal");
+
   const showModal = () => {
-    if (closeTimer) {
-      clearTimeout(closeTimer);
-      closeTimer = null;
-    }
-    modalClosing = false;
-    modalOpen = true;
+    const dlg = getDialog();
+    if (dlg && !dlg.open) dlg.showModal();
   };
 
   const openNewModal = () => {
@@ -194,30 +188,28 @@
   };
 
   const forceCloseModal = () => {
-    if (!modalOpen || modalClosing) return;
-    const reduced =
-      typeof window !== "undefined" &&
-      window.matchMedia &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced) {
-      modalOpen = false;
-      modalClosing = false;
-      return;
-    }
-    modalClosing = true;
-    closeTimer = setTimeout(() => {
-      modalOpen = false;
-      modalClosing = false;
-      closeTimer = null;
-    }, MODAL_CLOSE_MS);
+    const dlg = getDialog();
+    if (dlg && dlg.open) dlg.close();
   };
 
   const closeModal = () => {
     if (!busy) forceCloseModal();
   };
 
-  const onBackdropClick = (ev) => {
-    if (ev.target === ev.currentTarget) closeModal();
+  const onDialogClick = (ev) => {
+    const dlg = ev.currentTarget;
+    if (ev.target !== dlg) return;
+    const rect = dlg.getBoundingClientRect();
+    const inside =
+      ev.clientX >= rect.left &&
+      ev.clientX <= rect.right &&
+      ev.clientY >= rect.top &&
+      ev.clientY <= rect.bottom;
+    if (!inside) closeModal();
+  };
+
+  const onDialogCancel = (ev) => {
+    if (busy) ev.preventDefault();
   };
 
   const selectTab = (tab) => {
@@ -517,12 +509,12 @@
   };
 
   const goTargets = () => {
-    modalOpen = false;
+    forceCloseModal();
     navigate("/targets");
   };
 
   const goIntegrations = () => {
-    modalOpen = false;
+    forceCloseModal();
     navigate("/integrations");
   };
 
@@ -612,8 +604,13 @@
 </main>
 
 <!-- Shared Create / Edit Deploy Modal -->
-<div class="modal-backdrop" :if="modalOpen" :class.closing="modalClosing" @click="onBackdropClick" role="dialog" aria-modal="true" aria-label="Configure deploy">
-  <div class="modal-dialog">
+<dialog
+  id="deploy-modal"
+  class="modal-dialog"
+  aria-label="Configure deploy"
+  @click="onDialogClick"
+  @cancel="onDialogCancel"
+>
     <div class="modal-head">
       <div class="modal-head-title">
         <h2>{{ editingExisting ? "Edit deploy" : "New deploy" }}</h2>
@@ -902,5 +899,4 @@
         </button>
       </div>
     </div>
-  </div>
-</div>
+</dialog>
