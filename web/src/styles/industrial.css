@@ -74,7 +74,7 @@ html, body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *, *::before, *::after, ::backdrop {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
@@ -891,85 +891,62 @@ tbody tr:hover {
   margin-bottom: 0.25rem;
 }
 
-@keyframes backdrop-in {
-  from {
-    opacity: 0;
-    backdrop-filter: blur(0px);
-  }
-  to {
-    opacity: 1;
-    backdrop-filter: blur(4px);
-  }
-}
-
-@keyframes backdrop-out {
-  from {
-    opacity: 1;
-    backdrop-filter: blur(4px);
-  }
-  to {
-    opacity: 0;
-    backdrop-filter: blur(0px);
-  }
-}
-
-@keyframes modal-in {
-  from {
-    opacity: 0;
-    transform: translateY(14px) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-@keyframes modal-out {
-  from {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-  to {
-    opacity: 0;
-    transform: translateY(10px) scale(0.985);
-  }
-}
-
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 900;
-  background: rgba(11, 13, 18, 0.72);
-  backdrop-filter: blur(4px);
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: clamp(1.5rem, 6vh, 4rem) 1.25rem 1.25rem;
-  animation: backdrop-in 0.2s var(--ease) both;
-}
-
-.modal-backdrop.closing {
-  pointer-events: none;
-  animation: backdrop-out 0.18s var(--ease) forwards;
-}
-
-.modal-dialog {
-  width: 100%;
+dialog.modal-dialog {
+  width: calc(100% - 2.5rem);
   max-width: 880px;
   height: min(82vh, 720px);
   max-height: calc(100vh - 2.75rem);
-  display: flex;
-  flex-direction: column;
+  margin: clamp(1.5rem, 6vh, 4rem) auto 0;
+  padding: 0;
   background: var(--surface);
+  color: var(--fg);
   border: 2px solid var(--border-strong);
   border-radius: var(--radius);
   box-shadow: 0 24px 64px rgba(11, 13, 18, 0.45);
   overflow: hidden;
-  animation: modal-in 0.22s var(--ease) both;
+  opacity: 0;
+  transform: translateY(10px) scale(0.985);
+  transition:
+    opacity 0.18s var(--ease),
+    transform 0.2s var(--ease),
+    overlay 0.18s var(--ease) allow-discrete,
+    display 0.18s var(--ease) allow-discrete;
 }
 
-.modal-backdrop.closing .modal-dialog {
-  animation: modal-out 0.18s var(--ease) forwards;
+dialog.modal-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+@starting-style {
+  dialog.modal-dialog[open] {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+}
+
+dialog.modal-dialog::backdrop {
+  background: rgba(11, 13, 18, 0);
+  backdrop-filter: blur(0px);
+  transition:
+    background-color 0.2s var(--ease),
+    backdrop-filter 0.2s var(--ease),
+    overlay 0.2s var(--ease) allow-discrete,
+    display 0.2s var(--ease) allow-discrete;
+}
+
+dialog.modal-dialog[open]::backdrop {
+  background: rgba(11, 13, 18, 0.72);
+  backdrop-filter: blur(4px);
+}
+
+@starting-style {
+  dialog.modal-dialog[open]::backdrop {
+    background: rgba(11, 13, 18, 0);
+    backdrop-filter: blur(0px);
+  }
 }
 
 .modal-head {
