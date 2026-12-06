@@ -205,6 +205,7 @@ pub(crate) fn router<B: Backends>() -> Router<Arc<App<B>>> {
             .route("/setup", get(spa::index))
             .route("/login", get(spa::index))
             .route("/passkeys", get(spa::index))
+            .route("/deploys", get(spa::index))
             .route("/deploys/{id}", get(spa::index))
             .route("/users", get(spa::index))
             .route("/settings", get(spa::index))
