@@ -892,8 +892,25 @@ tbody tr:hover {
 }
 
 @keyframes backdrop-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
+  from {
+    opacity: 0;
+    backdrop-filter: blur(0px);
+  }
+  to {
+    opacity: 1;
+    backdrop-filter: blur(4px);
+  }
+}
+
+@keyframes backdrop-out {
+  from {
+    opacity: 1;
+    backdrop-filter: blur(4px);
+  }
+  to {
+    opacity: 0;
+    backdrop-filter: blur(0px);
+  }
 }
 
 @keyframes modal-in {
@@ -907,6 +924,17 @@ tbody tr:hover {
   }
 }
 
+@keyframes modal-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+}
+
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -914,16 +942,22 @@ tbody tr:hover {
   background: rgba(11, 13, 18, 0.72);
   backdrop-filter: blur(4px);
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  padding: 1.25rem;
-  animation: backdrop-in 0.18s var(--ease) both;
+  padding: clamp(1.5rem, 6vh, 4rem) 1.25rem 1.25rem;
+  animation: backdrop-in 0.2s var(--ease) both;
+}
+
+.modal-backdrop.closing {
+  pointer-events: none;
+  animation: backdrop-out 0.18s var(--ease) forwards;
 }
 
 .modal-dialog {
   width: 100%;
   max-width: 880px;
-  max-height: 90vh;
+  height: min(82vh, 720px);
+  max-height: calc(100vh - 2.75rem);
   display: flex;
   flex-direction: column;
   background: var(--surface);
@@ -934,7 +968,12 @@ tbody tr:hover {
   animation: modal-in 0.22s var(--ease) both;
 }
 
+.modal-backdrop.closing .modal-dialog {
+  animation: modal-out 0.18s var(--ease) forwards;
+}
+
 .modal-head {
+  flex-shrink: 0;
   background: var(--topbar-bg);
   color: var(--topbar-fg);
   border-bottom: 2px solid var(--accent);
@@ -979,12 +1018,14 @@ tbody tr:hover {
 }
 
 .modal-identity {
+  flex-shrink: 0;
   padding: 0.9rem 1.35rem 0.2rem;
   background: var(--surface-alt);
   border-bottom: 1.5px solid var(--border);
 }
 
 .modal-tabs {
+  flex-shrink: 0;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   border-bottom: 1.5px solid var(--border-strong);
@@ -1050,10 +1091,13 @@ tbody tr:hover {
 .modal-body {
   padding: 1.25rem 1.35rem;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   flex: 1;
+  min-height: 0;
 }
 
 .modal-foot {
+  flex-shrink: 0;
   padding: 0.85rem 1.35rem;
   background: var(--surface-alt);
   border-top: 1.5px solid var(--border-strong);

@@ -12,6 +12,9 @@
 
   // Modal state (shared between New deploy & Edit deploy)
   let modalOpen = false;
+  let modalClosing = false;
+  let closeTimer = null;
+  const MODAL_CLOSE_MS = 180;
   let editingExisting = false;
   let activeTab = "triggers";
 
@@ -93,6 +96,15 @@
     newDelivTarget = targets.length > 0 ? targets[0].name : "";
   };
 
+  const showModal = () => {
+    if (closeTimer) {
+      clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+    modalClosing = false;
+    modalOpen = true;
+  };
+
   const openNewModal = () => {
     editingExisting = false;
     activeTab = "triggers";
@@ -120,7 +132,7 @@
       ? [{ environment: "production", target: targets[0].name }]
       : [];
     resetDraftFields();
-    modalOpen = true;
+    showModal();
   };
 
   const normalizeTriggers = (cfg) => {
@@ -178,11 +190,30 @@
     transforms = normalizeTransforms(cfg);
     deliveries = normalizeDeliveries(cfg);
     resetDraftFields();
-    modalOpen = true;
+    showModal();
+  };
+
+  const forceCloseModal = () => {
+    if (!modalOpen || modalClosing) return;
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) {
+      modalOpen = false;
+      modalClosing = false;
+      return;
+    }
+    modalClosing = true;
+    closeTimer = setTimeout(() => {
+      modalOpen = false;
+      modalClosing = false;
+      closeTimer = null;
+    }, MODAL_CLOSE_MS);
   };
 
   const closeModal = () => {
-    if (!busy) modalOpen = false;
+    if (!busy) forceCloseModal();
   };
 
   const onBackdropClick = (ev) => {
@@ -439,7 +470,7 @@
         },
       });
       notify("ok", res.message || `Saved deploy '${slug}'.`);
-      modalOpen = false;
+      forceCloseModal();
       await load();
     } catch (e) {
       notify("err", e.message);
@@ -581,7 +612,7 @@
 </main>
 
 <!-- Shared Create / Edit Deploy Modal -->
-<div class="modal-backdrop" :if="modalOpen" @click="onBackdropClick" role="dialog" aria-modal="true" aria-label="Configure deploy">
+<div class="modal-backdrop" :if="modalOpen" :class.closing="modalClosing" @click="onBackdropClick" role="dialog" aria-modal="true" aria-label="Configure deploy">
   <div class="modal-dialog">
     <div class="modal-head">
       <div class="modal-head-title">
