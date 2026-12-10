@@ -34,8 +34,8 @@ use crate::github::{
     exchange_app_manifest, is_valid_github_segment, list_installation_repos, list_repo_branches,
 };
 use crate::gitlab::{
-    is_valid_gitlab_project_path, list_gitlab_branches, list_gitlab_projects,
-    register_gitlab_webhook,
+    GitLabAuth, exchange_oauth_code, fetch_gitlab_username, is_valid_gitlab_project_path,
+    list_gitlab_branches, list_gitlab_projects, register_gitlab_webhook,
 };
 use crate::{App, Backends};
 
@@ -94,6 +94,11 @@ pub(super) fn router<B: Backends>() -> Router<Arc<App<B>>> {
             "/api/admin/integrations/gitlab",
             post(integrations_gitlab_post::<B>),
         )
+        .route(
+            "/api/admin/integrations/gitlab/oauth/start",
+            post(integrations_gitlab_oauth_start_post::<B>),
+        )
+        .route("/admin/gitlab/callback", get(gitlab_oauth_callback::<B>))
         .route(
             "/api/admin/integrations/gitlab/{id}/delete",
             post(integrations_gitlab_delete_post::<B>),
@@ -882,6 +887,7 @@ async fn integrations_get<B: Backends>(
         .map(|a| a.public_url.trim_end_matches('/').to_owned())
         .unwrap_or_else(|| "http://localhost:8080".to_owned());
     let gitlab_webhook_url = format!("{public_url}/v1/webhooks/gitlab");
+    let gitlab_oauth_callback_url = format!("{public_url}/admin/gitlab/callback");
     let gitlab_connections: Vec<serde_json::Value> = parse_gitlab_integrations(gl_raw)
         .iter()
         .map(|g| {
@@ -889,6 +895,8 @@ async fn integrations_get<B: Backends>(
                 "id": g.id,
                 "name": g.name,
                 "base_url": g.base_url,
+                "auth_kind": if g.auth_kind.is_empty() { "pat" } else { &g.auth_kind },
+                "username": g.username.as_deref().unwrap_or(""),
                 "has_access_token": g.access_token.as_deref().is_some_and(|v| !v.is_empty()),
                 "has_webhook_secret": !g.webhook_secret.is_empty(),
             })
@@ -928,6 +936,7 @@ async fn integrations_get<B: Backends>(
         "github_apps": github_apps,
         "gitlab_connections": gitlab_connections,
         "gitlab_webhook_url": gitlab_webhook_url,
+        "gitlab_oauth_callback_url": gitlab_oauth_callback_url,
         "notifications": notifications,
         "registries": registries,
     }))
@@ -1600,8 +1609,40 @@ struct StoredGitlabIntegration {
     name: String,
     base_url: String,
     #[serde(default)]
+    auth_kind: String, // "oauth" | "pat"
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
     access_token: Option<String>,
+    #[serde(default)]
+    refresh_token: Option<String>,
     webhook_secret: String,
+}
+
+impl StoredGitlabIntegration {
+    fn gitlab_auth(&self) -> Option<GitLabAuth<'_>> {
+        let tok = self
+            .access_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())?;
+        if self.auth_kind == "oauth" {
+            Some(GitLabAuth::OAuth(tok))
+        } else {
+            Some(GitLabAuth::Pat(tok))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PendingGitlabOAuthState {
+    state: String,
+    created_at: i64,
+    name: String,
+    base_url: String,
+    client_id: String,
+    client_secret: String,
+    redirect_uri: String,
 }
 
 fn parse_gitlab_integrations(raw: Option<String>) -> Vec<StoredGitlabIntegration> {
@@ -1636,6 +1677,256 @@ fn slugify_gitlab_id(raw: &str) -> String {
     } else {
         trimmed.chars().take(48).collect()
     }
+}
+
+#[derive(Deserialize)]
+struct GitlabOAuthStartBody {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    base_url: String,
+    client_id: String,
+    client_secret: String,
+}
+
+async fn integrations_gitlab_oauth_start_post<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Json(body): Json<GitlabOAuthStartBody>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "owner role required"),
+    };
+    if !check_csrf_header(&headers, &auth.session.csrf_token) {
+        return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
+    }
+
+    let client_id = body.client_id.trim();
+    let client_secret = body.client_secret.trim();
+    if client_id.is_empty() || client_secret.is_empty() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "GitLab OAuth Application ID and Secret are required.",
+        );
+    }
+    let base_url = {
+        let trimmed = body.base_url.trim().trim_end_matches('/');
+        if trimmed.is_empty() {
+            "https://gitlab.com".to_owned()
+        } else {
+            trimmed.to_owned()
+        }
+    };
+    if !base_url.starts_with("https://") && !base_url.starts_with("http://") {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "GitLab Base URL must start with https:// or http://.",
+        );
+    }
+    let name = {
+        let trimmed = body.name.trim();
+        if trimmed.is_empty() {
+            "GitLab".to_owned()
+        } else {
+            trimmed.chars().take(80).collect()
+        }
+    };
+
+    let cfg = app.config();
+    let public_url = cfg
+        .admin
+        .as_ref()
+        .map(|a| a.public_url.trim_end_matches('/').to_owned())
+        .unwrap_or_else(|| "http://localhost:8080".to_owned());
+    let redirect_uri = format!("{public_url}/admin/gitlab/callback");
+    let state_token = random_hex(24);
+    let pending = PendingGitlabOAuthState {
+        state: state_token.clone(),
+        created_at: db_time(now()),
+        name,
+        base_url: base_url.clone(),
+        client_id: client_id.to_owned(),
+        client_secret: client_secret.to_owned(),
+        redirect_uri: redirect_uri.clone(),
+    };
+    let serialized = match serde_json::to_string(&pending) {
+        Ok(s) => s,
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error."),
+    };
+    let at = db_time(now());
+    if let Err(e) = app
+        .with_store(move |s| s.set_admin_setting("gitlab_oauth_state", &serialized, at))
+        .await
+    {
+        tracing::error!(error = %e, "cannot save gitlab oauth state");
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+    }
+
+    let mut auth_url = match url::Url::parse(&format!("{base_url}/oauth/authorize")) {
+        Ok(u) => u,
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "Invalid GitLab Base URL."),
+    };
+    auth_url
+        .query_pairs_mut()
+        .append_pair("client_id", client_id)
+        .append_pair("redirect_uri", &redirect_uri)
+        .append_pair("response_type", "code")
+        .append_pair("state", &state_token)
+        .append_pair("scope", "api read_api");
+
+    json_ok(json!({
+        "authorize_url": auth_url.to_string(),
+        "state": state_token,
+        "redirect_uri": redirect_uri,
+    }))
+}
+
+#[derive(Deserialize)]
+struct GitlabOAuthCallbackQuery {
+    code: String,
+    state: String,
+}
+
+async fn gitlab_oauth_callback<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Query(q): Query<GitlabOAuthCallbackQuery>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return with_security_headers(Redirect::to("/login").into_response());
+        }
+        SessionAuth::Forbidden => {
+            return with_security_headers(
+                Redirect::to("/integrations?gitlab_error=owner_required").into_response(),
+            );
+        }
+    };
+
+    let raw_pending = app
+        .with_store(|s| s.get_admin_setting("gitlab_oauth_state"))
+        .await
+        .ok()
+        .flatten();
+    let Some(pending) =
+        raw_pending.and_then(|s| serde_json::from_str::<PendingGitlabOAuthState>(&s).ok())
+    else {
+        return with_security_headers(
+            Redirect::to("/integrations?gitlab_error=invalid_state").into_response(),
+        );
+    };
+
+    let now_ts = db_time(now());
+    let expired = now_ts.saturating_sub(pending.created_at) > GITHUB_MANIFEST_STATE_TTL_SECS;
+    if expired || !constant_time_str_eq(&pending.state, q.state.trim()) {
+        return with_security_headers(
+            Redirect::to("/integrations?gitlab_error=invalid_state").into_response(),
+        );
+    }
+
+    let _ = app
+        .with_store(move |s| s.set_admin_setting("gitlab_oauth_state", "", now_ts))
+        .await;
+
+    let tokens = match exchange_oauth_code(
+        &pending.base_url,
+        &pending.client_id,
+        &pending.client_secret,
+        q.code.trim(),
+        &pending.redirect_uri,
+    )
+    .await
+    {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::warn!(error = %e, "GitLab OAuth token exchange failed");
+            return with_security_headers(
+                Redirect::to("/integrations?gitlab_error=exchange_failed").into_response(),
+            );
+        }
+    };
+
+    let username =
+        fetch_gitlab_username(&pending.base_url, GitLabAuth::OAuth(&tokens.access_token)).await;
+    let display_name = match &username {
+        Some(u) if pending.name == "GitLab" => format!("GitLab (@{u})"),
+        _ => pending.name.clone(),
+    };
+    let id = slugify_gitlab_id(&format!(
+        "{}-{}",
+        display_name,
+        username.as_deref().unwrap_or("oauth")
+    ));
+
+    let mut list = parse_gitlab_integrations(
+        app.with_store(|s| s.get_admin_setting("gitlab"))
+            .await
+            .ok()
+            .flatten(),
+    );
+    let existing_secret = list
+        .iter()
+        .find(|g| g.id == id)
+        .map(|g| g.webhook_secret.clone())
+        .filter(|s| !s.is_empty());
+
+    let entry = StoredGitlabIntegration {
+        id: id.clone(),
+        name: display_name,
+        base_url: pending.base_url.clone(),
+        auth_kind: "oauth".to_owned(),
+        username: username.clone(),
+        access_token: Some(tokens.access_token),
+        refresh_token: tokens.refresh_token,
+        webhook_secret: existing_secret.unwrap_or_else(|| random_hex(32)),
+    };
+    if let Some(pos) = list.iter().position(|g| g.id == id) {
+        list[pos] = entry;
+    } else {
+        list.push(entry);
+    }
+
+    let serialized = match serde_json::to_string(&list) {
+        Ok(s) => s,
+        Err(_) => {
+            return with_security_headers(
+                Redirect::to("/integrations?gitlab_error=save_failed").into_response(),
+            );
+        }
+    };
+    let at = db_time(now());
+    if let Err(e) = app
+        .with_store(move |s| s.set_admin_setting("gitlab", &serialized, at))
+        .await
+    {
+        tracing::error!(error = %e, "cannot save gitlab oauth connection");
+        return with_security_headers(
+            Redirect::to("/integrations?gitlab_error=save_failed").into_response(),
+        );
+    }
+
+    record_audit_event(
+        &app,
+        &auth.session.email,
+        auth.role.as_str(),
+        "integration.gitlab.oauth_connected",
+        "integration",
+        &id,
+        json!({
+            "base_url": pending.base_url,
+            "username": username,
+        }),
+    )
+    .await;
+
+    app.sync_managed_overlay().await;
+
+    with_security_headers(Redirect::to("/integrations?gitlab=connected").into_response())
 }
 
 #[derive(Deserialize)]
@@ -1728,7 +2019,10 @@ async fn integrations_gitlab_post<B: Backends>(
         id: id.clone(),
         name: name.to_owned(),
         base_url: base_url.clone(),
+        auth_kind: "pat".to_owned(),
+        username: existing.as_ref().and_then(|e| e.username.clone()),
         access_token,
+        refresh_token: None,
         webhook_secret,
     };
     if let Some(pos) = list.iter().position(|g| g.id == id) {
@@ -1870,10 +2164,10 @@ async fn integrations_gitlab_projects_get<B: Backends>(
     let mut all_projects = Vec::new();
     let mut errors = Vec::new();
     for g in &list {
-        let Some(token) = g.access_token.as_deref().filter(|t| !t.trim().is_empty()) else {
+        let Some(gl_auth) = g.gitlab_auth() else {
             continue;
         };
-        match list_gitlab_projects(&g.base_url, token).await {
+        match list_gitlab_projects(&g.base_url, gl_auth).await {
             Ok(projects) => {
                 for p in projects {
                     let key = format!("{}::{}", p.base_url, p.path_with_namespace);
@@ -1936,10 +2230,10 @@ async fn integrations_gitlab_branches_get<B: Backends>(
     );
     let mut last_err = None;
     for g in list {
-        let Some(token) = g.access_token.as_deref().filter(|t| !t.trim().is_empty()) else {
+        let Some(gl_auth) = g.gitlab_auth() else {
             continue;
         };
-        match list_gitlab_branches(&g.base_url, token, project).await {
+        match list_gitlab_branches(&g.base_url, gl_auth, project).await {
             Ok(branches) => return json_ok(json!({ "branches": branches })),
             Err(e) => last_err = Some(e),
         }
@@ -1987,11 +2281,7 @@ async fn integrations_gitlab_register_webhook_post<B: Backends>(
     let target_conn = if !body.connection_id.trim().is_empty() {
         list.into_iter().find(|g| g.id == body.connection_id.trim())
     } else {
-        list.into_iter().find(|g| {
-            g.access_token
-                .as_deref()
-                .is_some_and(|t| !t.trim().is_empty())
-        })
+        list.into_iter().find(|g| g.gitlab_auth().is_some())
     };
     let Some(conn) = target_conn else {
         return json_error(
@@ -1999,11 +2289,7 @@ async fn integrations_gitlab_register_webhook_post<B: Backends>(
             "No GitLab connection with an access token is configured.",
         );
     };
-    let Some(token) = conn
-        .access_token
-        .as_deref()
-        .filter(|t| !t.trim().is_empty())
-    else {
+    let Some(gl_auth) = conn.gitlab_auth() else {
         return json_error(
             StatusCode::BAD_REQUEST,
             "Selected GitLab connection has no access token.",
@@ -2020,7 +2306,7 @@ async fn integrations_gitlab_register_webhook_post<B: Backends>(
 
     match register_gitlab_webhook(
         &conn.base_url,
-        token,
+        gl_auth,
         project,
         &hook_url,
         &conn.webhook_secret,

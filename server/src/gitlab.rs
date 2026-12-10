@@ -69,17 +69,90 @@ fn gitlab_http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("cannot build GitLab HTTP client: {e}"))
 }
 
-/// Lists GitLab projects accessible to the provided Personal / Group / Project Access Token.
+/// Authentication mode for GitLab REST API v4 calls.
+#[derive(Debug, Clone, Copy)]
+pub enum GitLabAuth<'a> {
+    Pat(&'a str),
+    OAuth(&'a str),
+}
+
+fn apply_auth(req: reqwest::RequestBuilder, auth: GitLabAuth<'_>) -> reqwest::RequestBuilder {
+    match auth {
+        GitLabAuth::Pat(tok) => req.header("PRIVATE-TOKEN", tok),
+        GitLabAuth::OAuth(tok) => req.bearer_auth(tok),
+    }
+}
+
+/// Token payload returned by GitLab's `POST /oauth/token`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct GitLabOAuthTokens {
+    pub access_token: String,
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+}
+
+/// Exchanges a GitLab OAuth 2.0 authorization `code` for access/refresh tokens.
+pub async fn exchange_oauth_code(
+    base_url: &str,
+    client_id: &str,
+    client_secret: &str,
+    code: &str,
+    redirect_uri: &str,
+) -> Result<GitLabOAuthTokens, String> {
+    let client = gitlab_http_client()?;
+    let base = base_url.trim_end_matches('/');
+    let url = format!("{base}/oauth/token");
+    let form_body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("client_id", client_id)
+        .append_pair("client_secret", client_secret)
+        .append_pair("code", code)
+        .append_pair("grant_type", "authorization_code")
+        .append_pair("redirect_uri", redirect_uri)
+        .finish();
+    let res = client
+        .post(&url)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(form_body)
+        .send()
+        .await
+        .map_err(|e| format!("GitLab OAuth token exchange failed: {e}"))?;
+    if !res.status().is_success() {
+        return Err(format!(
+            "GitLab OAuth token exchange returned HTTP {}",
+            res.status()
+        ));
+    }
+    res.json::<GitLabOAuthTokens>()
+        .await
+        .map_err(|e| format!("invalid GitLab OAuth token JSON: {e}"))
+}
+
+/// Fetches the authenticated GitLab user's username via `GET /api/v4/user`.
+pub async fn fetch_gitlab_username(base_url: &str, auth: GitLabAuth<'_>) -> Option<String> {
+    let client = gitlab_http_client().ok()?;
+    let base = base_url.trim_end_matches('/');
+    let url = format!("{base}/api/v4/user");
+    let res = apply_auth(client.get(&url), auth).send().await.ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
+    let val: serde_json::Value = res.json().await.ok()?;
+    val.get("username")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// Lists GitLab projects accessible to the provided OAuth or Access Token.
 pub async fn list_gitlab_projects(
     base_url: &str,
-    access_token: &str,
+    auth: GitLabAuth<'_>,
 ) -> Result<Vec<GitLabProjectInfo>, String> {
     let client = gitlab_http_client()?;
     let base = base_url.trim_end_matches('/');
     let url = format!("{base}/api/v4/projects?membership=true&simple=true&per_page=100");
-    let res = client
-        .get(&url)
-        .header("PRIVATE-TOKEN", access_token)
+    let res = apply_auth(client.get(&url), auth)
         .send()
         .await
         .map_err(|e| format!("GitLab projects request failed: {e}"))?;
@@ -130,7 +203,7 @@ pub async fn list_gitlab_projects(
 /// Lists repository branches for a GitLab project.
 pub async fn list_gitlab_branches(
     base_url: &str,
-    access_token: &str,
+    auth: GitLabAuth<'_>,
     project_path: &str,
 ) -> Result<Vec<String>, String> {
     if !is_valid_gitlab_project_path(project_path) {
@@ -140,9 +213,7 @@ pub async fn list_gitlab_branches(
     let base = base_url.trim_end_matches('/');
     let encoded = encode_project_path(project_path);
     let url = format!("{base}/api/v4/projects/{encoded}/repository/branches?per_page=100");
-    let res = client
-        .get(&url)
-        .header("PRIVATE-TOKEN", access_token)
+    let res = apply_auth(client.get(&url), auth)
         .send()
         .await
         .map_err(|e| format!("GitLab branches request failed: {e}"))?;
@@ -170,7 +241,7 @@ pub async fn list_gitlab_branches(
 /// Registers Deployer's inbound GitLab webhook on a GitLab project via REST API v4.
 pub async fn register_gitlab_webhook(
     base_url: &str,
-    access_token: &str,
+    auth: GitLabAuth<'_>,
     project_path: &str,
     hook_url: &str,
     webhook_secret: &str,
@@ -190,9 +261,7 @@ pub async fn register_gitlab_webhook(
         "releases_events": true,
         "enable_ssl_verification": hook_url.starts_with("https://"),
     });
-    let res = client
-        .post(&url)
-        .header("PRIVATE-TOKEN", access_token)
+    let res = apply_auth(client.post(&url), auth)
         .json(&payload)
         .send()
         .await

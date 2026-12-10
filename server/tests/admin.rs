@@ -2785,8 +2785,22 @@ async fn gitlab_integration_projects_branches_webhook_and_dispatch() {
     use axum::routing::{get, post};
     use axum::{Json, Router};
 
-    // Local mock GitLab REST API v4 server.
+    // Local mock GitLab REST API v4 + OAuth 2.0 server.
     let mock_gl = Router::new()
+        .route(
+            "/oauth/token",
+            post(|| async {
+                Json(json!({
+                    "access_token": "gl-oauth-token-xyz",
+                    "refresh_token": "gl-refresh-token-xyz",
+                    "expires_in": 7200
+                }))
+            }),
+        )
+        .route(
+            "/api/v4/user",
+            get(|| async { Json(json!({ "username": "alice" })) }),
+        )
         .route(
             "/api/v4/projects",
             get(|| async {
@@ -2992,7 +3006,71 @@ async fn gitlab_integration_projects_branches_webhook_and_dispatch() {
         Status::Succeeded
     );
 
-    // 6. Delete GitLab connection cleanly.
+    // 6. Connect a second GitLab account via OAuth 2.0 flow.
+    let oauth_start: Value = h
+        .http
+        .post(format!(
+            "{}/api/admin/integrations/gitlab/oauth/start",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({
+            "name": "GitLab",
+            "base_url": mock_base,
+            "client_id": "gl-app-id-123",
+            "client_secret": "gloas-secret-456"
+        }))
+        .send()
+        .await
+        .expect("oauth start")
+        .json()
+        .await
+        .expect("oauth start json");
+    let gl_state = oauth_start["state"].as_str().expect("gl oauth state");
+    assert!(
+        oauth_start["authorize_url"]
+            .as_str()
+            .expect("authorize_url")
+            .contains("/oauth/authorize?")
+    );
+    let oauth_cb = h
+        .http
+        .get(format!(
+            "{}/admin/gitlab/callback?code=oauthcode789&state={gl_state}",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("gitlab oauth callback");
+    assert_eq!(oauth_cb.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        oauth_cb
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .expect("location"),
+        "/integrations?gitlab=connected"
+    );
+
+    let integ: Value = h
+        .http
+        .get(format!("{}/api/admin/integrations", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("get integrations")
+        .json()
+        .await
+        .expect("integrations json");
+    let gl_conns = integ["gitlab_connections"]
+        .as_array()
+        .expect("gitlab_connections");
+    assert_eq!(gl_conns.len(), 2);
+    assert_eq!(gl_conns[1]["auth_kind"], "oauth");
+    assert_eq!(gl_conns[1]["username"], "alice");
+
+    // 7. Delete GitLab connection cleanly.
     let del = h
         .http
         .post(format!(
