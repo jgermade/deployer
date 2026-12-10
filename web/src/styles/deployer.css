@@ -71,7 +71,7 @@
   /* --- Type -------------------------------------------------------------- */
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  --display: var(--mono);
+  --display: var(--sans);
 
   --text-2xs: 0.6875rem; /* 11px: counters inside chips only */
   --text-xs: 0.75rem; /* 12px: labels, badges, table heads */
@@ -118,7 +118,7 @@
   /* --- Sizing ------------------------------------------------------------ */
   --control-h: 2.75rem; /* 44px touch target */
   --control-h-sm: 2.25rem;
-  --content-max: 1200px;
+  --content-max: 1480px;
   --gutter: var(--space-4);
   --topbar-h: 3.5rem;
   --tabbar-h: 3.75rem;
@@ -752,6 +752,12 @@ code {
   color: var(--accent);
 }
 
+@media (min-width: 960px) {
+  .site-footer {
+    display: none;
+  }
+}
+
 /* ==========================================================================
    LAYOUT
    ========================================================================== */
@@ -764,7 +770,7 @@ code {
 
 @media (min-width: 640px) {
   .wrap {
-    padding-top: var(--space-8);
+    padding-top: var(--space-6);
   }
 }
 
@@ -814,8 +820,7 @@ code {
   }
 }
 
-/* Page header: title block, then actions. Actions stack full-width on
-   mobile and sit to the right of the title from sm up. */
+/* Page header: matches the Dashboard header rhythm across every view. */
 .page-header {
   display: flex;
   flex-direction: column;
@@ -824,11 +829,16 @@ code {
 }
 
 .page-header h1 {
-  margin-bottom: var(--space-1);
+  margin: 0;
+  font-family: var(--sans);
+  font-size: clamp(1.65rem, 2.8vw, 2.15rem);
+  letter-spacing: -0.04em;
 }
 
 .page-header .lede {
   margin: var(--space-1) 0 0;
+  color: #52658c;
+  font-size: var(--text-md);
 }
 
 .page-actions {
@@ -844,18 +854,23 @@ code {
 @media (min-width: 640px) {
   .page-header {
     flex-direction: row;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     gap: var(--space-6);
   }
 
   .page-actions {
     flex-shrink: 0;
-    padding-top: var(--space-5);
   }
 
   .page-actions > .btn {
     flex: 0 0 auto;
+  }
+}
+
+@media (min-width: 960px) {
+  .page-header {
+    padding-right: 56px;
   }
 }
 
@@ -934,9 +949,9 @@ code {
 
 .card {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow);
+  border: 1px solid #dee5ef;
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-sm);
   padding: var(--space-4);
   margin-bottom: var(--space-5);
 }
@@ -990,8 +1005,8 @@ code {
   margin: calc(var(--space-4) * -1) calc(var(--space-4) * -1) var(--space-5);
   padding: var(--space-2) var(--space-2) 0;
   border-bottom: 1px solid var(--border);
-  background: var(--surface-alt);
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: #f8faff;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -1595,8 +1610,8 @@ input[aria-invalid="true"]:focus {
   -webkit-overflow-scrolling: touch;
   margin-bottom: var(--space-5);
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border: 1px solid #dee5ef;
+  border-radius: var(--radius-xl);
   box-shadow: var(--shadow-sm);
 }
 
@@ -1608,11 +1623,11 @@ table {
 
 thead th {
   padding: var(--space-3) var(--space-4);
-  background: var(--surface-alt);
+  background: #f8faff;
   border-bottom: 1px solid var(--border);
-  color: var(--muted);
-  font-family: var(--display);
-  font-size: var(--text-xs);
+  color: #697b9e;
+  font-family: var(--sans);
+  font-size: var(--text-2xs);
   font-weight: var(--weight-bold);
   letter-spacing: var(--tracking-caps);
   text-transform: uppercase;
@@ -3433,6 +3448,12 @@ dialog.modal-dialog.confirm-dialog {
 
 .avatar {
   --box: 28px;
+}
+
+@media (min-width: 960px) {
+  .topbar .avatar {
+    --box: 38px;
+  }
 }
 
 .avatar.lg {

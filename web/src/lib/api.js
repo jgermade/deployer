@@ -17,6 +17,7 @@ export const store = $reactive({
   toasts: [],
   // Pending confirmation shown by the app-level confirm dialog (see confirmAction).
   confirm: null,
+  openNewDeployModal: false,
 });
 
 let nextToastId = 1;

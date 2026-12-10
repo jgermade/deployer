@@ -119,6 +119,10 @@
 
   const statusClass = (status) => `dash-status ${status}`;
   const goToDeploys = () => navigate("/deploys");
+  const startNewDeploy = () => {
+    store.openNewDeployModal = true;
+    navigate("/deploys");
+  };
   const goToAudit = () => navigate("/audit");
   const openDeploy = (id) => navigate(`/deploys/${id}`);
 
@@ -205,7 +209,7 @@
     <div class="hero-copy">
       <h2 id="dashboard-hero-title">Create your first deployment</h2>
       <p>Set up a deployment pipeline in just a few steps.</p>
-      <button type="button" class="btn dashboard-primary" @click="goToDeploys">
+      <button type="button" class="btn dashboard-primary" @click="startNewDeploy">
         <span aria-hidden="true">+</span> New deployment <span aria-hidden="true">→</span>
       </button>
     </div>

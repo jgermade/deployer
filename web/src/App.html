@@ -36,11 +36,11 @@
   $: isDashboard = store.path === "/" || Boolean(deployId);
   $: isDeploys = store.path === "/deploys" || store.path === "/projects";
   $: pageTitle = deployId
-    ? "Dashboard"
+    ? "Deployments"
     : isDeploys
-      ? "Deploys"
+      ? "Projects"
       : store.path === "/targets"
-        ? "Targets"
+        ? "Environments"
         : store.path === "/integrations"
           ? "Integrations"
           : isAdminRoute
@@ -49,7 +49,7 @@
               ? "Account"
               : store.path === "/styleguide"
                 ? "Styleguide"
-                : "Dashboard";
+                : "Deployments";
 
   const go = (to) => navigate(to);
 
