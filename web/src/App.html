@@ -124,7 +124,21 @@
        No dropdown menus: every destination, Admin and Account included, is a view. -->
   <aside class="rail">
     <a class="rail-brand" href="/" aria-label="deployer home" @click.prevent="go('/')">
-      <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg></span>
+      <svg class="rail-logo" viewBox="0 0 48 48" aria-hidden="true">
+        <defs>
+          <linearGradient id="railLogoBody" x1="14" y1="34" x2="38" y2="10" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#ff8a1f"/>
+            <stop offset="1" stop-color="#ff4d12"/>
+          </linearGradient>
+        </defs>
+        <g transform="rotate(45 24 24)">
+          <path d="M20 33h8c0 4.8-1.8 8.2-4 11-2.2-2.8-4-6.2-4-11Z" fill="#ffb547"/>
+          <path d="M15.5 24 9.5 30.5v7l6-3.8ZM32.5 24l6 6.5v7l-6-3.8Z" fill="#e2530a"/>
+          <path d="M24 3c6.2 4.5 9 11.6 9 19.6V34H15V22.6C15 14.6 17.8 7.5 24 3Z" fill="url(#railLogoBody)"/>
+          <circle cx="24" cy="19" r="4" fill="#fff"/>
+          <circle cx="24" cy="19" r="2.2" fill="#ff5a1f" opacity="0.35"/>
+        </g>
+      </svg>
       <span class="rail-brand-name">deployer</span>
     </a>
     <nav class="rail-nav" aria-label="Primary">
