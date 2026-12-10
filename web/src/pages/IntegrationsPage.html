@@ -14,6 +14,11 @@
   let ghWebhookSecret = "";
   let ghHasKey = false;
   let ghHasSecret = false;
+  let ghConnected = false;
+  let ghAppSlug = "";
+  let ghAppName = "";
+  let ghInstallUrl = "";
+  let ghOrg = "";
 
   // Notifications
   let notifications = [];
@@ -35,6 +40,22 @@
   let whSecret = "";
   let lastCreatedWebhook = null;
 
+  const checkCallbackParams = () => {
+    const params = new URLSearchParams(window.location.search);
+    const okState = params.get("github");
+    const errState = params.get("github_error");
+    if (okState === "connected") {
+      notify("ok", "GitHub App connected and installed. Repositories are now available in Deploys.");
+    } else if (okState === "created") {
+      notify("ok", "GitHub App created. Install it on your repositories to finish connecting.");
+    } else if (errState) {
+      notify("err", `GitHub connection failed (${errState}).`);
+    }
+    if (okState || errState) {
+      window.history.replaceState({}, "", "/integrations");
+    }
+  };
+
   const load = async () => {
     try {
       const [data, whData] = await Promise.all([
@@ -47,6 +68,20 @@
         ghApiBase = data.github.api_base || "";
         ghHasKey = Boolean(data.github.has_private_key);
         ghHasSecret = Boolean(data.github.has_webhook_secret);
+        ghConnected = Boolean(data.github.connected);
+        ghAppSlug = data.github.app_slug || "";
+        ghAppName = data.github.app_name || "";
+        ghInstallUrl = data.github.install_url || "";
+      } else {
+        ghAppId = "";
+        ghInstId = "";
+        ghApiBase = "";
+        ghHasKey = false;
+        ghHasSecret = false;
+        ghConnected = false;
+        ghAppSlug = "";
+        ghAppName = "";
+        ghInstallUrl = "";
       }
       notifications = data.notifications || [];
       registries = data.registries || [];
@@ -58,6 +93,42 @@
 
   const selectTab = (tab) => {
     activeTab = tab;
+  };
+
+  const connectGithubManifest = async () => {
+    busy = true;
+    try {
+      const res = await apiPost("/api/admin/integrations/github/manifest", {
+        org: ghOrg.trim(),
+        api_base: ghApiBase.trim(),
+      });
+      const form = document.createElement("form");
+      form.method = "POST";
+      form.action = res.action_url;
+      const input = document.createElement("input");
+      input.type = "hidden";
+      input.name = "manifest";
+      input.value = res.manifest;
+      form.appendChild(input);
+      document.body.appendChild(form);
+      form.submit();
+    } catch (e) {
+      notify("err", e.message);
+      busy = false;
+    }
+  };
+
+  const disconnectGithub = async () => {
+    busy = true;
+    try {
+      const res = await apiPost("/api/admin/integrations/github/disconnect", {});
+      notify("ok", res.message || "GitHub App disconnected.");
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      busy = false;
+    }
   };
 
   const saveGithub = async () => {
@@ -80,6 +151,8 @@
       busy = false;
     }
   };
+
+  checkCallbackParams();
 
   const addNotification = async () => {
     busy = true;
@@ -220,39 +293,101 @@
     </div>
 
     <div :if="activeTab === 'github'">
-      <form @submit.prevent="saveGithub">
-        <div class="form-row">
+      <div class="stage-add-box mb-1">
+        <div class="page-header-row">
           <div>
-            <label for="gh-app">GitHub App ID</label>
-            <input id="gh-app" type="number" min="1" required :value="ghAppId" @input="ghAppId = $event.target.value" />
+            <h3>1-Click GitHub App Connection</h3>
+            <p class="muted">
+              Automatically creates a private GitHub App, registers webhooks (<code>push</code>, <code>release</code>, <code>deployment</code>),
+              and syncs your signing secret and repository list — zero manual secret copying.
+            </p>
           </div>
           <div>
-            <label for="gh-inst">Installation ID</label>
-            <input id="gh-inst" type="number" min="1" required :value="ghInstId" @input="ghInstId = $event.target.value" />
-          </div>
-          <div>
-            <label for="gh-base">API Base URL (optional, GHES)</label>
-            <input id="gh-base" type="text" placeholder="https://api.github.com" :value="ghApiBase" @input="ghApiBase = $event.target.value" />
-          </div>
-        </div>
-        <div class="form-row">
-          <div>
-            <label for="gh-pem">
-              App Private Key PEM {{ ghHasKey ? "(stored — leave blank to keep)" : "" }}
-            </label>
-            <input id="gh-pem" type="password" placeholder="-----BEGIN RSA PRIVATE KEY-----" :value="ghPem" @input="ghPem = $event.target.value" />
-          </div>
-          <div>
-            <label for="gh-sec">
-              Webhook HMAC Secret {{ ghHasSecret ? "(stored — leave blank to keep)" : "(optional)" }}
-            </label>
-            <input id="gh-sec" type="password" :value="ghWebhookSecret" @input="ghWebhookSecret = $event.target.value" />
+            <span class="badge ok" :if="ghConnected">Connected</span>
+            <span class="badge accent" :elseif="ghAppId && !ghInstId">Pending install</span>
+            <span class="badge" :else>Not connected</span>
           </div>
         </div>
-        <button type="submit" :disabled="busy">
-          {{ busy ? "Saving…" : "Save GitHub App" }}
-        </button>
-      </form>
+
+        <div :if="ghConnected" class="mb-1">
+          <p class="mono">
+            App: <strong>{{ ghAppName || ghAppSlug || ("#" + ghAppId) }}</strong>
+            · App ID: <code>{{ ghAppId }}</code>
+            · Installation: <code>{{ ghInstId }}</code>
+          </p>
+          <div class="row-actions">
+            <a class="btn secondary sm" :if="ghInstallUrl" :href="ghInstallUrl" target="_blank" rel="noopener">
+              Manage repositories on GitHub ↗
+            </a>
+            <button type="button" class="danger sm" :disabled="busy" @click="disconnectGithub">
+              Disconnect GitHub App
+            </button>
+          </div>
+        </div>
+
+        <div :elseif="ghAppId && !ghInstId" class="mb-1">
+          <p class="muted">
+            App <strong>{{ ghAppName || ghAppSlug || ("#" + ghAppId) }}</strong> is registered, but not yet installed on any repositories.
+          </p>
+          <div class="row-actions">
+            <a class="btn sm" :if="ghInstallUrl" :href="ghInstallUrl">
+              Finish installation on GitHub →
+            </a>
+            <button type="button" class="danger sm" :disabled="busy" @click="disconnectGithub">
+              Reset
+            </button>
+          </div>
+        </div>
+
+        <div :else>
+          <div class="form-row">
+            <div>
+              <label for="gh-org">GitHub Organization (optional — leave blank for personal account)</label>
+              <input id="gh-org" type="text" placeholder="my-org" :value="ghOrg" @input="ghOrg = $event.target.value" />
+            </div>
+          </div>
+          <button type="button" :disabled="busy" @click="connectGithubManifest">
+            {{ busy ? "Redirecting to GitHub…" : "Connect with GitHub →" }}
+          </button>
+        </div>
+      </div>
+
+      <details>
+        <summary class="mono">Manual / GitHub Enterprise App credentials</summary>
+        <form @submit.prevent="saveGithub" class="mt-1">
+          <div class="form-row">
+            <div>
+              <label for="gh-app">GitHub App ID</label>
+              <input id="gh-app" type="number" min="1" required :value="ghAppId" @input="ghAppId = $event.target.value" />
+            </div>
+            <div>
+              <label for="gh-inst">Installation ID</label>
+              <input id="gh-inst" type="number" min="1" required :value="ghInstId" @input="ghInstId = $event.target.value" />
+            </div>
+            <div>
+              <label for="gh-base">API Base URL (optional, GHES)</label>
+              <input id="gh-base" type="text" placeholder="https://api.github.com" :value="ghApiBase" @input="ghApiBase = $event.target.value" />
+            </div>
+          </div>
+          <div class="form-row">
+            <div>
+              <label for="gh-pem">
+                App Private Key PEM {{ ghHasKey ? "(stored — leave blank to keep)" : "" }}
+              </label>
+              <input id="gh-pem" type="password" placeholder="-----BEGIN RSA PRIVATE KEY-----" :value="ghPem" @input="ghPem = $event.target.value" />
+            </div>
+            <div>
+              <label for="gh-sec">
+                Webhook HMAC Secret {{ ghHasSecret ? "(stored — leave blank to keep)" : "(optional)" }}
+              </label>
+              <input id="gh-sec" type="password" :value="ghWebhookSecret" @input="ghWebhookSecret = $event.target.value" />
+            </div>
+          </div>
+          <button type="submit" :disabled="busy">
+            {{ busy ? "Saving…" : "Save GitHub App" }}
+          </button>
+        </form>
+      </details>
     </div>
 
     <div :elseif="activeTab === 'notifications'">

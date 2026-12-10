@@ -243,6 +243,262 @@ fn clip_description(text: &str) -> String {
     text.chars().take(MAX_DESCRIPTION_LEN).collect()
 }
 
+/// Response returned by GitHub's `POST /app-manifests/{code}/conversions` API.
+#[derive(Debug, Clone)]
+pub struct ManifestConversion {
+    pub id: u64,
+    pub slug: String,
+    pub name: String,
+    pub html_url: String,
+    pub pem: String,
+    pub webhook_secret: Option<String>,
+    pub owner_login: Option<String>,
+}
+
+/// Repository metadata returned by `GET /installation/repositories`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitHubRepoInfo {
+    pub full_name: String,
+    pub default_branch: String,
+    pub private: bool,
+}
+
+/// Validates a single GitHub path segment (owner, repo, or manifest code).
+pub fn is_valid_github_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 100
+        && s != "."
+        && s != ".."
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn github_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(HTTP_TIMEOUT)
+        .user_agent(USER_AGENT)
+        .build()
+        .map_err(|e| format!("cannot build GitHub HTTP client: {e}"))
+}
+
+async fn fetch_installation_token(
+    client: &reqwest::Client,
+    api_base: &str,
+    app_id: u64,
+    installation_id: u64,
+    pem: &str,
+) -> Result<String, String> {
+    let der = decode_rsa_pem_to_der(pem)?;
+    let encoding_key = EncodingKey::from_rsa_der(&der);
+    let now_secs = now();
+    let claims = AppJwtClaims {
+        iss: app_id.to_string(),
+        iat: now_secs.saturating_sub(60),
+        exp: now_secs.saturating_add(540),
+    };
+    let jwt = jsonwebtoken::encode(&Header::new(Algorithm::RS256), &claims, &encoding_key)
+        .map_err(|e| format!("cannot sign GitHub App JWT: {e}"))?;
+    let base = api_base.trim_end_matches('/');
+    let url = format!("{base}/app/installations/{installation_id}/access_tokens");
+    let res = client
+        .post(&url)
+        .bearer_auth(&jwt)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+        .send()
+        .await
+        .map_err(|e| format!("GitHub installation token request failed: {e}"))?;
+    if !res.status().is_success() {
+        return Err(format!(
+            "GitHub installation token request returned HTTP {}",
+            res.status()
+        ));
+    }
+    let body: AccessTokenResponse = res
+        .json()
+        .await
+        .map_err(|e| format!("invalid GitHub installation token response: {e}"))?;
+    Ok(body.token)
+}
+
+/// Exchanges a temporary GitHub App Manifest `code` for the newly created App credentials.
+pub async fn exchange_app_manifest(
+    api_base: &str,
+    code: &str,
+) -> Result<ManifestConversion, String> {
+    if !is_valid_github_segment(code) {
+        return Err("invalid GitHub manifest code".into());
+    }
+    let client = github_http_client()?;
+    let base = api_base.trim_end_matches('/');
+    let url = format!("{base}/app-manifests/{code}/conversions");
+    let res = client
+        .post(&url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+        .send()
+        .await
+        .map_err(|e| format!("GitHub manifest exchange failed: {e}"))?;
+    if !res.status().is_success() {
+        return Err(format!(
+            "GitHub manifest exchange returned HTTP {}",
+            res.status()
+        ));
+    }
+    let val: serde_json::Value = res
+        .json()
+        .await
+        .map_err(|e| format!("invalid GitHub manifest conversion JSON: {e}"))?;
+    let id = val
+        .get("id")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "GitHub manifest response missing app id".to_owned())?;
+    let slug = val
+        .get("slug")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let name = val
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("Deployer")
+        .to_owned();
+    let html_url = val
+        .get("html_url")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let pem = val
+        .get("pem")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "GitHub manifest response missing PEM private key".to_owned())?
+        .to_owned();
+    let webhook_secret = val
+        .get("webhook_secret")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let owner_login = val
+        .get("owner")
+        .and_then(|o| o.get("login"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    Ok(ManifestConversion {
+        id,
+        slug,
+        name,
+        html_url,
+        pem,
+        webhook_secret,
+        owner_login,
+    })
+}
+
+/// Lists repositories accessible to the connected GitHub App installation.
+pub async fn list_installation_repos(
+    app_id: u64,
+    installation_id: u64,
+    pem: &str,
+    api_base: &str,
+) -> Result<Vec<GitHubRepoInfo>, String> {
+    let client = github_http_client()?;
+    let token = fetch_installation_token(&client, api_base, app_id, installation_id, pem).await?;
+    let base = api_base.trim_end_matches('/');
+    let url = format!("{base}/installation/repositories?per_page=100");
+    let res = client
+        .get(&url)
+        .bearer_auth(&token)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+        .send()
+        .await
+        .map_err(|e| format!("GitHub repositories request failed: {e}"))?;
+    if !res.status().is_success() {
+        return Err(format!(
+            "GitHub repositories request returned HTTP {}",
+            res.status()
+        ));
+    }
+    let val: serde_json::Value = res
+        .json()
+        .await
+        .map_err(|e| format!("invalid GitHub repositories JSON: {e}"))?;
+    let mut repos = Vec::new();
+    if let Some(arr) = val
+        .get("repositories")
+        .and_then(serde_json::Value::as_array)
+    {
+        for item in arr {
+            let Some(full_name) = item.get("full_name").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let default_branch = item
+                .get("default_branch")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("main")
+                .to_owned();
+            let private = item
+                .get("private")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            repos.push(GitHubRepoInfo {
+                full_name: full_name.to_owned(),
+                default_branch,
+                private,
+            });
+        }
+    }
+    repos.sort_by(|a, b| a.full_name.cmp(&b.full_name));
+    Ok(repos)
+}
+
+/// Lists branches for a repository accessible to the connected GitHub App installation.
+pub async fn list_repo_branches(
+    app_id: u64,
+    installation_id: u64,
+    pem: &str,
+    api_base: &str,
+    owner: &str,
+    repo: &str,
+) -> Result<Vec<String>, String> {
+    if !is_valid_github_segment(owner) || !is_valid_github_segment(repo) {
+        return Err("invalid GitHub owner or repository name".into());
+    }
+    let client = github_http_client()?;
+    let token = fetch_installation_token(&client, api_base, app_id, installation_id, pem).await?;
+    let base = api_base.trim_end_matches('/');
+    let url = format!("{base}/repos/{owner}/{repo}/branches?per_page=100");
+    let res = client
+        .get(&url)
+        .bearer_auth(&token)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+        .send()
+        .await
+        .map_err(|e| format!("GitHub branches request failed: {e}"))?;
+    if !res.status().is_success() {
+        return Err(format!(
+            "GitHub branches request returned HTTP {}",
+            res.status()
+        ));
+    }
+    let arr: Vec<serde_json::Value> = res
+        .json()
+        .await
+        .map_err(|e| format!("invalid GitHub branches JSON: {e}"))?;
+    let branches: Vec<String> = arr
+        .into_iter()
+        .filter_map(|item| {
+            item.get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    Ok(branches)
+}
+
 impl DeploymentReporter for GitHubReporter {
     async fn create_deployment(
         &self,

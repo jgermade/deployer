@@ -2530,3 +2530,167 @@ async fn spa_routes_serve_index_without_404() {
         );
     }
 }
+
+#[tokio::test]
+async fn github_app_manifest_connect_install_and_disconnect_lifecycle() {
+    use axum::routing::post;
+    use axum::{Json, Router};
+
+    // Local mock GitHub API server for manifest conversion.
+    let mock_gh = Router::new().route(
+        "/app-manifests/{code}/conversions",
+        post(|| async {
+            Json(json!({
+                "id": 99123,
+                "slug": "deployer-demo",
+                "name": "Deployer (demo)",
+                "html_url": "https://github.com/apps/deployer-demo",
+                "pem": "-----BEGIN RSA PRIVATE KEY-----\nMIIBAg==\n-----END RSA PRIVATE KEY-----\n",
+                "webhook_secret": "whsec_manifest_secret_123",
+                "owner": { "login": "octocat" }
+            }))
+        }),
+    );
+    let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock github");
+    let mock_addr = mock_listener.local_addr().expect("mock addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(mock_listener, mock_gh).await;
+    });
+    let mock_api_base = format!("http://{mock_addr}");
+
+    let h = start_admin(0).await;
+    let (owner_cookie, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
+
+    // 1. Start manifest flow.
+    let manifest_res = h
+        .http
+        .post(format!("{}/api/admin/integrations/github/manifest", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({ "org": "my-org", "api_base": mock_api_base }))
+        .send()
+        .await
+        .expect("manifest post");
+    assert_eq!(manifest_res.status(), StatusCode::OK);
+    let manifest_body: Value = manifest_res.json().await.expect("manifest json");
+    let action_url = manifest_body["action_url"].as_str().expect("action_url");
+    let state = manifest_body["state"].as_str().expect("state");
+    assert!(
+        action_url.starts_with("https://github.com/organizations/my-org/settings/apps/new?state="),
+        "unexpected action_url: {action_url}"
+    );
+    let manifest_json: Value =
+        serde_json::from_str(manifest_body["manifest"].as_str().expect("manifest str"))
+            .expect("valid manifest json");
+    assert_eq!(
+        manifest_json["default_events"],
+        json!(["push", "release", "deployment"])
+    );
+
+    // 2. Callback with invalid state is rejected safely.
+    let bad_cb = h
+        .http
+        .get(format!(
+            "{}/admin/github/callback?code=tempcode123&state=wrongstate",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("bad callback");
+    assert_eq!(bad_cb.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        bad_cb
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .expect("location header"),
+        "/integrations?github_error=invalid_state"
+    );
+
+    // 3. Callback with valid state exchanges code and redirects to GitHub App install URL.
+    let ok_cb = h
+        .http
+        .get(format!(
+            "{}/admin/github/callback?code=tempcode123&state={state}",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("ok callback");
+    assert_eq!(ok_cb.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        ok_cb
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .expect("location header"),
+        "https://github.com/apps/deployer-demo/installations/new"
+    );
+
+    // 4. Install callback records installation_id and redirects back to /integrations.
+    let inst_cb = h
+        .http
+        .get(format!(
+            "{}/admin/github/install-callback?installation_id=4242&setup_action=install",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("install callback");
+    assert_eq!(inst_cb.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        inst_cb
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .expect("location header"),
+        "/integrations?github=connected"
+    );
+
+    // 5. Integrations GET reports connected GitHub App with redacted secrets.
+    let integ: Value = h
+        .http
+        .get(format!("{}/api/admin/integrations", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("get integrations")
+        .json()
+        .await
+        .expect("integrations json");
+    assert_eq!(integ["github"]["connected"], true);
+    assert_eq!(integ["github"]["app_id"], 99123);
+    assert_eq!(integ["github"]["installation_id"], 4242);
+    assert_eq!(integ["github"]["app_slug"], "deployer-demo");
+    assert_eq!(integ["github"]["has_private_key"], true);
+    assert_eq!(integ["github"]["has_webhook_secret"], true);
+
+    // 6. Disconnect clears GitHub App integration cleanly.
+    let disc = h
+        .http
+        .post(format!(
+            "{}/api/admin/integrations/github/disconnect",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .send()
+        .await
+        .expect("disconnect");
+    assert_eq!(disc.status(), StatusCode::OK);
+
+    let repos_after: Value = h
+        .http
+        .get(format!("{}/api/admin/integrations/github/repos", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("repos after disconnect")
+        .json()
+        .await
+        .expect("repos json");
+    assert_eq!(repos_after["connected"], false);
+    assert_eq!(repos_after["repos"], json!([]));
+}

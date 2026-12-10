@@ -58,7 +58,7 @@ const DASHBOARD_DENIAL_LIMIT: u32 = 30;
 const MAX_PASSKEY_NAME_LEN: usize = 64;
 
 const CSP_HEADER: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
-                          connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+                          connect-src 'self'; form-action 'self' https://github.com; frame-ancestors 'none'; base-uri 'none'";
 
 /// Runtime state for the admin panel (only constructed when `config.admin` is `Some`).
 pub(crate) struct AdminState {

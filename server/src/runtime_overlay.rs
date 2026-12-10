@@ -399,13 +399,18 @@ fn convert_managed_project(
     for t in &trigger_list {
         let kind = t.get("kind").and_then(Value::as_str).unwrap_or("");
         match kind {
-            "oidc" => {
+            "oidc" | "github_oidc" | "gitlab_oidc" => {
+                let default_issuer = if kind == "gitlab_oidc" {
+                    "gitlab"
+                } else {
+                    "github"
+                };
                 let issuer_raw = t
                     .get("issuer")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("github");
+                    .unwrap_or(default_issuer);
                 let sub = t
                     .get("sub")
                     .and_then(Value::as_str)
@@ -431,7 +436,7 @@ fn convert_managed_project(
                     });
                 }
             }
-            "github_release" | "github_deployment" => {
+            "github_release" | "github_tag" | "github_branch" | "github_deployment" => {
                 if let Some(repo) = t
                     .get("github_repo")
                     .and_then(Value::as_str)
@@ -452,12 +457,24 @@ fn convert_managed_project(
                             .collect()
                     })
                     .unwrap_or_default();
-                let ref_pattern = t
+                let raw_pattern = t
                     .get("ref_pattern")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .and_then(|p| VersionPattern::try_from(p.to_owned()).ok());
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        if kind == "github_branch" {
+                            t.get("branch")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(|b| format!("^{}$", escape_regex_literal(b)))
+                        } else {
+                            None
+                        }
+                    });
+                let ref_pattern = raw_pattern.and_then(|p| VersionPattern::try_from(p).ok());
                 gh_rules.push(GitHubDeploymentRule {
                     creators,
                     ref_pattern,
@@ -568,6 +585,20 @@ fn extract_deliveries(val: &Value) -> Vec<(String, String)> {
                 out.push((env.trim().to_owned(), tgt.trim().to_owned()));
             }
         }
+    }
+    out
+}
+
+fn escape_regex_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    for ch in s.chars() {
+        if matches!(
+            ch,
+            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
+        ) {
+            out.push('\\');
+        }
+        out.push(ch);
     }
     out
 }
