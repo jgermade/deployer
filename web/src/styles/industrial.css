@@ -1180,6 +1180,10 @@ dialog.modal-dialog[open]::backdrop {
   margin-bottom: 0.9rem;
 }
 
+.provider-pills-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .provider-pill {
   background: var(--surface);
   color: var(--muted);

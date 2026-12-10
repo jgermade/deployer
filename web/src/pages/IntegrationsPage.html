@@ -22,6 +22,7 @@
   let glOAuthApps = [];
   let glWebhookUrl = "";
   let glOAuthCallbackUrl = "";
+  let glAuthMode = "oauth";
   let glName = "GitLab.com";
   let glBaseUrl = "https://gitlab.com";
   let glClientId = "";
@@ -190,6 +191,9 @@
       busy = false;
     }
   };
+
+  const submitGitlabConnection = () =>
+    glAuthMode === "oauth" ? connectGitlabOAuth() : saveGitlab();
 
   const deleteGitlab = async (id) => {
     busy = true;
@@ -552,65 +556,78 @@
       </div>
 
       <div class="stage-add-box mb-1">
-        <h3>{{ glOAuthApps.length > 0 ? "Register another GitLab OAuth App (self-hosted or new instance)" : "Connect with GitLab (OAuth 2.0)" }}</h3>
-        <p class="muted">
-          Authorize Deployer via GitLab OAuth 2.0 (works with <strong>gitlab.com</strong> and self-hosted GitLab).
-          Create a confidential GitLab OAuth Application once (<a class="link" :href="glAppsUrl" target="_blank" rel="noopener">open GitLab Applications ↗</a>)
-          with scopes <code>api</code> + <code>read_api</code> and Redirect URI:
-          <code class="mono">{{ glOAuthCallbackUrl || "/admin/gitlab/callback" }}</code>.
-          Credentials are saved automatically so subsequent accounts connect in 1 click.
-        </p>
-        <form @submit.prevent="connectGitlabOAuth">
+        <h3>{{ glConnections.length > 0 ? "Connect another GitLab account or instance" : "Connect GitLab" }}</h3>
+        <form @submit.prevent="submitGitlabConnection">
           <div class="form-row">
             <div>
-              <label for="gl-oauth-name">Connection name</label>
-              <input id="gl-oauth-name" type="text" placeholder="GitLab.com" :value="glName" @input="glName = $event.target.value" />
+              <label for="gl-name">Connection name</label>
+              <input id="gl-name" type="text" required placeholder="GitLab.com" :value="glName" @input="glName = $event.target.value" />
             </div>
             <div>
-              <label for="gl-oauth-base">GitLab Base URL</label>
-              <input id="gl-oauth-base" type="text" placeholder="https://gitlab.com" :value="glBaseUrl" @input="glBaseUrl = $event.target.value" />
+              <label for="gl-base">GitLab Base URL</label>
+              <input id="gl-base" type="text" required placeholder="https://gitlab.com" :value="glBaseUrl" @input="glBaseUrl = $event.target.value" />
             </div>
           </div>
-          <div class="form-row">
-            <div>
-              <label for="gl-client-id">Application ID</label>
-              <input id="gl-client-id" type="text" required placeholder="GitLab OAuth Application ID" :value="glClientId" @input="glClientId = $event.target.value" />
-            </div>
-            <div>
-              <label for="gl-client-secret">Application Secret</label>
-              <input id="gl-client-secret" type="password" required placeholder="gloas-..." :value="glClientSecret" @input="glClientSecret = $event.target.value" />
-            </div>
-          </div>
-          <button type="submit" :disabled="busy">
-            {{ busy ? "Redirecting to GitLab…" : "Save & Connect with GitLab →" }}
-          </button>
-        </form>
-      </div>
 
-      <details>
-        <summary class="mono">Or connect with a Personal / Group / Project Access Token</summary>
-        <div class="mt-1">
-          <p class="muted">
-            Prefer a token without creating an OAuth App?
-            <a class="link" :href="glPatUrl" target="_blank" rel="noopener">Create a pre-filled token on GitLab ↗</a>
-            (scopes <code>api</code> + <code>read_api</code>). Inbound webhook endpoint:
-            <code class="mono">{{ glWebhookUrl || "/v1/webhooks/gitlab" }}</code>.
-          </p>
-          <form @submit.prevent="saveGitlab">
+          <label>Connection type</label>
+          <div class="provider-pills provider-pills-2">
+            <button type="button" class="provider-pill" :class.active="glAuthMode === 'oauth'" @click="glAuthMode = 'oauth'">
+              OAuth 2.0 Application
+            </button>
+            <button type="button" class="provider-pill" :class.active="glAuthMode === 'token'" @click="glAuthMode = 'token'">
+              Access Token (PAT / Group / Project)
+            </button>
+          </div>
+
+          <div :if="glAuthMode === 'oauth'">
+            <div class="stage-item mb-1">
+              <div class="stage-item-meta">
+                <div class="stage-item-title">
+                  1. Create a GitLab OAuth Application once:
+                  <a class="link" :href="glAppsUrl" target="_blank" rel="noopener">Open GitLab Applications ↗</a>
+                </div>
+                <div class="stage-item-sub">
+                  Redirect URI: <code>{{ glOAuthCallbackUrl || "/admin/gitlab/callback" }}</code>
+                </div>
+                <div class="stage-item-sub">
+                  Confidential: <code>Enabled (✓)</code> · Scopes: <code>api</code>, <code>read_api</code>
+                </div>
+                <div class="stage-item-sub">
+                  2. Paste the generated Application ID &amp; Secret below (saved automatically for 1-click reconnects).
+                </div>
+              </div>
+            </div>
             <div class="form-row">
               <div>
-                <label for="gl-name">Connection name</label>
-                <input id="gl-name" type="text" required placeholder="GitLab.com" :value="glName" @input="glName = $event.target.value" />
+                <label for="gl-client-id">Application ID</label>
+                <input id="gl-client-id" type="text" required placeholder="GitLab OAuth Application ID" :value="glClientId" @input="glClientId = $event.target.value" />
               </div>
               <div>
-                <label for="gl-base">GitLab Base URL</label>
-                <input id="gl-base" type="text" placeholder="https://gitlab.com" :value="glBaseUrl" @input="glBaseUrl = $event.target.value" />
+                <label for="gl-client-secret">Application Secret</label>
+                <input id="gl-client-secret" type="password" required placeholder="gloas-..." :value="glClientSecret" @input="glClientSecret = $event.target.value" />
+              </div>
+            </div>
+            <button type="submit" :disabled="busy">
+              {{ busy ? "Redirecting to GitLab…" : "Save & Connect with GitLab →" }}
+            </button>
+          </div>
+
+          <div :else>
+            <div class="stage-item mb-1">
+              <div class="stage-item-meta">
+                <div class="stage-item-title">
+                  Generate a token on GitLab:
+                  <a class="link" :href="glPatUrl" target="_blank" rel="noopener">Create a pre-filled token ↗</a>
+                </div>
+                <div class="stage-item-sub">
+                  Scopes: <code>api</code>, <code>read_api</code> · Inbound webhook URL: <code>{{ glWebhookUrl || "/v1/webhooks/gitlab" }}</code>
+                </div>
               </div>
             </div>
             <div class="form-row">
               <div>
                 <label for="gl-token">Access Token (<code>glpat-...</code>)</label>
-                <input id="gl-token" type="password" placeholder="glpat-..." :value="glToken" @input="glToken = $event.target.value" />
+                <input id="gl-token" type="password" required placeholder="glpat-..." :value="glToken" @input="glToken = $event.target.value" />
               </div>
               <div>
                 <label for="gl-secret">Webhook Secret Token (leave blank to auto-generate)</label>
@@ -620,9 +637,9 @@
             <button type="submit" :disabled="busy">
               {{ busy ? "Saving…" : "Save GitLab Token Connection" }}
             </button>
-          </form>
-        </div>
-      </details>
+          </div>
+        </form>
+      </div>
     </div>
 
     <div :elseif="activeTab === 'notifications'">
