@@ -1,0 +1,56 @@
+<script :setup>
+  const [{ store, logout }, fmt, PasskeysPage] = await $importAll([
+    "../lib/api.js",
+    "../lib/format.js",
+    "./PasskeysPage.html",
+  ]);
+
+  let busy = false;
+
+  $: email = store.user ? store.user.email : "";
+  $: role = store.user ? store.user.role : "";
+  $: initial = email ? email.charAt(0) : "?";
+  $: roleSummary =
+    role === "owner"
+      ? "Full control: settings, integrations, users and deploys."
+      : role === "admin"
+        ? "Operates deploys and manages members."
+        : "Read-only access to deploys and the audit log.";
+
+  const signOut = async () => {
+    busy = true;
+    try {
+      await logout();
+    } finally {
+      busy = false;
+    }
+  };
+</script>
+
+<main class="wrap view-enter">
+  <header class="page-header">
+    <div>
+      <div class="kicker">Account</div>
+      <h1>Your account</h1>
+      <p class="lede">Your identity, role and sign-in credentials.</p>
+    </div>
+  </header>
+
+  <div class="card">
+    <div class="profile">
+      <span class="avatar lg" aria-hidden="true">{{ initial }}</span>
+      <div class="profile-main">
+        <div class="profile-email">{{ email }}</div>
+        <div class="row-actions mt-1">
+          <span :class="fmt.roleBadgeClass(role)">{{ role }}</span>
+          <span class="muted">{{ roleSummary }}</span>
+        </div>
+      </div>
+      <button type="button" class="btn secondary" :disabled="busy" @click="signOut">
+        {{ busy ? "Signing out…" : "Sign out" }}
+      </button>
+    </div>
+  </div>
+
+  <PasskeysPage />
+</main>

@@ -1,5 +1,5 @@
 <script :setup>
-  const { apiGet, apiPost, notify } = await $importAll(["../lib/api.js"]).then(
+  const { apiGet, apiPost, notify, confirmAction } = await $importAll(["../lib/api.js"]).then(
     ([m]) => m,
   );
 
@@ -151,6 +151,7 @@
   };
 
   const deleteGitlabOAuthApp = async (baseUrl) => {
+    if (!(await confirmAction({ title: `Remove the OAuth app for ${baseUrl}?`, body: "New GitLab connections through this instance will need a new OAuth app.", confirmLabel: "Remove" }))) return;
     busy = true;
     try {
       const res = await apiPost("/api/admin/integrations/gitlab/oauth/delete", {
@@ -196,6 +197,7 @@
     glAuthMode === "oauth" ? connectGitlabOAuth() : saveGitlab();
 
   const deleteGitlab = async (id) => {
+    if (!(await confirmAction({ title: "Disconnect this GitLab connection?", body: "GitLab triggers that use it stop working.", confirmLabel: "Disconnect" }))) return;
     busy = true;
     try {
       const res = await apiPost(
@@ -235,6 +237,7 @@
   };
 
   const disconnectGithub = async (appId) => {
+    if (!(await confirmAction({ title: "Remove this GitHub App?", body: "GitHub triggers and repository lists that use it stop working.", confirmLabel: "Remove app" }))) return;
     busy = true;
     try {
       const res = await apiPost("/api/admin/integrations/github/disconnect", {
@@ -301,6 +304,7 @@
   };
 
   const removeNotification = async (idx) => {
+    if (!(await confirmAction({ title: "Remove this notification channel?", body: "Deploy results will no longer be sent to it.", confirmLabel: "Remove" }))) return;
     try {
       const updated = notifications.filter((_, i) => i !== idx);
       await apiPost("/api/admin/integrations/notifications", {
@@ -339,6 +343,7 @@
   };
 
   const removeRegistry = async (host) => {
+    if (!(await confirmAction({ title: `Remove credentials for ${host}?`, body: "Fetches from this private registry will fail.", confirmLabel: "Remove" }))) return;
     try {
       const updated = registries.filter((r) => r.host !== host);
       await apiPost("/api/admin/integrations/registries", {
@@ -373,6 +378,7 @@
   };
 
   const removeWebhook = async (project, env) => {
+    if (!(await confirmAction({ title: `Revoke the webhook for ${project} / ${env}?`, body: "Calls signed with its secret are rejected from now on.", confirmLabel: "Revoke webhook" }))) return;
     try {
       const res = await apiPost(
         `/api/admin/webhooks/${encodeURIComponent(project)}/${encodeURIComponent(env)}/delete`,
@@ -388,28 +394,32 @@
 </script>
 
 <main class="wrap view-enter">
-  <div class="kicker">External Connectors // Owner Managed</div>
-  <h1>Integrations</h1>
-  <p class="muted">
-    Connect GitHub App deployments &amp; webhooks, outbound Slack/Webhook alerts, private OCI registries, and signed inbound webhook triggers. Secrets are write-only and every change is audited.
-  </p>
+  <header class="page-header">
+    <div>
+      <div class="kicker">Connectors</div>
+      <h1>Integrations</h1>
+      <p class="lede">
+        GitHub and GitLab connections, outbound notifications, private OCI registries and signed inbound webhooks. Secrets are write-only and every change is audited.
+      </p>
+    </div>
+  </header>
 
   <div class="card">
     <div class="tabs" role="tablist">
       <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'github'" @click="selectTab('github')">
-        <span>01 // GitHub Apps ({{ ghApps.length }})</span>
+        <span>GitHub Apps</span><span class="count">{{ ghApps.length }}</span>
       </button>
       <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'gitlab'" @click="selectTab('gitlab')">
-        <span>02 // GitLab ({{ glConnections.length }})</span>
+        <span>GitLab</span><span class="count">{{ glConnections.length }}</span>
       </button>
       <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'notifications'" @click="selectTab('notifications')">
-        <span>03 // Notifications ({{ notifications.length }})</span>
+        <span>Notifications</span><span class="count">{{ notifications.length }}</span>
       </button>
       <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'registries'" @click="selectTab('registries')">
-        <span>04 // Registries ({{ registries.length }})</span>
+        <span>Registries</span><span class="count">{{ registries.length }}</span>
       </button>
       <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'webhooks'" @click="selectTab('webhooks')">
-        <span>05 // Inbound Webhooks ({{ webhooks.length }})</span>
+        <span>Inbound webhooks</span><span class="count">{{ webhooks.length }}</span>
       </button>
     </div>
 
@@ -435,7 +445,7 @@
             <a class="btn sm" :elseif="!g.connected && g.install_url" :href="g.install_url">
               Finish install →
             </a>
-            <button type="button" class="danger sm" :disabled="busy" @click="disconnectGithub(g.app_id)">
+            <button type="button" class="btn danger sm" :disabled="busy" @click="disconnectGithub(g.app_id)">
               Disconnect
             </button>
           </div>
@@ -456,7 +466,7 @@
             <input id="gh-org" type="text" placeholder="my-org" :value="ghOrg" @input="ghOrg = $event.target.value" />
           </div>
         </div>
-        <button type="button" :disabled="busy" @click="connectGithubManifest">
+        <button class="btn" type="button" :disabled="busy" @click="connectGithubManifest">
           {{ busy ? "Redirecting to GitHub…" : "Connect with GitHub →" }}
         </button>
       </div>
@@ -492,7 +502,7 @@
               <input id="gh-sec" type="password" :value="ghWebhookSecret" @input="ghWebhookSecret = $event.target.value" />
             </div>
           </div>
-          <button type="submit" :disabled="busy">
+          <button class="btn" type="submit" :disabled="busy">
             {{ busy ? "Saving…" : "Save GitHub App" }}
           </button>
         </form>
@@ -516,7 +526,7 @@
             </div>
           </div>
           <div class="row-actions">
-            <button type="button" class="danger sm" :disabled="busy" @click="deleteGitlab(gl.id)">
+            <button type="button" class="btn danger sm" :disabled="busy" @click="deleteGitlab(gl.id)">
               Disconnect
             </button>
           </div>
@@ -544,10 +554,10 @@
               <div class="stage-item-sub">Application ID: {{ oa.client_id }}</div>
             </div>
             <div class="row-actions">
-              <button type="button" class="sm" :disabled="busy" @click="connectGitlabOAuthQuick(oa.base_url)">
+              <button type="button" class="btn sm" :disabled="busy" @click="connectGitlabOAuthQuick(oa.base_url)">
                 {{ busy ? "Redirecting…" : "Connect with GitLab →" }}
               </button>
-              <button type="button" class="danger sm" :disabled="busy" @click="deleteGitlabOAuthApp(oa.base_url)">
+              <button type="button" class="btn danger sm" :disabled="busy" @click="deleteGitlabOAuthApp(oa.base_url)">
                 Remove app
               </button>
             </div>
@@ -607,7 +617,7 @@
                 <input id="gl-client-secret" type="password" required placeholder="gloas-..." :value="glClientSecret" @input="glClientSecret = $event.target.value" />
               </div>
             </div>
-            <button type="submit" :disabled="busy">
+            <button class="btn" type="submit" :disabled="busy">
               {{ busy ? "Redirecting to GitLab…" : "Save & Connect with GitLab →" }}
             </button>
           </div>
@@ -634,7 +644,7 @@
                 <input id="gl-secret" type="password" :value="glSecret" @input="glSecret = $event.target.value" />
               </div>
             </div>
-            <button type="submit" :disabled="busy">
+            <button class="btn" type="submit" :disabled="busy">
               {{ busy ? "Saving…" : "Save GitLab Token Connection" }}
             </button>
           </div>
@@ -668,7 +678,7 @@
             <input id="n-sec" type="password" :value="nSecret" @input="nSecret = $event.target.value" />
           </div>
         </div>
-        <button type="submit" :disabled="busy">Add channel</button>
+        <button class="btn" type="submit" :disabled="busy">Add channel</button>
       </form>
 
       <div class="table-wrap">
@@ -685,7 +695,7 @@
               <td><span class="badge admin">{{ n.kind }}</span></td>
               <td class="mono muted">{{ n.url }}</td>
               <td><span :class="n.has_secret ? 'badge ok' : 'badge muted'">{{ n.has_secret ? 'Signed' : 'Unsigned' }}</span></td>
-              <td><button type="button" class="danger sm" @click="removeNotification(idx)">Remove</button></td>
+              <td><button type="button" class="btn danger sm" @click="removeNotification(idx)">Remove</button></td>
             </tr>
           </tbody>
         </table>
@@ -708,7 +718,7 @@
             <input id="r-pass" type="password" :value="rPass" @input="rPass = $event.target.value" />
           </div>
         </div>
-        <button type="submit" :disabled="busy">Save registry</button>
+        <button class="btn" type="submit" :disabled="busy">Save registry</button>
       </form>
 
       <div class="table-wrap">
@@ -724,7 +734,7 @@
               <td class="mono"><strong>{{ r.host }}</strong></td>
               <td class="mono">{{ r.username }}</td>
               <td><span :class="r.has_password ? 'badge ok' : 'badge muted'">{{ r.has_password ? 'Stored' : 'Empty' }}</span></td>
-              <td><button type="button" class="danger sm" @click="removeRegistry(r.host)">Remove</button></td>
+              <td><button type="button" class="btn danger sm" @click="removeRegistry(r.host)">Remove</button></td>
             </tr>
           </tbody>
         </table>
@@ -750,7 +760,7 @@
             <input id="wh-s" type="password" :value="whSecret" @input="whSecret = $event.target.value" />
           </div>
         </div>
-        <button type="submit" :disabled="busy">Create / rotate webhook trigger</button>
+        <button class="btn" type="submit" :disabled="busy">Create / rotate webhook trigger</button>
       </form>
 
       <div class="flash ok" :if="lastCreatedWebhook">
@@ -770,7 +780,7 @@
             <tr :each="w in webhooks">
               <td class="mono"><strong>{{ w.endpoint }}</strong></td>
               <td><span class="badge ok">HMAC-SHA256</span></td>
-              <td><button type="button" class="danger sm" @click="removeWebhook(w.project, w.environment)">Revoke</button></td>
+              <td><button type="button" class="btn danger sm" @click="removeWebhook(w.project, w.environment)">Revoke</button></td>
             </tr>
           </tbody>
         </table>

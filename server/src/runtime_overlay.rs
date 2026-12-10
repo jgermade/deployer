@@ -509,7 +509,15 @@ fn convert_managed_project(
                             None
                         }
                     });
-                let ref_pattern = raw_pattern.and_then(|p| VersionPattern::try_from(p).ok());
+                // Fail closed: a pattern that does not compile drops the rule
+                // instead of leaving it without a ref filter.
+                let ref_pattern = match raw_pattern.map(VersionPattern::try_from).transpose() {
+                    Ok(p) => p,
+                    Err(e) => {
+                        tracing::warn!(project = %rec.name, error = %e, "skipping GitHub trigger with invalid ref_pattern");
+                        continue;
+                    }
+                };
                 gh_rules.push(GitHubDeploymentRule {
                     creators,
                     ref_pattern,
@@ -699,7 +707,14 @@ fn extract_gitlab_triggers(
                     None
                 }
             });
-        let ref_pattern = raw_pattern.and_then(|p| VersionPattern::try_from(p).ok());
+        // Fail closed: an invalid pattern must not turn into "any ref".
+        let ref_pattern = match raw_pattern.map(VersionPattern::try_from).transpose() {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(deploy = %deploy_name, error = %e, "skipping GitLab trigger with invalid ref_pattern");
+                continue;
+            }
+        };
         out.push(crate::gitlab::GitLabTriggerRule {
             deploy_name: deploy_name.to_owned(),
             environment: default_env.to_owned(),
@@ -709,4 +724,119 @@ fn extract_gitlab_triggers(
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const BASE: &str = r#"
+server:
+  listen: 127.0.0.1:0
+  database: /unused.db
+  cosign_binary: /usr/local/bin/cosign
+issuers:
+  github:
+    url: https://token.actions.githubusercontent.com
+projects:
+  yaml-app:
+    artifact:
+      image: ghcr.io/acme/yaml-app
+      version_pattern: '^v\d+$'
+      cosign:
+        identity: https://github.com/acme/yaml-app/.github/workflows/build.yml@refs/heads/main
+        issuer: https://token.actions.githubusercontent.com
+    environments:
+      production:
+        allow:
+          - issuer: github
+            audience: aud
+            claims:
+              sub: repo:acme/yaml-app:environment:production
+        target:
+          type: script
+          command: [/usr/local/bin/deploy, production]
+"#;
+
+    fn script_target() -> Target {
+        serde_json::from_value(json!({
+            "type": "script",
+            "command": ["/usr/local/bin/deploy", "production"]
+        }))
+        .expect("script target")
+    }
+
+    fn project(config: Value) -> ManagedProjectRecord {
+        ManagedProjectRecord {
+            name: "web-api".to_owned(),
+            config_json: config.to_string(),
+            updated_at: 0,
+            updated_by: "ops@example.com".to_owned(),
+        }
+    }
+
+    fn github_rules(trigger: Value) -> Vec<GitHubDeploymentRule> {
+        let cfg = Config::from_yaml(BASE).expect("config");
+        let targets = HashMap::from([("runner".to_owned(), script_target())]);
+        let rec = project(json!({
+            "triggers": [trigger],
+            "fetches": [{ "source": "oci", "image": "ghcr.io/acme/web-api" }],
+            "deliveries": [{ "environment": "production", "target": "runner" }]
+        }));
+        let (_, project) =
+            convert_managed_project(&rec, &cfg, &targets, "aud").expect("project converts");
+        project
+            .environments
+            .values()
+            .next()
+            .expect("one environment")
+            .allow_github_deployments
+            .clone()
+    }
+
+    #[test]
+    fn github_trigger_with_valid_ref_pattern_keeps_the_filter() {
+        let rules = github_rules(json!({
+            "kind": "github_release",
+            "github_repo": "acme/web-api",
+            "ref_pattern": "^v\\d+\\.\\d+\\.\\d+$"
+        }));
+        assert_eq!(rules.len(), 1);
+        assert!(rules[0].ref_pattern.is_some());
+    }
+
+    #[test]
+    fn github_trigger_with_invalid_ref_pattern_is_dropped_not_widened() {
+        // Look-around is valid in JavaScript but not in Rust's regex crate.
+        for bad in ["^v(?=1)\\d+$", "v\\d+", "^v(\\d+$"] {
+            let rules = github_rules(json!({
+                "kind": "github_release",
+                "github_repo": "acme/web-api",
+                "ref_pattern": bad
+            }));
+            assert!(rules.is_empty(), "{bad} must drop the rule, got {rules:?}");
+        }
+    }
+
+    #[test]
+    fn gitlab_trigger_with_invalid_ref_pattern_is_dropped_not_widened() {
+        let cfg = json!({
+            "triggers": [
+                { "kind": "gitlab_tag", "gitlab_project": "acme/web", "ref_pattern": "^v(?=1)\\d+$" },
+                { "kind": "gitlab_tag", "gitlab_project": "acme/web", "ref_pattern": "^v\\d+$" },
+                { "kind": "gitlab_branch", "gitlab_project": "acme/web", "branch": "main" }
+            ]
+        });
+        let rules = extract_gitlab_triggers("web-api", "production", &cfg);
+        assert_eq!(rules.len(), 2, "only the two valid rules survive");
+        assert!(rules.iter().all(|r| r.ref_pattern.is_some()));
+        let tag = rules
+            .iter()
+            .find(|r| r.kind == "gitlab_tag")
+            .expect("tag rule");
+        let pat = tag.ref_pattern.as_ref().expect("pattern");
+        assert!(pat.is_match("v1"));
+        assert!(!pat.is_match("main"));
+    }
 }

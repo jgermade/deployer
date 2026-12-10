@@ -1,5 +1,5 @@
 <script :setup>
-  const [{ apiGet, apiPost, registerPasskey, notify }, fmt] = await $importAll([
+  const [{ apiGet, apiPost, registerPasskey, notify, confirmAction }, fmt] = await $importAll([
     "../lib/api.js",
     "../lib/format.js",
   ]);
@@ -52,6 +52,7 @@
   };
 
   const deletePasskey = async (id) => {
+    if (!(await confirmAction({ title: "Revoke this passkey?", body: "You will no longer be able to sign in with it.", confirmLabel: "Revoke passkey" }))) return;
     try {
       const res = await apiPost(`/api/admin/passkeys/${id}/delete`);
       notify("ok", res.message || "Passkey deleted.");
@@ -64,15 +65,17 @@
   await load();
 </script>
 
-<main class="wrap view-enter">
-  <div class="kicker">Hardware Credentials // WebAuthn</div>
-  <h1>Passkeys</h1>
-  <p class="muted">
-    Register hardware security keys or platform authenticators (Touch ID, Windows Hello, YubiKey) for passwordless operator sign-in.
+<section class="view-enter" aria-labelledby="passkeys-title">
+  <div class="section-bar">
+    <h2 id="passkeys-title">Passkeys</h2>
+    <span class="mono muted">{{ passkeys.length }} registered</span>
+  </div>
+  <p class="lede">
+    Hardware security keys or platform authenticators (Touch ID, Windows Hello, YubiKey) for passwordless sign-in.
   </p>
 
   <div class="card">
-    <h2>Register new passkey</h2>
+    <h3>Register a passkey</h3>
     <form @submit.prevent="addPasskey">
       <label for="pk-name">Key label</label>
       <input
@@ -83,7 +86,7 @@
         :value="newName"
         @input="newName = $event.target.value"
       />
-      <button type="submit" :disabled="busy">
+      <button class="btn" type="submit" :disabled="busy">
         {{ busy ? "Waiting for authenticator…" : "Register passkey" }}
       </button>
     </form>
@@ -112,8 +115,8 @@
                 :value="editName"
                 @input="editName = $event.target.value"
               />
-              <button type="button" class="sm" @click="saveRename(pk.id)">Save</button>
-              <button type="button" class="secondary sm" @click="editingId = null">Cancel</button>
+              <button type="button" class="btn sm" @click="saveRename(pk.id)">Save</button>
+              <button type="button" class="btn secondary sm" @click="editingId = null">Cancel</button>
             </div>
             <strong :else>{{ pk.name }}</strong>
           </td>
@@ -123,13 +126,13 @@
             <div class="row-actions">
               <button
                 type="button"
-                class="secondary sm"
+                class="btn secondary sm"
                 :if="editingId !== pk.id"
                 @click="startRename(pk)"
               >
                 Rename
               </button>
-              <button type="button" class="danger sm" @click="deletePasskey(pk.id)">
+              <button type="button" class="btn danger sm" @click="deletePasskey(pk.id)">
                 Revoke
               </button>
             </div>
@@ -138,4 +141,4 @@
       </tbody>
     </table>
   </div>
-</main>
+</section>

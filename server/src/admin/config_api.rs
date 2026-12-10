@@ -22,6 +22,7 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
+use deployer_config::{Name, VersionPattern};
 use deployer_policy::AdminAction;
 use deployer_store::{
     AuditFilter, ManagedProjectRecord, ManagedTargetRecord, NewAuditEntry, SshKeyRecord,
@@ -50,6 +51,7 @@ const GITHUB_MANIFEST_STATE_TTL_SECS: i64 = 900;
 pub(super) fn router<B: Backends>() -> Router<Arc<App<B>>> {
     Router::new()
         .route("/api/admin/audit", get(audit_list::<B>))
+        .route("/api/admin/patterns/check", post(patterns_check::<B>))
         .route("/api/admin/ssh-keys", get(ssh_keys_list::<B>))
         .route("/api/admin/ssh-keys/generate", post(ssh_keys_generate::<B>))
         .route(
@@ -2621,6 +2623,94 @@ struct UpsertProjectBody {
     config: serde_json::Value,
 }
 
+/// Checks a ref / version pattern exactly as the runtime compiles it
+/// (`VersionPattern`: anchored with `^…$`, Rust `regex` syntax).
+fn check_pattern(pattern: &str) -> Result<(), String> {
+    VersionPattern::try_from(pattern.to_owned()).map(|_| ())
+}
+
+/// Validates the parts of a UI-managed deploy config that the runtime would
+/// otherwise drop or (for trigger ref patterns) silently widen. Returns a
+/// message suitable for the operator.
+fn validate_project_config(config: &serde_json::Value) -> Result<(), String> {
+    let non_empty_str = |v: Option<&serde_json::Value>| {
+        v.and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let env_ok = |env: &str, what: &str| {
+        Name::try_from(env.to_owned()).map(|_| ()).map_err(|_| {
+            format!(
+                "{what} {env:?} must be lowercase letters, digits and inner '-' (e.g. production)."
+            )
+        })
+    };
+
+    if let Some(env) = non_empty_str(config.get("default_environment")) {
+        env_ok(&env, "Environment")?;
+    }
+    if let Some(p) = non_empty_str(config.get("version_pattern")) {
+        check_pattern(&p).map_err(|e| format!("Fetch: {e}"))?;
+    }
+    if let Some(fetches) = config.get("fetches").and_then(serde_json::Value::as_array) {
+        for (i, f) in fetches.iter().enumerate() {
+            if let Some(p) = non_empty_str(f.get("version_pattern")) {
+                check_pattern(&p).map_err(|e| format!("Fetch {}: {e}", i + 1))?;
+            }
+        }
+    }
+    if let Some(triggers) = config.get("triggers").and_then(serde_json::Value::as_array) {
+        for (i, t) in triggers.iter().enumerate() {
+            if let Some(p) = non_empty_str(t.get("ref_pattern")) {
+                check_pattern(&p).map_err(|e| format!("Trigger {}: {e}", i + 1))?;
+            }
+        }
+    }
+    if let Some(deliveries) = config
+        .get("deliveries")
+        .and_then(serde_json::Value::as_array)
+    {
+        for d in deliveries {
+            if let Some(env) = non_empty_str(d.get("environment")) {
+                env_ok(&env, "Delivery environment")?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct PatternCheckBody {
+    pattern: String,
+}
+
+/// Lets the UI validate a pattern with the server's regex engine while the
+/// operator types, instead of the browser's (which accepts look-around etc.).
+async fn patterns_check<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Json(body): Json<PatternCheckBody>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ViewDashboard).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "forbidden"),
+    };
+    if !check_csrf_header(&headers, &auth.session.csrf_token) {
+        return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
+    }
+    if body.pattern.len() > 512 {
+        return json_ok(json!({ "valid": false, "error": "Pattern is too long (max 512)." }));
+    }
+    match check_pattern(body.pattern.trim()) {
+        Ok(()) => json_ok(json!({ "valid": true })),
+        Err(e) => json_ok(json!({ "valid": false, "error": e })),
+    }
+}
+
 async fn projects_list<B: Backends>(
     State(app): State<Arc<App<B>>>,
     headers: HeaderMap,
@@ -2705,6 +2795,15 @@ async fn projects_upsert<B: Backends>(
     }
     if !body.config.is_object() {
         return json_error(StatusCode::BAD_REQUEST, "Project config must be an object.");
+    }
+    if Name::try_from(name.clone()).is_err() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Deploy slug must be lowercase letters and digits, optionally joined by '-' (e.g. web-api).",
+        );
+    }
+    if let Err(msg) = validate_project_config(&body.config) {
+        return json_error(StatusCode::BAD_REQUEST, &msg);
     }
 
     let rec = ManagedProjectRecord {

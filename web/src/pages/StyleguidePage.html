@@ -1,120 +1,250 @@
 <script :setup>
   const { notify } = await $importAll(["../lib/api.js"]).then(([m]) => m);
 
-  let demoTab = "spec";
+  let demoTab = "forms";
   let demoTarget = "ssh";
+  let demoProvider = "github";
+  let demoStep = 2;
+  let demoPattern = "^v\\d+\\.\\d+\\.\\d+$";
+
+  $: demoPatternValid = (() => {
+    try {
+      new RegExp(demoPattern);
+      return true;
+    } catch {
+      return false;
+    }
+  })();
 </script>
 
 <main class="wrap view-enter">
-  <div class="kicker">Design System // High-Contrast Industrial</div>
-  <h1>UI Styleguide</h1>
-  <p class="muted">
-    Live component catalog built with <strong>jq79</strong> and <strong>Vite+</strong> — crisp obsidian/titanium surfaces, electric signal orange, live pulsing beacons, tabs, toasts, and customizable <code>&lt;selectedcontent&gt;</code> selects.
-  </p>
+  <header class="page-header">
+    <div>
+      <div class="kicker">Design system</div>
+      <h1>Styleguide</h1>
+      <p class="lede">
+        Live catalog of the tokens and components in <code>styles/deployer.css</code>. Mobile first:
+        every component is designed at 360px and gains layout from 640px (sm) and 960px (md).
+      </p>
+    </div>
+  </header>
 
+  <div class="section-bar"><h2>Colour</h2></div>
   <div class="card">
-    <h2>Color tokens</h2>
+    <p class="muted">
+      <strong>Brand</strong> is for fills and strokes without text. <strong>Accent</strong> is the text-safe
+      orange (white on accent 5.1:1). All text pairs meet WCAG AA.
+    </p>
     <div class="swatch-grid">
-      <div class="swatch">
-        <div class="swatch-color sw-obsidian"></div>
-        <div class="swatch-info"><strong>Obsidian</strong><br />#0B0D12</div>
-      </div>
-      <div class="swatch">
-        <div class="swatch-color sw-titanium"></div>
-        <div class="swatch-info"><strong>Titanium</strong><br />#F4F5F7</div>
-      </div>
-      <div class="swatch">
-        <div class="swatch-color sw-orange"></div>
-        <div class="swatch-info"><strong>Signal Orange</strong><br />#FF4D00</div>
-      </div>
-      <div class="swatch">
-        <div class="swatch-color sw-emerald"></div>
-        <div class="swatch-info"><strong>Emerald OK</strong><br />#10B981</div>
-      </div>
-      <div class="swatch">
-        <div class="swatch-color sw-cobalt"></div>
-        <div class="swatch-info"><strong>Cobalt Run</strong><br />#3B82F6</div>
-      </div>
-      <div class="swatch">
-        <div class="swatch-color sw-crimson"></div>
-        <div class="swatch-info"><strong>Crimson Fault</strong><br />#EF4444</div>
-      </div>
+      <div class="swatch"><div class="swatch-color sw-fg"></div><div class="swatch-info"><strong>--fg</strong><br />#0f172a</div></div>
+      <div class="swatch"><div class="swatch-color sw-muted"></div><div class="swatch-info"><strong>--muted</strong><br />#64748b</div></div>
+      <div class="swatch"><div class="swatch-color sw-bg"></div><div class="swatch-info"><strong>--bg</strong><br />#f5f7fa</div></div>
+      <div class="swatch"><div class="swatch-color sw-surface"></div><div class="swatch-info"><strong>--surface</strong><br />#ffffff</div></div>
+      <div class="swatch"><div class="swatch-color sw-border-control"></div><div class="swatch-info"><strong>--border-control</strong><br />#8492a6</div></div>
+      <div class="swatch"><div class="swatch-color sw-brand"></div><div class="swatch-info"><strong>--brand</strong><br />#ff5a1f</div></div>
+      <div class="swatch"><div class="swatch-color sw-accent"></div><div class="swatch-info"><strong>--accent</strong><br />#c93c0a</div></div>
+      <div class="swatch"><div class="swatch-color sw-accent-soft"></div><div class="swatch-info"><strong>--accent-soft</strong><br />#fff4ed</div></div>
+      <div class="swatch"><div class="swatch-color sw-ok"></div><div class="swatch-info"><strong>--ok</strong><br />#047857</div></div>
+      <div class="swatch"><div class="swatch-color sw-run"></div><div class="swatch-info"><strong>--run</strong><br />#1d4ed8</div></div>
+      <div class="swatch"><div class="swatch-color sw-warn"></div><div class="swatch-info"><strong>--warn</strong><br />#b45309</div></div>
+      <div class="swatch"><div class="swatch-color sw-err"></div><div class="swatch-info"><strong>--err</strong><br />#b91c1c</div></div>
     </div>
   </div>
 
-  <div class="card">
-    <h2>Buttons, badges &amp; live toasts</h2>
-    <div class="row-actions mb-1">
-      <button type="button" @click="notify('ok', 'Deploy #42 queued on production.')">
-        Primary action
-      </button>
-      <button type="button" class="dark" @click="notify('ok', 'Telemetry synced.')">
-        Obsidian action
-      </button>
-      <button type="button" class="secondary">Secondary</button>
-      <button type="button" class="danger" @click="notify('err', 'Verification failed: digest mismatch.')">
-        Danger action
-      </button>
-      <button type="button" class="sm secondary">Compact</button>
+  <div class="section-bar"><h2>Type, space &amp; shape</h2></div>
+  <div class="sg-grid">
+    <div class="card">
+      <div class="type-sample">
+        <div class="kicker">Kicker · display 12</div>
+        <h1>Heading 1 · display</h1>
+        <h2>Heading 2 · display</h2>
+        <h3>Heading 3 · display</h3>
+        <p>Body copy uses the system sans at 14px. Long copy is capped at 68 characters per line.</p>
+        <p class="muted">Muted copy for secondary information.</p>
+        <p class="mono">Digests, IDs and timestamps: sha256:4b825dc642cb… · #0042 · 2026-12-10 17:38:54Z</p>
+        <label>Form label · display caps</label>
+      </div>
     </div>
+    <div class="card">
+      <ul class="sg-token-list">
+        <li><span>--space-1 · 4px</span><span class="sg-space sg-space-1"></span></li>
+        <li><span>--space-2 · 8px</span><span class="sg-space sg-space-2"></span></li>
+        <li><span>--space-3 · 12px</span><span class="sg-space sg-space-3"></span></li>
+        <li><span>--space-4 · 16px</span><span class="sg-space sg-space-4"></span></li>
+        <li><span>--space-6 · 24px</span><span class="sg-space sg-space-6"></span></li>
+        <li><span>--space-8 · 32px</span><span class="sg-space sg-space-8"></span></li>
+        <li><span>--radius · 8px (controls)</span><span>--radius-lg · 14px (cards)</span></li>
+        <li><span>--control-h · 44px touch</span><span>40px with a fine pointer</span></li>
+        <li><span>Breakpoints</span><span>sm 640 · md 960</span></li>
+      </ul>
+    </div>
+  </div>
 
+  <div class="section-bar"><h2>Buttons &amp; badges</h2></div>
+  <div class="card">
+    <div class="row-actions mb-1">
+      <button type="button" class="btn" @click="notify('ok', 'Deploy #42 queued on production.')">Primary</button>
+      <button type="button" class="btn secondary">Secondary</button>
+      <button type="button" class="btn ghost">Ghost</button>
+      <button type="button" class="btn dark" @click="notify('ok', 'Status refreshed.')">Dark</button>
+      <button type="button" class="btn danger" @click="notify('err', 'Verification failed: digest mismatch.')">Danger</button>
+      <button type="button" class="btn sm secondary">Small</button>
+      <button type="button" class="btn" disabled>Disabled</button>
+      <button type="button" class="icon-btn" aria-label="Close">×</button>
+    </div>
     <div class="row-actions">
       <span class="badge ok"><span class="beacon"></span>Succeeded</span>
       <span class="badge run"><span class="beacon"></span>Running</span>
       <span class="badge queued"><span class="beacon"></span>Queued</span>
       <span class="badge err"><span class="beacon"></span>Failed</span>
       <span class="badge muted"><span class="beacon"></span>Canceled</span>
-      <span class="badge owner">Owner</span>
-      <span class="badge admin">Admin</span>
-      <span class="badge member">Member</span>
+      <span class="badge owner">owner</span>
+      <span class="badge admin">admin</span>
+      <span class="badge member">member</span>
+      <span class="badge accent">accent</span>
     </div>
   </div>
 
+  <div class="section-bar"><h2>Tabs, forms &amp; selection</h2></div>
   <div class="card">
-    <div class="tabs">
-      <button
-        type="button"
-        class="tab-btn"
-        :class.active="demoTab === 'spec'"
-        @click="demoTab = 'spec'"
-      >
-        <span>01 // Tabs &amp; &lt;selectedcontent&gt;</span>
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" class="tab-btn" :class.active="demoTab === 'forms'" :aria-selected="demoTab === 'forms'" @click="demoTab = 'forms'">
+        <span>Forms</span>
       </button>
-      <button
-        type="button"
-        class="tab-btn"
-        :class.active="demoTab === 'stages'"
-        @click="demoTab = 'stages'"
-      >
-        <span>02 // Pipeline Stages</span>
+      <button type="button" role="tab" class="tab-btn" :class.active="demoTab === 'cards'" :aria-selected="demoTab === 'cards'" @click="demoTab = 'cards'">
+        <span>Provider cards</span><span class="count">4</span>
+      </button>
+      <button type="button" role="tab" class="tab-btn" :class.active="demoTab === 'feedback'" :aria-selected="demoTab === 'feedback'" @click="demoTab = 'feedback'">
+        <span>Feedback</span>
       </button>
     </div>
 
-    <div :if="demoTab === 'spec'">
-      <label for="sg-select">Deploy target (customizable &lt;selectedcontent&gt;)</label>
-      <select
-        id="sg-select"
-        class="cselect"
-        :value="demoTarget"
-        @change="demoTarget = $event.target.value"
-      >
-        <button type="button"><selectedcontent></selectedcontent></button>
-        <option value="ssh">SSH — pinned authorized_keys command</option>
-        <option value="compose">Docker Compose — digest-pinned pull/up</option>
-        <option value="s3">AWS S3 + CloudFront — OCI static sync</option>
-        <option value="kubernetes">Kubernetes — kubectl set image</option>
-        <option value="helm">Helm — atomic digest-pinned upgrade</option>
-      </select>
-      <p class="mono muted">Selected target: <strong>{{ demoTarget }}</strong></p>
+    <div :if="demoTab === 'forms'">
+      <div class="form-row">
+        <div>
+          <label for="sg-slug">Text input</label>
+          <input id="sg-slug" type="text" placeholder="web-api" />
+        </div>
+        <div>
+          <label for="sg-select">Select</label>
+          <select id="sg-select" class="cselect" :value="demoTarget" @change="demoTarget = $event.target.value">
+            <button type="button"><selectedcontent></selectedcontent></button>
+            <option value="ssh">SSH — pinned authorized_keys command</option>
+            <option value="compose">Docker Compose — digest-pinned pull/up</option>
+            <option value="kubernetes">Kubernetes — kubectl set image</option>
+            <option value="helm">Helm — atomic digest-pinned upgrade</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div>
+          <label for="sg-pattern">Monospace input with validation</label>
+          <input
+            id="sg-pattern"
+            type="text"
+            class="mono"
+            :aria-invalid="!demoPatternValid"
+            :value="demoPattern"
+            @input="demoPattern = $event.target.value"
+          />
+          <div class="field-feedback">
+            <span class="badge ok" :if="demoPatternValid">✓ Valid regex</span>
+            <span class="badge err" :else>✕ Invalid regex</span>
+          </div>
+        </div>
+        <div>
+          <label for="sg-disabled">Disabled</label>
+          <input id="sg-disabled" type="text" value="read-only value" disabled />
+        </div>
+      </div>
+    </div>
+
+    <div :elseif="demoTab === 'cards'">
+      <div class="provider-cards" role="group" aria-label="Provider">
+        <button type="button" class="provider-card" :class.active="demoProvider === 'github'" :aria-pressed="demoProvider === 'github'" @click="demoProvider = 'github'">
+          <span class="provider-card-text"><span class="provider-card-name">GitHub</span><span class="provider-card-desc">GitHub App integration</span></span>
+          <span class="provider-card-check" :if="demoProvider === 'github'" aria-hidden="true">✓</span>
+        </button>
+        <button type="button" class="provider-card" :class.active="demoProvider === 'gitlab'" :aria-pressed="demoProvider === 'gitlab'" @click="demoProvider = 'gitlab'">
+          <span class="provider-card-text"><span class="provider-card-name">GitLab</span><span class="provider-card-desc">GitLab integration</span></span>
+          <span class="provider-card-check" :if="demoProvider === 'gitlab'" aria-hidden="true">✓</span>
+        </button>
+        <button type="button" class="provider-card" :class.active="demoProvider === 'webhook'" :aria-pressed="demoProvider === 'webhook'" @click="demoProvider = 'webhook'">
+          <span class="provider-card-text"><span class="provider-card-name">Webhook</span><span class="provider-card-desc">Custom webhook / OIDC</span></span>
+          <span class="provider-card-check" :if="demoProvider === 'webhook'" aria-hidden="true">✓</span>
+        </button>
+        <button type="button" class="provider-card" :class.active="demoProvider === 'manual'" :aria-pressed="demoProvider === 'manual'" @click="demoProvider = 'manual'">
+          <span class="provider-card-text"><span class="provider-card-name">Manual</span><span class="provider-card-desc">UI dispatch</span></span>
+          <span class="provider-card-check" :if="demoProvider === 'manual'" aria-hidden="true">✓</span>
+        </button>
+      </div>
+      <div class="stage-item-list">
+        <div class="stage-item">
+          <div class="stage-item-meta">
+            <div class="stage-item-title">GitHub · Release</div>
+            <div class="stage-item-sub">org/web-api · any creator · ^v\d+\.\d+\.\d+$</div>
+          </div>
+          <button type="button" class="btn danger sm">Remove</button>
+        </div>
+      </div>
     </div>
 
     <div :else>
-      <div class="stages">
-        <div class="stage done">01 // Trigger</div>
-        <div class="stage done">02 // Fetch</div>
-        <div class="stage active">03 // Transform</div>
-        <div class="stage">04 // Delivery</div>
+      <div class="flash ok">Flash · success message inside a view.</div>
+      <div class="flash err">Flash · error message inside a view.</div>
+      <div class="flash">Flash · neutral notice.</div>
+      <div class="row-actions">
+        <button type="button" class="btn secondary sm" @click="notify('ok', 'Saved.')">Show success toast</button>
+        <button type="button" class="btn secondary sm" @click="notify('err', 'Something failed.')">Show error toast</button>
       </div>
+      <div class="diag-box">error: delivery failed: ssh exited with status 255</div>
     </div>
+  </div>
+
+  <div class="section-bar"><h2>Pipeline progress</h2></div>
+  <div class="card">
+    <div class="modal-stepper" role="tablist" aria-label="Stepper demo">
+      <button type="button" role="tab" class="step-btn" :class.active="demoStep === 1" :class.has-items="demoStep !== 1" :aria-selected="demoStep === 1" @click="demoStep = 1">
+        <span class="step-num">1</span><span class="step-label">Triggers</span><span class="count">1</span>
+      </button>
+      <span class="step-line" :class.done="demoStep > 1" aria-hidden="true"></span>
+      <button type="button" role="tab" class="step-btn" :class.active="demoStep === 2" :aria-selected="demoStep === 2" @click="demoStep = 2">
+        <span class="step-num">2</span><span class="step-label">Fetches</span>
+      </button>
+      <span class="step-line" :class.done="demoStep > 2" aria-hidden="true"></span>
+      <button type="button" role="tab" class="step-btn" :class.active="demoStep === 3" :aria-selected="demoStep === 3" @click="demoStep = 3">
+        <span class="step-num">3</span><span class="step-label">Transforms</span>
+      </button>
+      <span class="step-line" :class.done="demoStep > 3" aria-hidden="true"></span>
+      <button type="button" role="tab" class="step-btn" :class.active="demoStep === 4" :aria-selected="demoStep === 4" @click="demoStep = 4">
+        <span class="step-num">4</span><span class="step-label">Deliveries</span>
+      </button>
+    </div>
+    <div class="stages">
+      <div class="stage done"><span class="step-num">1</span>Trigger</div>
+      <div class="stage done"><span class="step-num">2</span>Fetch</div>
+      <div class="stage active"><span class="step-num">3</span>Transform</div>
+      <div class="stage"><span class="step-num">4</span>Delivery</div>
+    </div>
+  </div>
+
+  <div class="section-bar"><h2>Table</h2></div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Deploy</th><th>Status</th><th>Version</th><th>Requested</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="mono"><strong>web-api</strong></td>
+          <td><span class="badge ok"><span class="beacon"></span>succeeded</span></td>
+          <td class="mono">v1.4.2</td>
+          <td class="mono muted">2026-12-10 17:38:54Z</td>
+        </tr>
+        <tr>
+          <td colspan="4" class="empty-state">Empty state copy sits centred in the table.</td>
+        </tr>
+      </tbody>
+    </table>
   </div>
 </main>

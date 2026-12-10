@@ -1,37 +1,42 @@
 <script :setup>
-  const [{ store, apiGet, apiPost, navigate, notify }, fmt] = await $importAll([
+  const [{ store, apiGet, apiPost, navigate, notify, confirmAction }] = await $importAll([
     "../lib/api.js",
-    "../lib/format.js",
   ]);
 
   let loading = true;
-  let environments = [];
   let deploys = [];
   let denials = [];
   let projects = [];
   let envNames = [];
-  let filterProject = "";
-  let filterEnv = "";
-  let filterStatus = "";
-
-  // Manual dispatch form
+  let search = "";
+  let statusFilter = "all";
   let dispatchProject = "";
   let dispatchEnv = "";
   let dispatchVersion = "";
   let dispatching = false;
 
   $: canOperate = store.user && (store.user.role === "owner" || store.user.role === "admin");
+  $: visibleDeploys = deploys.filter((deploy) => {
+    const matchesStatus = statusFilter === "all"
+      || (statusFilter === "active" && (deploy.status === "running" || deploy.status === "queued"))
+      || deploy.status === statusFilter;
+    const term = search.trim().toLowerCase();
+    const matchesSearch = !term || [deploy.project, deploy.environment, deploy.version, deploy.subject, deploy.issuer]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase()
+      .includes(term);
+    return matchesStatus && matchesSearch;
+  });
+  $: succeeded = deploys.filter((deploy) => deploy.status === "succeeded").length;
+  $: failed = deploys.filter((deploy) => deploy.status === "failed").length;
+  $: active = deploys.filter((deploy) => deploy.status === "running" || deploy.status === "queued").length;
+  $: averageDuration = averageDurationText(deploys);
 
   const load = async () => {
     loading = true;
     try {
-      const qs = new URLSearchParams();
-      if (filterProject) qs.set("project", filterProject);
-      if (filterEnv) qs.set("env", filterEnv);
-      if (filterStatus) qs.set("status", filterStatus);
-      const q = qs.toString();
-      const data = await apiGet(`/api/admin/dashboard${q ? `?${q}` : ""}`);
-      environments = data.environments || [];
+      const data = await apiGet("/api/admin/dashboard");
       deploys = data.deploys || [];
       denials = data.denials || [];
       projects = data.projects || [];
@@ -44,6 +49,37 @@
       loading = false;
     }
   };
+
+  const averageDurationText = (items) => {
+    const durations = items
+      .filter((item) => item.finished_at && item.requested_at && item.finished_at >= item.requested_at)
+      .map((item) => item.finished_at - item.requested_at);
+    if (!durations.length) return "—";
+    const seconds = Math.round(durations.reduce((sum, duration) => sum + duration, 0) / durations.length);
+    if (seconds < 60) return `${seconds}s`;
+    return `${Math.round(seconds / 60)}m`;
+  };
+
+  const relativeTime = (seconds) => {
+    if (!seconds) return "—";
+    const elapsed = Math.max(0, Math.floor(Date.now() / 1000) - seconds);
+    if (elapsed < 60) return "just now";
+    if (elapsed < 3600) return `${Math.floor(elapsed / 60)} min ago`;
+    if (elapsed < 86400) return `${Math.floor(elapsed / 3600)} h ago`;
+    return `${Math.floor(elapsed / 86400)} d ago`;
+  };
+
+  const statusLabel = (status) => ({
+    succeeded: "Successful",
+    failed: "Failed",
+    running: "In progress",
+    queued: "Queued",
+    canceled: "Canceled",
+  }[status] || status);
+
+  const statusClass = (status) => `dash-status ${status}`;
+  const goToDeploys = () => navigate("/deploys");
+  const openDeploy = (id) => navigate(`/deploys/${id}`);
 
   const dispatchDeploy = async () => {
     dispatching = true;
@@ -63,14 +99,8 @@
     }
   };
 
-  const resetFilters = async () => {
-    filterProject = "";
-    filterEnv = "";
-    filterStatus = "";
-    await load();
-  };
-
   const cancelDeploy = async (id) => {
+    if (!(await confirmAction({ title: `Cancel deploy #${id}?`, body: "The queued deploy will not run.", confirmLabel: "Cancel deploy" }))) return;
     try {
       const res = await apiPost(`/api/admin/deploys/${id}/cancel`);
       notify("ok", res.message || `Deploy #${id} canceled.`);
@@ -80,252 +110,122 @@
     }
   };
 
-  const rollbackDeploy = async (id) => {
-    try {
-      const res = await apiPost(`/api/admin/deploys/${id}/rollback`);
-      notify("ok", res.message || `Rollback queued from #${id}.`);
-      await load();
-    } catch (e) {
-      notify("err", e.message);
-    }
-  };
-
-  const openDeploy = (id) => navigate(`/deploys/${id}`);
-
-  const stationClass = (env) => {
-    if (!env.current) return "station";
-    if (env.current.status === "succeeded") return "station ok";
-    if (env.current.status === "failed") return "station err";
-    if (env.current.status === "running") return "station run";
-    if (env.current.status === "queued") return "station queued";
-    return "station";
-  };
-
-  const onFilterProject = (val) => {
-    filterProject = val;
-    load();
-  };
-
-  const onFilterEnv = (val) => {
-    filterEnv = val;
-    load();
-  };
-
-  const onFilterStatus = (val) => {
-    filterStatus = val;
-    load();
-  };
-
   await load();
 </script>
 
-<main class="wrap view-enter">
-  <div class="card-head">
+<main class="wrap dashboard-page view-enter">
+  <header class="dashboard-header">
     <div>
-      <div class="kicker">Assembly Line // Live Status</div>
-      <h1>Deployment stations</h1>
+      <h1>Deployments</h1>
+      <p>Manage your deployments and pipelines</p>
     </div>
-    <button type="button" class="secondary sm" :disabled="loading" @click="load">
-      {{ loading ? "Refreshing…" : "Refresh telemetry" }}
-    </button>
+    <div class="dashboard-tools">
+      <label class="dashboard-search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg>
+        <span class="visually-hidden">Search deployments</span>
+        <input type="search" placeholder="Search deployments…" :value="search" @input="search = $event.target.value" />
+      </label>
+      <button type="button" class="dashboard-bell" aria-label="Refresh deployment data" :disabled="loading" @click="load">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+        <span class="dashboard-bell-dot" :if="active > 0"></span>
+      </button>
+    </div>
+  </header>
+
+  <section class="dashboard-hero" aria-labelledby="dashboard-hero-title">
+    <div class="hero-rocket" aria-hidden="true">
+      <svg viewBox="0 0 120 120" fill="none"><path d="M65 17c17 2 29 14 31 31-7 24-28 43-53 53l-17-17c10-25 29-46 53-53Z" fill="#ff6a1a"/><path d="M80 28c10 3 17 10 20 20-9 19-24 34-43 43l-8-8c11-18 25-35 31-55Z" fill="#f04400"/><circle cx="76" cy="43" r="9" fill="#293b5c"/><circle cx="73" cy="40" r="4" fill="#8eb0d8"/><path d="m42 78-14 3 11 11 3-14ZM37 54 20 57l9 9 8-12Z" fill="#ff9a42"/><path d="M30 91c-9 4-14 11-15 20 9-1 16-6 20-15l-5-5Z" fill="#ff5a1f"/></svg>
+    </div>
+    <div class="hero-copy">
+      <h2 id="dashboard-hero-title">Create your first deployment</h2>
+      <p>Set up a deployment pipeline in just a few steps.</p>
+      <button type="button" class="btn dashboard-primary" @click="goToDeploys">
+        <span aria-hidden="true">＋</span> New deployment <span aria-hidden="true">→</span>
+      </button>
+    </div>
+    <div class="hero-grid" aria-hidden="true"></div>
+  </section>
+
+  <section class="dashboard-metrics" aria-label="Deployment statistics">
+    <article class="metric-card orange">
+      <span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/></svg></span>
+      <div><strong>{{ deploys.length }}</strong><span>Recent deployments</span></div>
+      <svg class="metric-line" viewBox="0 0 150 44" fill="none" aria-hidden="true"><path d="M1 38c16 0 17-11 30-9s13-8 26-8 17 9 27 1 14-13 25-10 15-7 23-10 11 1 17-1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </article>
+    <article class="metric-card green">
+      <span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></span>
+      <div><strong>{{ succeeded }}</strong><span>Successful</span></div>
+      <svg class="metric-line" viewBox="0 0 150 44" fill="none" aria-hidden="true"><path d="M1 38c18-1 17-10 30-10s15-9 28-8 14 5 26 1 16-14 28-11 16-2 25-11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </article>
+    <article class="metric-card red">
+      <span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8v5"/><path d="M12 16h.01"/><circle cx="12" cy="12" r="9"/></svg></span>
+      <div><strong>{{ failed }}</strong><span>Failed</span></div>
+      <svg class="metric-line" viewBox="0 0 150 44" fill="none" aria-hidden="true"><path d="M1 38c13-2 16-1 28-9s16 4 28-4 19 2 28-5 12-14 24-7 13-1 22-12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </article>
+    <article class="metric-card blue">
+      <span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+      <div><strong>{{ averageDuration }}</strong><span>Avg. duration</span></div>
+      <svg class="metric-line" viewBox="0 0 150 44" fill="none" aria-hidden="true"><path d="M1 38c14-1 14-10 27-9s11-12 26-10 15 6 27-1 12 3 25-2 15-16 25-11 10 2 18-13" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </article>
+  </section>
+
+  <div class="dashboard-columns">
+    <section class="deployments-panel" aria-labelledby="deployments-title">
+      <div class="panel-header">
+        <div class="panel-title"><span class="panel-stack" aria-hidden="true">◆</span><h2 id="deployments-title">Your deployments</h2></div>
+        <div class="status-tabs" aria-label="Filter deployments by status">
+          <button type="button" :class.active="statusFilter === 'all'" @click="statusFilter = 'all'">All</button>
+          <button type="button" :class.active="statusFilter === 'succeeded'" @click="statusFilter = 'succeeded'">Successful</button>
+          <button type="button" :class.active="statusFilter === 'active'" @click="statusFilter = 'active'">In progress</button>
+          <button type="button" :class.active="statusFilter === 'failed'" @click="statusFilter = 'failed'">Failed</button>
+        </div>
+      </div>
+      <div class="dashboard-table-wrap">
+        <table class="dashboard-table">
+          <thead><tr><th>Deployment</th><th>Environment</th><th>Status</th><th>Last activity</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
+          <tbody>
+            <tr :if="visibleDeploys.length === 0"><td colspan="5" class="dash-empty">{{ loading ? "Loading deployments…" : "No deployments match your search." }}</td></tr>
+            <tr :each="deployment in visibleDeploys">
+              <td><button type="button" class="deployment-name" @click="openDeploy(deployment.id)"><strong>{{ deployment.project }}</strong><span>{{ deployment.version }}</span></button></td>
+              <td><span :class="`environment-pill ${deployment.environment.toLowerCase()}`">{{ deployment.environment }}</span></td>
+              <td><span :class="statusClass(deployment.status)"><span aria-hidden="true">{{ deployment.status === "succeeded" ? "✓" : deployment.status === "failed" ? "!" : "◷" }}</span>{{ statusLabel(deployment.status) }}</span></td>
+              <td class="dash-time">{{ relativeTime(deployment.finished_at || deployment.requested_at) }}</td>
+              <td><div class="dash-actions"><button type="button" class="row-menu" :aria-label="`Open deployment ${deployment.id}`" @click="openDeploy(deployment.id)">•••</button><button type="button" class="row-menu cancel" :if="canOperate && deployment.status === 'queued'" :aria-label="`Cancel deployment ${deployment.id}`" @click="cancelDeploy(deployment.id)">×</button></div></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <footer class="panel-footer"><span>Showing {{ visibleDeploys.length }} of {{ deploys.length }} deployments</span><a href="/deploys" @click.prevent="goToDeploys">View all deployments <span aria-hidden="true">→</span></a></footer>
+    </section>
+
+    <aside class="activity-panel" aria-labelledby="activity-title">
+      <div class="activity-heading"><span aria-hidden="true">ϟ</span><h2 id="activity-title">Recent activity</h2></div>
+      <ol class="activity-list">
+        <li :if="deploys.length === 0" class="activity-empty">Activity will appear when deployments are created.</li>
+        <li :each="deployment in deploys.slice(0, 5)">
+          <span :class="`activity-dot ${deployment.status}`"></span>
+          <button type="button" @click="openDeploy(deployment.id)"><strong>{{ `Deployment ${statusLabel(deployment.status).toLowerCase()}` }}</strong><span>{{ deployment.project }} · {{ deployment.environment }}</span></button>
+          <time>{{ relativeTime(deployment.finished_at || deployment.requested_at) }}</time>
+        </li>
+      </ol>
+      <a class="activity-footer" href="/deploys" @click.prevent="goToDeploys">View all activity <span aria-hidden="true">→</span></a>
+    </aside>
   </div>
 
-  <div class="env-grid" :if="environments.length > 0">
-    <div :each="env in environments" :class="stationClass(env)">
-      <div class="station-head">
-        <span class="station-name">{{ env.project }} / {{ env.environment }}</span>
-        <span :if="env.current" :class="fmt.statusBadgeClass(env.current.status)">
-          <span class="beacon"></span>{{ env.current.status }}
-        </span>
-        <span :else class="badge muted">Idle</span>
-      </div>
-      <div class="station-version">
-        {{ env.current ? env.current.version : "No release yet" }}
-      </div>
-      <div class="station-meta" :if="env.current">
-        <span>digest: {{ fmt.shortDigest(env.current.digest) }}</span>
-        <span>deployed: {{ fmt.fmtTime(env.current.finished_at || env.current.requested_at) }}</span>
-      </div>
-    </div>
-  </div>
-  <div class="card empty-state" :else>No projects configured yet.</div>
-
-  <div class="card" :if="canOperate && projects.length > 0">
-    <h2>Manual dispatch // Trigger 01</h2>
+  <details class="dashboard-utilities" :if="canOperate && projects.length > 0">
+    <summary>Manual deploy</summary>
     <form @submit.prevent="dispatchDeploy">
       <div class="form-row">
-        <div>
-          <label for="d-proj">Project</label>
-          <select id="d-proj" class="cselect" :value="dispatchProject" @change="dispatchProject = $event.target.value">
-            <button type="button"><selectedcontent></selectedcontent></button>
-            <option :each="p in projects" :value="p">{{ p }}</option>
-          </select>
-        </div>
-        <div>
-          <label for="d-env">Environment</label>
-          <select id="d-env" class="cselect" :value="dispatchEnv" @change="dispatchEnv = $event.target.value">
-            <button type="button"><selectedcontent></selectedcontent></button>
-            <option :each="e in envNames" :value="e">{{ e }}</option>
-          </select>
-        </div>
-        <div>
-          <label for="d-ver">Version / tag</label>
-          <input id="d-ver" type="text" required placeholder="v1.2.3" :value="dispatchVersion" @input="dispatchVersion = $event.target.value" />
-        </div>
+        <div><label for="d-proj">Deploy</label><select id="d-proj" class="cselect" :value="dispatchProject" @change="dispatchProject = $event.target.value"><button type="button"><selectedcontent></selectedcontent></button><option :each="project in projects" :value="project">{{ project }}</option></select></div>
+        <div><label for="d-env">Environment</label><select id="d-env" class="cselect" :value="dispatchEnv" @change="dispatchEnv = $event.target.value"><button type="button"><selectedcontent></selectedcontent></button><option :each="env in envNames" :value="env">{{ env }}</option></select></div>
+        <div><label for="d-ver">Version / tag</label><input id="d-ver" type="text" required placeholder="v1.2.3" :value="dispatchVersion" @input="dispatchVersion = $event.target.value" /></div>
       </div>
-      <button type="submit" :disabled="dispatching">
-        {{ dispatching ? "Dispatching…" : "Dispatch deploy" }}
-      </button>
+      <button class="btn" type="submit" :disabled="dispatching">{{ dispatching ? "Dispatching…" : "Dispatch deploy" }}</button>
     </form>
-  </div>
+  </details>
 
-  <div class="section-bar">
-    <h2>Deploy ledger</h2>
-    <span class="mono muted">{{ deploys.length }} record(s)</span>
-  </div>
-
-  <div class="filter-bar">
-    <div class="field">
-      <label for="f-project">Project</label>
-      <select
-        id="f-project"
-        class="cselect"
-        :value="filterProject"
-        @change="onFilterProject($event.target.value)"
-      >
-        <button type="button"><selectedcontent></selectedcontent></button>
-        <option value="">All projects</option>
-        <option :each="p in projects" :value="p">{{ p }}</option>
-      </select>
-    </div>
-
-    <div class="field">
-      <label for="f-env">Environment</label>
-      <select
-        id="f-env"
-        class="cselect"
-        :value="filterEnv"
-        @change="onFilterEnv($event.target.value)"
-      >
-        <button type="button"><selectedcontent></selectedcontent></button>
-        <option value="">All environments</option>
-        <option :each="e in envNames" :value="e">{{ e }}</option>
-      </select>
-    </div>
-
-    <div class="field">
-      <label for="f-status">Status</label>
-      <select
-        id="f-status"
-        class="cselect"
-        :value="filterStatus"
-        @change="onFilterStatus($event.target.value)"
-      >
-        <button type="button"><selectedcontent></selectedcontent></button>
-        <option value="">All statuses</option>
-        <option value="queued">Queued</option>
-        <option value="running">Running</option>
-        <option value="succeeded">Succeeded</option>
-        <option value="failed">Failed</option>
-        <option value="canceled">Canceled</option>
-      </select>
-    </div>
-
-    <button
-      type="button"
-      class="secondary sm"
-      :if="filterProject || filterEnv || filterStatus"
-      @click="resetFilters"
-    >
-      Clear filters
-    </button>
-  </div>
-
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th>ID</th>
-          <th>Station</th>
-          <th>Version</th>
-          <th>Digest</th>
-          <th>Status</th>
-          <th>Actor</th>
-          <th>Requested</th>
-          <th :if="canOperate">Actions</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr :if="deploys.length === 0">
-          <td colspan="8" class="empty-state">No deploys match the current filter.</td>
-        </tr>
-        <tr :each="d in deploys">
-          <td>
-            <a class="link" @click.prevent="openDeploy(d.id)" :href="`/deploys/${d.id}`">#{{ d.id }}</a>
-          </td>
-          <td class="mono">{{ d.project }} / {{ d.environment }}</td>
-          <td class="mono"><strong>{{ d.version }}</strong></td>
-          <td class="mono muted">{{ fmt.shortDigest(d.digest) }}</td>
-          <td>
-            <span :class="fmt.statusBadgeClass(d.status)">
-              <span class="beacon"></span>{{ d.status }}
-            </span>
-          </td>
-          <td class="mono muted">{{ d.subject || d.issuer }}</td>
-          <td class="mono muted">{{ fmt.fmtTime(d.requested_at) }}</td>
-          <td :if="canOperate">
-            <div class="row-actions">
-              <button
-                type="button"
-                class="danger sm"
-                :if="d.status === 'queued'"
-                @click="cancelDeploy(d.id)"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                class="secondary sm"
-                :if="d.status === 'succeeded' && d.digest"
-                @click="rollbackDeploy(d.id)"
-              >
-                Rollback
-              </button>
-            </div>
-          </td>
-        </tr>
-      </tbody>
-    </table>
-  </div>
-
-  <div class="section-bar">
-    <h2>Authorization denials</h2>
-    <span class="mono muted">{{ denials.length }} recent</span>
-  </div>
-
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th>Time</th>
-          <th>Target</th>
-          <th>Subject / Issuer</th>
-          <th>Version</th>
-          <th>Reason</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr :if="denials.length === 0">
-          <td colspan="5" class="empty-state">No authorization denials recorded.</td>
-        </tr>
-        <tr :each="den in denials">
-          <td class="mono muted">{{ fmt.fmtTime(den.at) }}</td>
-          <td class="mono">{{ den.project }} / {{ den.environment }}</td>
-          <td class="mono">{{ den.subject || den.issuer }}</td>
-          <td class="mono muted">{{ den.version || "—" }}</td>
-          <td class="mono">{{ den.reason }}</td>
-        </tr>
-      </tbody>
-    </table>
-  </div>
+  <details class="dashboard-utilities" :if="denials.length > 0">
+    <summary>Rejected requests ({{ denials.length }})</summary>
+    <div class="dashboard-denials" :each="denial in denials"><span>{{ relativeTime(denial.at) }}</span><strong>{{ denial.project }} / {{ denial.environment }}</strong><span>{{ denial.reason }}</span></div>
+  </details>
 </main>

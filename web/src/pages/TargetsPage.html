@@ -1,5 +1,5 @@
 <script :setup>
-  const [{ store, apiGet, apiPost, notify }, fmt] = await $importAll([
+  const [{ store, apiGet, apiPost, notify, confirmAction }, fmt] = await $importAll([
     "../lib/api.js",
     "../lib/format.js",
   ]);
@@ -74,6 +74,7 @@
   };
 
   const deleteKey = async (kName) => {
+    if (!(await confirmAction({ title: `Revoke SSH key ${kName}?`, body: "The private key is deleted. Targets that use it can no longer connect.", confirmLabel: "Revoke key" }))) return;
     try {
       const res = await apiPost(`/api/admin/ssh-keys/${encodeURIComponent(kName)}/delete`);
       notify("ok", res.message || `Revoked ${kName}.`);
@@ -160,6 +161,7 @@
   };
 
   const deleteTarget = async (tName) => {
+    if (!(await confirmAction({ title: `Delete target ${tName}?`, body: "Deploys that deliver to this target will fail until they use another one.", confirmLabel: "Delete target" }))) return;
     try {
       const res = await apiPost(`/api/admin/targets/${encodeURIComponent(tName)}/delete`);
       notify("ok", res.message || `Deleted ${tName}.`);
@@ -184,11 +186,15 @@
 </script>
 
 <main class="wrap view-enter">
-  <div class="kicker">Delivery Endpoints // Targets &amp; Credentials</div>
-  <h1>Targets &amp; SSH keypairs</h1>
-  <p class="muted">
-    Configure reusable deploy destinations (SSH, Docker Compose, S3, Kubernetes, Helm, Webhook) and generate dedicated ed25519 SSH keypairs per host. All changes are audited.
-  </p>
+  <header class="page-header">
+    <div>
+      <div class="kicker">Delivery</div>
+      <h1>Targets</h1>
+      <p class="lede">
+        Reusable destinations (SSH, Docker Compose, S3, Kubernetes, Helm, webhook) and dedicated ed25519 SSH keypairs per host. Every change is audited.
+      </p>
+    </div>
+  </header>
 
   <div class="card">
     <div class="tabs" role="tablist">
@@ -199,7 +205,7 @@
         :class.active="activeTab === 'targets'"
         @click="selectTab('targets')"
       >
-        <span>01 // Destinations ({{ targets.length }})</span>
+        <span>Destinations</span><span class="count">{{ targets.length }}</span>
       </button>
       <button
         type="button"
@@ -208,7 +214,7 @@
         :class.active="activeTab === 'keys'"
         @click="selectTab('keys')"
       >
-        <span>02 // SSH Keypairs ({{ sshKeys.length }})</span>
+        <span>SSH keypairs</span><span class="count">{{ sshKeys.length }}</span>
       </button>
     </div>
 
@@ -342,7 +348,7 @@
           <input id="sc-cmd" type="text" required :value="scriptCommand" @input="scriptCommand = $event.target.value" />
         </div>
 
-        <button type="submit" :disabled="busy">
+        <button class="btn" type="submit" :disabled="busy">
           {{ busy ? "Saving…" : "Save destination" }}
         </button>
       </form>
@@ -370,7 +376,7 @@
               <td class="mono muted">{{ t.ssh_key_name || "—" }}</td>
               <td class="mono muted">{{ fmt.fmtTime(t.updated_at) }}</td>
               <td :if="isOwner">
-                <button type="button" class="danger sm" @click="deleteTarget(t.name)">Delete</button>
+                <button type="button" class="btn danger sm" @click="deleteTarget(t.name)">Delete</button>
               </td>
             </tr>
           </tbody>
@@ -397,7 +403,7 @@
             />
           </div>
         </div>
-        <button type="submit" :disabled="busy">
+        <button class="btn" type="submit" :disabled="busy">
           {{ busy ? "Generating…" : "Generate ed25519 keypair" }}
         </button>
       </form>
@@ -431,14 +437,14 @@
                 <div class="row-actions">
                   <button
                     type="button"
-                    class="secondary sm"
+                    class="btn secondary sm"
                     @click="copyText(k.authorized_keys_example, 'authorized_keys line')"
                   >
                     Copy authorized_keys
                   </button>
                   <button
                     type="button"
-                    class="danger sm"
+                    class="btn danger sm"
                     :if="isOwner"
                     @click="deleteKey(k.name)"
                   >

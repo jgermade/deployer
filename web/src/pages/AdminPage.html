@@ -1,0 +1,70 @@
+<script :setup>
+  const [{ store, navigate }, UsersPage, AuditPage, SettingsPage] = await $importAll([
+    "../lib/api.js",
+    "./UsersPage.html",
+    "./AuditPage.html",
+    "./SettingsPage.html",
+  ]);
+
+  $: role = store.user ? store.user.role : "";
+  $: canManageUsers = role === "owner" || role === "admin";
+  $: canManageSettings = role === "owner";
+
+  // /admin opens the first section the user may see; /users, /audit and
+  // /settings are the canonical URLs of each section.
+  $: section =
+    store.path === "/users" && canManageUsers
+      ? "users"
+      : store.path === "/settings" && canManageSettings
+        ? "settings"
+        : store.path === "/audit"
+          ? "audit"
+          : canManageUsers
+            ? "users"
+            : "audit";
+
+  const go = (to) => navigate(to);
+</script>
+
+<main class="wrap view-enter">
+  <header class="page-header">
+    <div>
+      <div class="kicker">Administration</div>
+      <h1>Admin</h1>
+      <p class="lede">Users and roles, the audit log and system email settings.</p>
+    </div>
+  </header>
+
+  <nav class="subnav" aria-label="Admin sections">
+    <a
+      href="/users"
+      :if="canManageUsers"
+      :class.active="section === 'users'"
+      :aria-current="section === 'users' ? 'page' : null"
+      @click.prevent="go('/users')"
+    >
+      Users &amp; roles
+    </a>
+    <a
+      href="/audit"
+      :class.active="section === 'audit'"
+      :aria-current="section === 'audit' ? 'page' : null"
+      @click.prevent="go('/audit')"
+    >
+      Audit log
+    </a>
+    <a
+      href="/settings"
+      :if="canManageSettings"
+      :class.active="section === 'settings'"
+      :aria-current="section === 'settings' ? 'page' : null"
+      @click.prevent="go('/settings')"
+    >
+      Email (SMTP)
+    </a>
+  </nav>
+
+  <UsersPage :if="section === 'users'" />
+  <SettingsPage :elseif="section === 'settings'" />
+  <AuditPage :else />
+</main>

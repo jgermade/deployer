@@ -40,23 +40,20 @@
   await load();
 </script>
 
-<main class="wrap view-enter">
-  <div class="card-head">
-    <div>
-      <div class="kicker">Compliance // Append-Only Ledger</div>
-      <h1>Configuration audit log</h1>
-    </div>
-    <button type="button" class="secondary sm" :disabled="loading" @click="load">
+<section class="view-enter" aria-labelledby="audit-title">
+  <div class="section-bar">
+    <h2 id="audit-title">Audit log</h2>
+    <button type="button" class="btn secondary sm" :disabled="loading" @click="load">
       {{ loading ? "Refreshing…" : "Refresh" }}
     </button>
   </div>
-  <p class="muted">
-    Every configuration, credential, role, and deploy action is recorded immutably with the operator's email and the exact role they held at the time of the change.
+  <p class="lede">
+    Every configuration, credential, role and deploy action is recorded with the user's email and the role they held at the time.
   </p>
 
   <div class="filter-bar">
     <div class="field">
-      <label for="a-actor">Actor email</label>
+      <label for="a-actor">User email</label>
       <input
         id="a-actor"
         type="text"
@@ -78,13 +75,13 @@
         <option value="target">Targets</option>
         <option value="ssh_key">SSH Keypairs</option>
         <option value="integration">Integrations &amp; SMTP</option>
-        <option value="project">Projects</option>
-        <option value="user">Operators &amp; Roles</option>
+        <option value="project">Deploys</option>
+        <option value="user">Users &amp; roles</option>
         <option value="deploy">Deploy Actions</option>
         <option value="system">System Setup</option>
       </select>
     </div>
-    <button type="button" class="secondary sm" @click="load">Filter</button>
+    <button type="button" class="btn secondary sm" @click="load">Filter</button>
   </div>
 
   <div class="table-wrap">
@@ -92,7 +89,7 @@
       <thead>
         <tr>
           <th>Time (UTC)</th>
-          <th>Operator</th>
+          <th>User</th>
           <th>Role at change</th>
           <th>Action</th>
           <th>Resource</th>
@@ -114,4 +111,4 @@
       </tbody>
     </table>
   </div>
-</main>
+</section>
