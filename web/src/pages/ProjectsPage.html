@@ -690,6 +690,12 @@
     return null; // syntactically plausible: ask the server
   };
 
+  const onPatternInput = (key, val) => {
+    if (key === "trig") newTrigRefPattern = val;
+    else newFetchPattern = val;
+    checkPattern(key, val);
+  };
+
   const checkPattern = (key, pat) => {
     window.clearTimeout(patternTimers[key]);
     const quick = quickPatternCheck(pat);
@@ -1530,7 +1536,7 @@
                   :aria-invalid="patternState.trig.status === 'err'"
                   aria-describedby="tr-ref-fb"
                   :value="newTrigRefPattern"
-                  @input="newTrigRefPattern = $event.target.value; checkPattern('trig', $event.target.value)"
+                  @input="onPatternInput('trig', $event.target.value)"
                 />
                 <div class="field-feedback" id="tr-ref-fb" aria-live="polite">
                   <span class="badge muted" :if="patternState.trig.status === 'checking'">Checking…</span>
@@ -1649,7 +1655,7 @@
                   :aria-invalid="patternState.trig.status === 'err'"
                   aria-describedby="tr-gl-ref-fb"
                   :value="newTrigRefPattern"
-                  @input="newTrigRefPattern = $event.target.value; checkPattern('trig', $event.target.value)"
+                  @input="onPatternInput('trig', $event.target.value)"
                 />
                 <div class="field-feedback" id="tr-gl-ref-fb" aria-live="polite">
                   <span class="badge muted" :if="patternState.trig.status === 'checking'">Checking…</span>
@@ -1765,7 +1771,7 @@
                 :aria-invalid="patternState.fetch.status === 'err'"
                 aria-describedby="ft-pat-fb"
                 :value="newFetchPattern"
-                @input="newFetchPattern = $event.target.value; checkPattern('fetch', $event.target.value)"
+                @input="onPatternInput('fetch', $event.target.value)"
               />
               <div class="field-feedback" id="ft-pat-fb" aria-live="polite">
                 <span class="badge muted" :if="patternState.fetch.status === 'checking'">Checking…</span>
