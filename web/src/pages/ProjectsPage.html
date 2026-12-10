@@ -66,7 +66,20 @@
   let newDelivEnv = "production";
   let newDelivTarget = "";
 
+  const isValidRegex = (pat) => {
+    if (!pat || !pat.trim()) return true;
+    try {
+      new RegExp(pat);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   $: isOwner = store.user?.role === "owner";
+  $: trigRegexValid = isValidRegex(newTrigRefPattern);
+  $: fetchRegexValid = isValidRegex(newFetchPattern);
+  $: stepIndex = activeTab === "triggers" ? 1 : activeTab === "fetches" ? 2 : activeTab === "transforms" ? 3 : 4;
 
   const loadBranches = async (fullName) => {
     if (!ghConnected || !fullName || !fullName.includes("/")) {
@@ -1032,10 +1045,76 @@
 >
     <div class="modal-head">
       <div class="modal-head-title">
-        <h2>{{ editingExisting ? "Edit deploy" : "New deploy" }}</h2>
-        <span class="badge accent" :if="deployName">{{ deployName }}</span>
+        <span class="modal-head-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/>
+            <path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/>
+            <path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/>
+            <path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/>
+          </svg>
+        </span>
+        <div>
+          <h2>{{ editingExisting ? "Edit deployment" : "Create deployment" }}</h2>
+          <div class="modal-head-sub">
+            {{ editingExisting ? (deployName || "Update deployment pipeline") : "Configure a new deployment pipeline" }}
+          </div>
+        </div>
       </div>
       <button type="button" class="modal-close" aria-label="Close" @click="closeModal">×</button>
+    </div>
+
+    <div class="modal-stepper" role="tablist" aria-label="Deploy pipeline stages">
+      <button
+        type="button"
+        role="tab"
+        class="step-btn"
+        :class.active="activeTab === 'triggers'"
+        :class.has-items="triggers.length > 0"
+        @click="selectTab('triggers')"
+      >
+        <span class="step-num">1</span>
+        <span>Triggers</span>
+        <span class="step-count" :if="triggers.length > 0">{{ triggers.length }}</span>
+      </button>
+      <span class="step-line" :class.done="stepIndex > 1" aria-hidden="true"></span>
+      <button
+        type="button"
+        role="tab"
+        class="step-btn"
+        :class.active="activeTab === 'fetches'"
+        :class.has-items="fetches.length > 0"
+        @click="selectTab('fetches')"
+      >
+        <span class="step-num">2</span>
+        <span>Fetches</span>
+        <span class="step-count" :if="fetches.length > 0">{{ fetches.length }}</span>
+      </button>
+      <span class="step-line" :class.done="stepIndex > 2" aria-hidden="true"></span>
+      <button
+        type="button"
+        role="tab"
+        class="step-btn"
+        :class.active="activeTab === 'transforms'"
+        :class.has-items="transforms.length > 0"
+        @click="selectTab('transforms')"
+      >
+        <span class="step-num">3</span>
+        <span>Transforms</span>
+        <span class="step-count" :if="transforms.length > 0">{{ transforms.length }}</span>
+      </button>
+      <span class="step-line" :class.done="stepIndex > 3" aria-hidden="true"></span>
+      <button
+        type="button"
+        role="tab"
+        class="step-btn"
+        :class.active="activeTab === 'deliveries'"
+        :class.has-items="deliveries.length > 0"
+        @click="selectTab('deliveries')"
+      >
+        <span class="step-num">4</span>
+        <span>Deliveries</span>
+        <span class="step-count" :if="deliveries.length > 0">{{ deliveries.length }}</span>
+      </button>
     </div>
 
     <div class="modal-identity">
@@ -1053,7 +1132,7 @@
           />
         </div>
         <div>
-          <label for="d-env">Default environment</label>
+          <label for="d-env">Environment</label>
           <input
             id="d-env"
             type="text"
@@ -1063,25 +1142,6 @@
           />
         </div>
       </div>
-    </div>
-
-    <div class="modal-tabs" role="tablist" aria-label="Deploy pipeline stages">
-      <button type="button" role="tab" class="modal-tab-btn" :class.active="activeTab === 'triggers'" @click="selectTab('triggers')">
-        <span>01 // Triggers</span>
-        <span class="tab-count">{{ triggers.length }}</span>
-      </button>
-      <button type="button" role="tab" class="modal-tab-btn" :class.active="activeTab === 'fetches'" @click="selectTab('fetches')">
-        <span>02 // Fetches</span>
-        <span class="tab-count">{{ fetches.length }}</span>
-      </button>
-      <button type="button" role="tab" class="modal-tab-btn" :class.active="activeTab === 'transforms'" @click="selectTab('transforms')">
-        <span>03 // Transforms</span>
-        <span class="tab-count">{{ transforms.length }}</span>
-      </button>
-      <button type="button" role="tab" class="modal-tab-btn" :class.active="activeTab === 'deliveries'" @click="selectTab('deliveries')">
-        <span>04 // Deliveries</span>
-        <span class="tab-count">{{ deliveries.length }}</span>
-      </button>
     </div>
 
     <div class="modal-body">
@@ -1099,41 +1159,100 @@
         <p class="muted" :if="triggers.length === 0">No triggers attached yet. Add at least one trigger below.</p>
 
         <div class="stage-add-box">
-          <h3>Add trigger</h3>
+          <div class="stage-box-head">
+            <div class="stage-box-title">
+              <span class="stage-box-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/>
+                </svg>
+              </span>
+              <div>
+                <h3>Trigger configuration</h3>
+                <div class="stage-box-sub">Select the event provider</div>
+              </div>
+            </div>
+            <span class="badge ok" :if="triggers.length > 0">✓ Configured ({{ triggers.length }})</span>
+          </div>
 
-          <label>1. Provider</label>
-          <div class="provider-pills" role="group" aria-label="Trigger provider">
+          <div class="provider-cards" role="group" aria-label="Trigger provider">
             <button
               type="button"
-              class="provider-pill"
+              class="provider-card"
               :class.active="newTrigProvider === 'github'"
               @click="selectTrigProvider('github')"
             >
-              GitHub
+              <span class="provider-card-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
+                </svg>
+              </span>
+              <span class="provider-card-text">
+                <span class="provider-card-name">GitHub</span>
+                <span class="provider-card-desc">GitHub App integration</span>
+              </span>
+              <span class="provider-card-check" :if="newTrigProvider === 'github'" aria-hidden="true">✓</span>
             </button>
+
             <button
               type="button"
-              class="provider-pill"
+              class="provider-card"
               :class.active="newTrigProvider === 'gitlab'"
               @click="selectTrigProvider('gitlab')"
             >
-              GitLab
+              <span class="provider-card-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none">
+                  <path d="M22.65 14.39 12 22.13 1.35 14.39a.84.84 0 0 1-.3-.94l1.22-3.78 2.44-7.51a.42.42 0 0 1 .82 0l2.44 7.51h8.06l2.44-7.51a.42.42 0 0 1 .82 0l2.44 7.51 1.22 3.78a.84.84 0 0 1-.3.94z" fill="#fc6d26"/>
+                  <path d="M12 22.13 16.03 9.67H7.97L12 22.13z" fill="#e24329"/>
+                  <path d="M12 22.13 7.97 9.67H2.27L12 22.13z" fill="#fc6d26"/>
+                  <path d="M2.27 9.67 1.05 13.45a.84.84 0 0 0 .3.94L12 22.13 2.27 9.67z" fill="#fca326"/>
+                  <path d="M12 22.13 16.03 9.67h5.7L12 22.13z" fill="#fc6d26"/>
+                  <path d="m21.73 9.67 1.22 3.78a.84.84 0 0 1-.3.94L12 22.13l9.73-12.46z" fill="#fca326"/>
+                </svg>
+              </span>
+              <span class="provider-card-text">
+                <span class="provider-card-name">GitLab</span>
+                <span class="provider-card-desc">GitLab integration</span>
+              </span>
+              <span class="provider-card-check" :if="newTrigProvider === 'gitlab'" aria-hidden="true">✓</span>
             </button>
+
             <button
               type="button"
-              class="provider-pill"
+              class="provider-card"
               :class.active="newTrigProvider === 'custom'"
               @click="selectTrigProvider('custom')"
             >
-              Custom / Generic
+              <span class="provider-card-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/>
+                  <path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/>
+                  <path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/>
+                </svg>
+              </span>
+              <span class="provider-card-text">
+                <span class="provider-card-name">Webhook</span>
+                <span class="provider-card-desc">Custom webhook / OIDC</span>
+              </span>
+              <span class="provider-card-check" :if="newTrigProvider === 'custom'" aria-hidden="true">✓</span>
             </button>
+
             <button
               type="button"
-              class="provider-pill"
+              class="provider-card"
               :class.active="newTrigProvider === 'manual'"
               @click="selectTrigProvider('manual')"
             >
-              Manual
+              <span class="provider-card-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="m4 4 7.07 17 2.51-7.39L21 11.07z"/>
+                  <path d="m13.58 13.61 4.42 4.39"/>
+                </svg>
+              </span>
+              <span class="provider-card-text">
+                <span class="provider-card-name">Manual</span>
+                <span class="provider-card-desc">UI dispatch</span>
+              </span>
+              <span class="provider-card-check" :if="newTrigProvider === 'manual'" aria-hidden="true">✓</span>
             </button>
           </div>
 
@@ -1141,7 +1260,7 @@
           <div :if="newTrigProvider === 'github'">
             <div class="form-row">
               <div>
-                <label for="tr-gh-kind">2. GitHub event / auth</label>
+                <label for="tr-gh-kind">Event</label>
                 <select id="tr-gh-kind" class="cselect" :value="newTrigKind" @change="selectTrigKind($event.target.value)">
                   <button type="button"><selectedcontent></selectedcontent></button>
                   <option value="github_release">Release published (Webhook)</option>
@@ -1236,7 +1355,11 @@
             <div class="form-row" :else>
               <div>
                 <label for="tr-ref">{{ newTrigKind === "github_tag" ? "Tag regex" : "Ref / tag regex" }}</label>
-                <input id="tr-ref" type="text" :value="newTrigRefPattern" @input="newTrigRefPattern = $event.target.value" />
+                <input id="tr-ref" type="text" class="mono" :value="newTrigRefPattern" @input="newTrigRefPattern = $event.target.value" />
+                <div class="field-feedback">
+                  <span class="badge ok" :if="trigRegexValid">✓ Valid regex</span>
+                  <span class="badge err" :else>✕ Invalid regex</span>
+                </div>
               </div>
               <div>
                 <label for="tr-creators">Allowed creators (optional, comma-separated)</label>
@@ -1249,7 +1372,7 @@
           <div :elseif="newTrigProvider === 'gitlab'">
             <div class="form-row">
               <div>
-                <label for="tr-gl-kind">2. GitLab event / auth</label>
+                <label for="tr-gl-kind">Event</label>
                 <select id="tr-gl-kind" class="cselect" :value="newTrigKind" @change="selectTrigKind($event.target.value)">
                   <button type="button"><selectedcontent></selectedcontent></button>
                   <option value="gitlab_release">Release created (Webhook)</option>
@@ -1339,7 +1462,11 @@
             <div class="form-row" :else>
               <div>
                 <label for="tr-gl-ref">{{ newTrigKind === "gitlab_tag" ? "Tag regex" : "Release tag regex" }}</label>
-                <input id="tr-gl-ref" type="text" :value="newTrigRefPattern" @input="newTrigRefPattern = $event.target.value" />
+                <input id="tr-gl-ref" type="text" class="mono" :value="newTrigRefPattern" @input="newTrigRefPattern = $event.target.value" />
+                <div class="field-feedback">
+                  <span class="badge ok" :if="trigRegexValid">✓ Valid regex</span>
+                  <span class="badge err" :else>✕ Invalid regex</span>
+                </div>
               </div>
             </div>
 
@@ -1354,7 +1481,7 @@
           <div :elseif="newTrigProvider === 'custom'">
             <div class="form-row">
               <div>
-                <label for="tr-custom-kind">2. Custom trigger type</label>
+                <label for="tr-custom-kind">Event</label>
                 <select id="tr-custom-kind" class="cselect" :value="newTrigKind" @change="selectTrigKind($event.target.value)">
                   <button type="button"><selectedcontent></selectedcontent></button>
                   <option value="custom_webhook">Signed Generic Webhook (HMAC-SHA256)</option>
@@ -1403,10 +1530,23 @@
         <p class="muted" :if="fetches.length === 0">No fetch sources configured yet.</p>
 
         <div class="stage-add-box">
-          <h3>Add fetch source</h3>
-          <p class="muted">
-            Trigger context variables available from Stage 01: <code class="mono">{{ triggerVarsHint }}</code>.
-          </p>
+          <div class="stage-box-head">
+            <div class="stage-box-title">
+              <span class="stage-box-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <polyline points="7 10 12 15 17 10"/>
+                  <line x1="12" y1="15" x2="12" y2="3"/>
+                </svg>
+              </span>
+              <div>
+                <h3>Artifact fetch source</h3>
+                <div class="stage-box-sub">Variables available from Stage 1: <code class="mono">{{ triggerVarsHint }}</code></div>
+              </div>
+            </div>
+            <span class="badge ok" :if="fetches.length > 0">✓ Configured ({{ fetches.length }})</span>
+          </div>
+
           <div class="form-row">
             <div>
               <label for="ft-src">Source</label>
@@ -1423,7 +1563,11 @@
             </div>
             <div>
               <label for="ft-pat">Version pattern (regex)</label>
-              <input id="ft-pat" type="text" :value="newFetchPattern" @input="newFetchPattern = $event.target.value" />
+              <input id="ft-pat" type="text" class="mono" :value="newFetchPattern" @input="newFetchPattern = $event.target.value" />
+              <div class="field-feedback">
+                <span class="badge ok" :if="fetchRegexValid">✓ Valid regex</span>
+                <span class="badge err" :else>✕ Invalid regex</span>
+              </div>
             </div>
           </div>
 
@@ -1461,10 +1605,25 @@
         </p>
 
         <div class="stage-add-box">
-          <h3>Add transform step (sandboxed, no shell)</h3>
-          <p class="muted">
-            Path arguments support Stage 01 variables (<code class="mono">{{ triggerVarsHint }}</code>) validated before execution.
-          </p>
+          <div class="stage-box-head">
+            <div class="stage-box-title">
+              <span class="stage-box-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="16 3 21 3 21 8"/>
+                  <line x1="4" y1="20" x2="21" y2="3"/>
+                  <polyline points="21 16 21 21 16 21"/>
+                  <line x1="15" y1="15" x2="21" y2="21"/>
+                  <line x1="4" y1="4" x2="9" y2="9"/>
+                </svg>
+              </span>
+              <div>
+                <h3>Transform step (sandboxed, no shell)</h3>
+                <div class="stage-box-sub">Path arguments support Stage 1 variables (<code class="mono">{{ triggerVarsHint }}</code>)</div>
+              </div>
+            </div>
+            <span class="badge ok" :if="transforms.length > 0">✓ Configured ({{ transforms.length }})</span>
+          </div>
+
           <div class="form-row">
             <div>
               <label for="tf-type">Operation</label>
@@ -1523,7 +1682,22 @@
         <p class="muted" :if="deliveries.length === 0">No delivery destinations attached yet.</p>
 
         <div class="stage-add-box">
-          <h3>Add delivery destination</h3>
+          <div class="stage-box-head">
+            <div class="stage-box-title">
+              <span class="stage-box-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="22" y1="2" x2="11" y2="13"/>
+                  <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+                </svg>
+              </span>
+              <div>
+                <h3>Delivery destination</h3>
+                <div class="stage-box-sub">Map environments to digest-pinned targets</div>
+              </div>
+            </div>
+            <span class="badge ok" :if="deliveries.length > 0">✓ Configured ({{ deliveries.length }})</span>
+          </div>
+
           <div class="form-row">
             <div>
               <label for="dl-env">Environment</label>
@@ -1548,13 +1722,18 @@
 
     <div class="modal-foot">
       <div class="row-actions">
-        <button type="button" class="secondary sm" :if="activeTab !== 'triggers'" @click="prevTab">← Previous</button>
-        <button type="button" class="secondary sm" :if="activeTab !== 'deliveries'" @click="nextTab">Next →</button>
+        <button type="button" class="secondary" :disabled="busy" @click="closeModal">← Cancel</button>
+        <button type="button" class="secondary" :if="activeTab !== 'triggers'" @click="prevTab">← Back</button>
       </div>
       <div class="row-actions">
-        <button type="button" class="secondary" :disabled="busy" @click="closeModal">Cancel</button>
-        <button type="button" :disabled="busy" @click="saveDeploy">
-          {{ busy ? "Saving…" : (editingExisting ? "Update deploy" : "Create deploy") }}
+        <button type="button" class="secondary" :disabled="busy" :if="activeTab !== 'deliveries'" @click="saveDeploy">
+          {{ busy ? "Saving…" : (editingExisting ? "Save changes" : "Save draft") }}
+        </button>
+        <button type="button" :if="activeTab !== 'deliveries'" @click="nextTab">
+          Continue →
+        </button>
+        <button type="button" :else :disabled="busy" @click="saveDeploy">
+          {{ busy ? "Saving…" : (editingExisting ? "Save deployment" : "Create deployment") }}
         </button>
       </div>
     </div>
