@@ -261,92 +261,74 @@
   </header>
 
   <section class="dashboard-hero" aria-labelledby="dashboard-hero-title">
-    <div class="hero-art" aria-hidden="true">
-      <svg viewBox="0 0 260 180" fill="none">
-        <defs>
-          <radialGradient id="heroGlow" cx="0.45" cy="0.6" r="0.55">
-            <stop offset="0" stop-color="#ffb070" stop-opacity="0.55"/>
-            <stop offset="1" stop-color="#ffb070" stop-opacity="0"/>
-          </radialGradient>
-          <linearGradient id="heroBody" x1="-28" y1="0" x2="28" y2="0" gradientUnits="userSpaceOnUse">
-            <stop offset="0" stop-color="#ffc16b"/>
-            <stop offset="0.35" stop-color="#ff9a2e"/>
-            <stop offset="0.75" stop-color="#f6720f"/>
-            <stop offset="1" stop-color="#d9540a"/>
-          </linearGradient>
-          <linearGradient id="heroNose" x1="-24" y1="0" x2="24" y2="0" gradientUnits="userSpaceOnUse">
-            <stop offset="0" stop-color="#ff8a3d"/>
-            <stop offset="0.6" stop-color="#f05a12"/>
-            <stop offset="1" stop-color="#c2410c"/>
-          </linearGradient>
-          <linearGradient id="heroFin" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0" stop-color="#ff7a1a"/>
-            <stop offset="1" stop-color="#d9480f"/>
-          </linearGradient>
-          <linearGradient id="heroFlame" x1="0" y1="38" x2="0" y2="118" gradientUnits="userSpaceOnUse">
-            <stop offset="0" stop-color="#fff4c2"/>
-            <stop offset="0.3" stop-color="#ffc94d"/>
-            <stop offset="0.75" stop-color="#ff8a1f" stop-opacity="0.7"/>
-            <stop offset="1" stop-color="#ff8a1f" stop-opacity="0"/>
-          </linearGradient>
-          <radialGradient id="heroWindow" cx="0.38" cy="0.35" r="0.75">
-            <stop offset="0" stop-color="#64748b"/>
-            <stop offset="1" stop-color="#1e293b"/>
-          </radialGradient>
-          <linearGradient id="heroCloud" x1="0" y1="104" x2="0" y2="182" gradientUnits="userSpaceOnUse">
-            <stop offset="0" stop-color="#ffffff"/>
-            <stop offset="0.55" stop-color="#fff6f0"/>
-            <stop offset="1" stop-color="#fbdcc6"/>
-          </linearGradient>
-          <filter id="heroSoft" x="-20%" y="-20%" width="140%" height="140%">
-            <feGaussianBlur stdDeviation="4"/>
-          </filter>
-        </defs>
-        <circle cx="120" cy="100" r="96" fill="url(#heroGlow)"/>
-        <g transform="translate(152 74) rotate(42)">
-          <path d="M-13 36C-15 64-5 92 0 120C5 92 15 64 13 36Z" fill="url(#heroFlame)"/>
-          <path d="M-7 36C-8 54-3 70 0 86C3 70 8 54 7 36Z" fill="#fffbe8" opacity="0.9"/>
-          <path d="M-25 2C-42 12-47 32-45 50L-22 34Z" fill="url(#heroFin)"/>
-          <path d="M25 2C42 12 47 32 45 50L22 34Z" fill="#c2410c"/>
-          <rect x="-17" y="28" width="34" height="11" rx="4" fill="#9a3412"/>
-          <path d="M0-74C27-52 31-18 26 30H-26C-31-18-27-52 0-74Z" fill="url(#heroBody)"/>
-          <path d="M0-74C13-63 20-50 23-38H-23C-20-50-13-63 0-74Z" fill="url(#heroNose)"/>
-          <path d="M-23-38H23" stroke="#c2410c" stroke-width="2" opacity="0.45"/>
-          <path d="M-17-30C-21-12-21 8-18 26" stroke="#fff" stroke-width="4" stroke-linecap="round" opacity="0.35"/>
-          <circle cy="-6" r="14.5" fill="#ffe4d1"/>
-          <circle cy="-6" r="10.5" fill="url(#heroWindow)"/>
-          <ellipse cx="-3.5" cy="-10" rx="3.6" ry="2.4" fill="#fff" opacity="0.65"/>
-          <path d="M-4 30H4L2 50H-2Z" fill="#c2410c"/>
-        </g>
-        <!-- One continuous silhouette, so the puffs read as a single cloud. -->
-        <path d="M2 190V168C2 155 12 145 25 146C27 131 40 121 55 123C62 107 80 99 97 104C112 108 121 120 121 133C133 128 146 135 149 147C161 146 171 155 172 166C180 168 186 176 186 190Z" fill="url(#heroCloud)"/>
-        <g filter="url(#heroSoft)" fill="#ffffff">
-          <ellipse cx="92" cy="118" rx="18" ry="9" opacity="0.9"/>
-          <ellipse cx="54" cy="136" rx="14" ry="7" opacity="0.8"/>
-          <ellipse cx="136" cy="146" rx="10" ry="5" opacity="0.7"/>
-        </g>
-        <g filter="url(#heroSoft)" fill="#f6c7a6" opacity="0.45">
-          <ellipse cx="78" cy="160" rx="30" ry="6"/>
-          <ellipse cx="140" cy="170" rx="22" ry="5"/>
-        </g>
-        <g fill="#ff8a3d">
-          <circle cx="214" cy="104" r="2.4" opacity="0.5"/>
-          <circle cx="228" cy="82" r="1.6" opacity="0.4"/>
-          <circle cx="188" cy="132" r="1.8" opacity="0.45"/>
-          <circle cx="40" cy="58" r="2" opacity="0.35"/>
-        </g>
-      </svg>
-    </div>
     <div class="hero-copy">
-      <h2 id="dashboard-hero-title">Create your first deployment</h2>
-      <p>Set up a deployment pipeline in just a few steps.</p>
+      <h2 id="dashboard-hero-title">Your deployments, <span class="hero-accent">orchestrated.</span></h2>
+      <p :if="deploys.length === 0">Create your first deployment pipeline in a few steps.</p>
+      <p :else>Manage your environments, automate pipelines and ship with confidence.</p>
       <button type="button" class="btn dashboard-primary" @click="startNewDeploy">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
         New deployment
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
       </button>
     </div>
-    <div class="hero-ribbons" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+    <!-- Isometric network: an orange core orchestrating glass nodes
+         (generated geometry; animated in CSS, still under reduced motion). -->
+    <div class="hero-art" aria-hidden="true">
+      <svg class="hero-net" viewBox="0 0 520 230" fill="none" aria-hidden="true">
+      <defs>
+      <radialGradient id="netCoreGlow" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#ff7a1a" stop-opacity="0.55"/><stop offset="0.45" stop-color="#ff5a0f" stop-opacity="0.18"/><stop offset="1" stop-color="#ff5a0f" stop-opacity="0"/></radialGradient>
+      <linearGradient id="netTop" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffc06a"/><stop offset="1" stop-color="#ff7a1a"/></linearGradient>
+      <linearGradient id="netLeft" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff7a1a"/><stop offset="1" stop-color="#c2410c"/></linearGradient>
+      <linearGradient id="netRight" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e2530a"/><stop offset="1" stop-color="#8f2d08"/></linearGradient>
+      <linearGradient id="netLink" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff8a3d"/><stop offset="1" stop-color="#8b7bff"/></linearGradient>
+      <linearGradient id="netGlassTop" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a99bff" stop-opacity="0.55"/><stop offset="1" stop-color="#6d5dfc" stop-opacity="0.25"/></linearGradient>
+      <linearGradient id="netGlassSide" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5b4bd8" stop-opacity="0.45"/><stop offset="1" stop-color="#2a2570" stop-opacity="0.2"/></linearGradient>
+      </defs>
+      <ellipse cx="300" cy="134" rx="170" ry="85" fill="url(#netCoreGlow)" class="net-glow"/>
+      <polygon points="300,84 420,144 300,204 180,144" stroke="#8b7bff" stroke-opacity="0.1" stroke-width="1"/>
+      <polygon points="300,99 390,144 300,189 210,144" stroke="#8b7bff" stroke-opacity="0.14" stroke-width="1"/>
+      <polygon points="300,114 360,144 300,174 240,144" stroke="#8b7bff" stroke-opacity="0.18" stroke-width="1"/>
+      <g class="net-links" stroke="url(#netLink)" stroke-width="1.6" stroke-linecap="round">
+      <path d="M300 134L150 72" stroke-opacity="0.55"/>
+      <path d="M300 134L128 174" stroke-opacity="0.55"/>
+      <path d="M300 134L226 210" stroke-opacity="0.55"/>
+      <path d="M300 134L436 58" stroke-opacity="0.55"/>
+      <path d="M300 134L478 146" stroke-opacity="0.55"/>
+      <path d="M300 134L378 208" stroke-opacity="0.55"/>
+      </g>
+      <g class="net-flow" stroke="#ffd2a8" stroke-width="2.2" stroke-linecap="round">
+      <path d="M300 134L150 72"/>
+      <path d="M300 134L128 174"/>
+      <path d="M300 134L226 210"/>
+      <path d="M300 134L436 58"/>
+      <path d="M300 134L478 146"/>
+      <path d="M300 134L378 208"/>
+      </g>
+      <g fill="#ffb070">
+      <circle cx="225" cy="103" r="2.6"/>
+      <circle cx="214" cy="154" r="2.6"/>
+      <circle cx="263" cy="172" r="2.6"/>
+      <circle cx="368" cy="96" r="2.6"/>
+      <circle cx="389" cy="140" r="2.6"/>
+      <circle cx="339" cy="171" r="2.6"/>
+      </g>
+      <g class="net-sats">
+      <g class="net-sat"><polygon points="128,58 150,69 150,93 128,82" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.8"/><polygon points="172,58 150,69 150,93 172,82" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.8"/><polygon points="150,47 172,58 150,69 128,58" fill="url(#netGlassTop)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.8"/><circle cx="150" cy="72" r="2.4" fill="#ffb070"/></g>
+      <g class="net-sat"><polygon points="106,160 128,171 128,195 106,184" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.8"/><polygon points="150,160 128,171 128,195 150,184" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.8"/><polygon points="128,149 150,160 128,171 106,160" fill="url(#netGlassTop)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.8"/><circle cx="128" cy="174" r="2.4" fill="#ffb070"/></g>
+      <g class="net-sat"><polygon points="204,196 226,207 226,231 204,220" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.8"/><polygon points="248,196 226,207 226,231 248,220" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.8"/><polygon points="226,185 248,196 226,207 204,196" fill="url(#netGlassTop)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.8"/><circle cx="226" cy="210" r="2.4" fill="#ffb070"/></g>
+      <g class="net-sat"><polygon points="414,44 436,55 436,79 414,68" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.8"/><polygon points="458,44 436,55 436,79 458,68" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.8"/><polygon points="436,33 458,44 436,55 414,44" fill="url(#netGlassTop)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.8"/><circle cx="436" cy="58" r="2.4" fill="#ffb070"/></g>
+      <g class="net-sat"><polygon points="456,132 478,143 478,167 456,156" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.8"/><polygon points="500,132 478,143 478,167 500,156" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.8"/><polygon points="478,121 500,132 478,143 456,132" fill="url(#netGlassTop)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.8"/><circle cx="478" cy="146" r="2.4" fill="#ffb070"/></g>
+      <g class="net-sat"><polygon points="356,194 378,205 378,229 356,218" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.8"/><polygon points="400,194 378,205 378,229 400,218" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.8"/><polygon points="378,183 400,194 378,205 356,194" fill="url(#netGlassTop)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.8"/><circle cx="378" cy="208" r="2.4" fill="#ffb070"/></g>
+      </g>
+      <g class="net-core">
+      <polygon points="234,134 300,167 300,175 234,142" fill="#1d2150" stroke="#8b7bff" stroke-width="1" stroke-linejoin="round" stroke-opacity="0.35"/><polygon points="366,134 300,167 300,175 366,142" fill="#161a40" stroke="#8b7bff" stroke-width="1" stroke-linejoin="round" stroke-opacity="0.35"/><polygon points="300,101 366,134 300,167 234,134" fill="#2a2f63" stroke="#8b7bff" stroke-width="1" stroke-linejoin="round" stroke-opacity="0.35"/>
+      <polygon points="250,112 300,137 300,153 250,128" fill="url(#netLeft)"/><polygon points="350,112 300,137 300,153 350,128" fill="url(#netRight)"/><polygon points="300,87 350,112 300,137 250,112" fill="url(#netTop)"/>
+      <polygon points="262,88 300,107 300,121 262,102" fill="url(#netLeft)"/><polygon points="338,88 300,107 300,121 338,102" fill="url(#netRight)"/><polygon points="300,69 338,88 300,107 262,88" fill="url(#netTop)"/>
+      <polygon points="300,77 322,88 300,99 278,88" stroke="#fff4e0" stroke-width="1.4" stroke-opacity="0.8"/>
+      </g>
+      <g fill="#ffb070" class="net-sparks"><circle cx="250" cy="30" r="1.6"/><circle cx="508" cy="76" r="1.4"/><circle cx="96" cy="110" r="1.3"/><circle cx="420" cy="214" r="1.5"/></g>
+      </svg>
+    </div>
   </section>
 
   <section class="dashboard-metrics" aria-label="Deployment statistics">

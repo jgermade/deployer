@@ -1180,6 +1180,8 @@ button.link {
 
 /* Room for the fixed bell + avatar at the top right. */
 @media (min-width: 960px) {
+  .dashboard-header { padding-right: 136px; }
+
   .page-header {
     padding-right: 136px;
   }
@@ -2406,56 +2408,54 @@ td.empty-state {
 .dashboard-search input:focus { box-shadow: none; outline: none; }
 
 /* --- Hero -------------------------------------------------------------- */
+/* Navy banner: copy on the left, an isometric network on the right. */
 .dashboard-hero {
   position: relative;
   display: flex;
   align-items: center;
-  min-height: 182px;
+  min-height: 200px;
   overflow: hidden;
   margin-bottom: var(--space-5);
-  padding: var(--space-5);
+  padding: var(--space-6) var(--space-5);
+  isolation: isolate;
   background:
-    radial-gradient(120% 140% at 4% 100%, rgba(255, 199, 160, 0.75) 0%, rgba(255, 224, 202, 0.45) 22%, transparent 42%),
-    linear-gradient(100deg, #fff1e7 0%, #fdf6f3 26%, #f6f7fc 48%, #eef1fa 72%, #e9eef9 100%);
-  border: 1px solid #e3e8f2;
+    radial-gradient(60% 120% at 72% 60%, rgba(255, 106, 26, 0.22) 0%, transparent 60%),
+    radial-gradient(50% 120% at 100% 100%, rgba(109, 93, 252, 0.45) 0%, transparent 65%),
+    radial-gradient(40% 90% at 0% 0%, rgba(43, 58, 120, 0.55) 0%, transparent 70%),
+    linear-gradient(100deg, #0f1430 0%, #151b3d 45%, #1c1f4f 100%);
+  border: 1px solid #222a55;
   border-radius: 18px;
-  box-shadow: var(--dash-card-shadow);
-}
-
-.hero-art {
-  position: relative;
-  z-index: 1;
-  flex-shrink: 0;
-  width: 96px;
-  margin: 0 var(--space-3) 0 -8px;
-}
-
-.hero-art svg {
-  display: block;
-  width: 100%;
-  height: auto;
-  filter: drop-shadow(0 14px 18px rgba(230, 90, 20, 0.18));
+  box-shadow: 0 18px 40px rgba(15, 20, 48, 0.22);
+  color: #fff;
 }
 
 .hero-copy {
   position: relative;
   z-index: 2;
+  max-width: 34rem;
 }
 
 .hero-copy h2 {
   margin: 0 0 var(--space-2);
-  color: var(--dash-ink);
+  color: #fff;
   font-family: var(--sans);
-  font-size: clamp(1.3rem, 2.2vw, 1.75rem);
-  font-weight: 700;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
+  font-size: clamp(1.5rem, 3vw, 2.4rem);
+  font-weight: 800;
+  line-height: 1.12;
+  letter-spacing: -0.025em;
+}
+
+.hero-accent {
+  background: linear-gradient(90deg, #ff9a1f 0%, #ff5a0f 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 .hero-copy p {
   margin: 0 0 var(--space-5);
-  color: #33415f;
-  font-size: 1.125rem;
+  color: #c9d1e8;
+  font-size: 1.0625rem;
 }
 
 .dashboard-primary {
@@ -2465,43 +2465,102 @@ td.empty-state {
   min-height: 46px;
   padding: 0 var(--space-5);
   border: 0;
-  border-radius: 10px;
-  background: var(--btn-primary-bg);
+  border-radius: 999px;
+  background: linear-gradient(135deg, #ff7a1f 0%, #e5530a 100%);
   color: #fff;
   font-size: 1rem;
   font-weight: 600;
-  box-shadow: 0 8px 18px rgba(184, 63, 10, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  box-shadow: 0 10px 24px rgba(255, 106, 26, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.25);
 }
 
 .dashboard-primary svg { width: 18px; height: 18px; flex-shrink: 0; }
 .dashboard-primary svg:first-child { width: 20px; height: 20px; }
-.dashboard-primary:hover { background: var(--btn-primary-bg-hover); }
+.dashboard-primary:hover { background: linear-gradient(135deg, #ff8a33 0%, #d14a07 100%); }
+.dashboard-primary:focus-visible { outline: 2px solid #ffd2a8; outline-offset: 3px; }
 
-.hero-ribbons {
-  display: none;
+/* Phones: the network sits faintly behind the copy. */
+.hero-art {
   position: absolute;
-  inset: 0 0 0 auto;
-  width: 52%;
+  right: -90px;
+  bottom: -20px;
+  z-index: 0;
+  width: 380px;
+  opacity: 0.35;
   pointer-events: none;
-  overflow: hidden;
 }
 
-.hero-ribbons span {
-  position: absolute;
-  bottom: -40%;
-  width: 120px;
-  height: 180%;
-  border-radius: 22px;
-  background: linear-gradient(180deg, rgba(196, 207, 235, 0.18), rgba(170, 186, 224, 0.42));
-  box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.7);
-  transform: rotate(48deg);
-  transform-origin: bottom left;
+.hero-net {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
 }
 
-.hero-ribbons span:nth-child(1) { right: 52%; opacity: 0.55; }
-.hero-ribbons span:nth-child(2) { right: 36%; opacity: 0.85; width: 140px; }
-.hero-ribbons span:nth-child(3) { right: 18%; opacity: 0.7; }
-.hero-ribbons span:nth-child(4) { right: 0; opacity: 0.5; width: 150px; }
+.net-glow {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: net-glow 4.5s ease-in-out infinite;
+}
+
+.net-core {
+  filter: drop-shadow(0 0 14px rgba(255, 122, 26, 0.55));
+}
+
+.net-sat {
+  animation: net-float 6s ease-in-out infinite;
+}
+
+.net-sat:nth-child(2) { animation-duration: 7s; animation-delay: -1.5s; }
+.net-sat:nth-child(3) { animation-duration: 5.5s; animation-delay: -3s; }
+.net-sat:nth-child(4) { animation-duration: 6.5s; animation-delay: -2s; }
+.net-sat:nth-child(5) { animation-duration: 7.5s; animation-delay: -4s; }
+.net-sat:nth-child(6) { animation-duration: 5s; animation-delay: -0.8s; }
+
+/* Short bright dashes running from the core to each node. */
+.net-flow path {
+  stroke-dasharray: 6 220;
+  stroke-dashoffset: 0;
+  opacity: 0.9;
+  animation: net-flow 3.2s linear infinite;
+}
+
+.net-flow path:nth-child(2) { animation-delay: -0.6s; }
+.net-flow path:nth-child(3) { animation-delay: -1.4s; }
+.net-flow path:nth-child(4) { animation-delay: -2s; }
+.net-flow path:nth-child(5) { animation-delay: -2.6s; }
+.net-flow path:nth-child(6) { animation-delay: -1s; }
+
+.net-sparks circle {
+  animation: net-twinkle 3s ease-in-out infinite;
+}
+
+.net-sparks circle:nth-child(2) { animation-delay: -1s; }
+.net-sparks circle:nth-child(3) { animation-delay: -2s; }
+.net-sparks circle:nth-child(4) { animation-delay: -0.5s; }
+
+@keyframes net-glow {
+  50% { opacity: 0.65; transform: scale(1.06); }
+}
+
+@keyframes net-float {
+  50% { transform: translateY(-5px); }
+}
+
+@keyframes net-flow {
+  from { stroke-dashoffset: 0; }
+  to { stroke-dashoffset: -226; }
+}
+
+@keyframes net-twinkle {
+  50% { opacity: 0.2; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .net-glow,
+  .net-sat,
+  .net-sparks circle { animation: none; }
+  .net-flow { display: none; }
+}
 
 /* --- Metric cards ------------------------------------------------------ */
 .dashboard-metrics {
@@ -3005,14 +3064,12 @@ select.dash-status-select {
   .metric-line { height: 54px; }
   .metric-icon { width: 56px; height: 56px; }
   .metric-card:has(.metric-badge) .metric-meta { padding-right: 3.6rem; }
-  .dashboard-hero { padding: var(--space-5) var(--space-8) var(--space-5) var(--space-5); }
-  .hero-ribbons { display: block; }
-  .hero-art { width: 250px; margin: -28px var(--space-8) -40px -24px; }
+  .dashboard-hero { padding: var(--space-6) var(--space-8); justify-content: space-between; gap: var(--space-5); }
+  .hero-art { position: relative; right: auto; bottom: auto; flex: 0 1 460px; width: auto; min-width: 280px; margin: -16px -12px -24px 0; opacity: 1; }
 }
 
 @media (min-width: 1080px) {
   .dashboard-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .dashboard-header { padding-right: 136px; }
 }
 
 /* Same 4-column grid as the metric cards, so the activity panel lines up
