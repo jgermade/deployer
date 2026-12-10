@@ -1,10 +1,15 @@
 <script :setup="{ modalOnly }">
   // `modalOnly`: mounted over another view (the Dashboard's "New deployment"
   // button) to show just the create dialog, without the project list.
-  const [{ store, apiGet, apiPost, navigate, notify, confirmAction }, fmt, { startSheetDrag }, EntityIcon] =
-    await $importAll(["../lib/api.js", "../lib/format.js", "../lib/sheet.js", "../components/EntityIcon.html"]);
+  const [{ store, apiGet, apiPost, navigate, notify, confirmAction }, fmt, { startSheetDrag }, EntityIcon, { highlightYaml }] =
+    await $importAll(["../lib/api.js", "../lib/format.js", "../lib/sheet.js", "../components/EntityIcon.html", "../lib/yaml-highlight.js"]);
 
   let yamlProjects = [];
+  // Path of the YAML config file the server loaded, if it reports one.
+  let configPath = "";
+  // YAML viewer: the project shown and its highlighted lines.
+  let yamlView = null;
+  let yamlLines = [];
   let managedProjects = [];
   let targets = [];
   let busy = false;
@@ -400,6 +405,7 @@
         apiGet("/api/admin/targets"),
       ]);
       yamlProjects = pData.yaml_projects || [];
+      configPath = pData.config_path || "";
       managedProjects = pData.managed_projects || [];
       targets = tData.targets || [];
       if (!newDelivTarget && targets.length > 0) {
@@ -1065,6 +1071,39 @@
     }
   };
 
+  const yamlDialog = () => document.getElementById("yaml-dialog");
+
+  const openYaml = (p) => {
+    yamlView = p;
+    yamlLines = highlightYaml(p.yaml || "");
+    const dlg = yamlDialog();
+    if (dlg && !dlg.open) dlg.showModal();
+  };
+
+  const closeYaml = () => {
+    const dlg = yamlDialog();
+    if (dlg && dlg.open) dlg.close();
+  };
+
+  const onYamlClick = (ev) => {
+    if (ev.target === ev.currentTarget) {
+      const r = ev.currentTarget.getBoundingClientRect();
+      const inside = ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
+      if (!inside) closeYaml();
+    }
+  };
+
+  const onYamlDrag = (ev) => startSheetDrag(ev, () => closeYaml());
+
+  const copyYaml = async () => {
+    try {
+      await navigator.clipboard.writeText(yamlView ? yamlView.yaml || "" : "");
+      notify("ok", "Copied the project's YAML to the clipboard.");
+    } catch {
+      notify("err", "Could not copy to the clipboard.");
+    }
+  };
+
   const summarizeTriggers = (p) => {
     const list = normalizeTriggers(p.config || {});
     if (list.length === 0) return "none";
@@ -1149,26 +1188,70 @@
       <h2>YAML-configured</h2>
       <span class="muted">{{ yamlProjects.length }} {{ yamlProjects.length === 1 ? "project" : "projects" }}</span>
     </div>
-    <span class="muted section-bar-note">Read-only here: change them in the config file.</span>
+    <span class="muted section-bar-note">Read-only</span>
   </div>
+  <p class="section-help">
+    Defined under <code>projects:</code> in
+    <code :if="configPath">{{ configPath }}</code><span :else>the server's config file</span>.
+    Edit the file, then reload it with <code>systemctl reload deployer</code> (it sends
+    <code>SIGHUP</code>; an invalid file is rejected and the running config kept) or restart the server.
+  </p>
   <div class="card">
     <ul class="entity-list" :if="yamlProjects.length > 0">
-      <li class="entity-item" :each="p in yamlProjects">
+      <li class="entity-item entity-item-link" :each="p in yamlProjects">
         <EntityIcon :kind="'yaml'" />
         <div class="entity-meta">
           <div class="entity-title">
-            <strong>{{ p.name }}</strong>
+            <button type="button" class="entity-link" :disabled="!p.yaml" @click="openYaml(p)">
+              <strong>{{ p.name }}</strong>
+            </button>
             <span class="badge muted">YAML</span>
           </div>
           <div class="entity-sub">
             <span class="mono">{{ p.image }}</span> · {{ (p.environments || []).join(", ") }}
           </div>
         </div>
+        <svg class="entity-chevron" :if="p.yaml" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
       </li>
     </ul>
     <div class="empty-state" :else>No projects in the YAML config file.</div>
   </div>
 </main>
+
+<!-- Read-only YAML of a project defined in the config file -->
+<dialog
+  id="yaml-dialog"
+  class="modal-dialog wizard-dialog"
+  aria-labelledby="yaml-dialog-title"
+  :if="!modalOnly"
+  @click="onYamlClick"
+>
+  <div class="sheet-grab" aria-hidden="true" @pointerdown="onYamlDrag"><span class="sheet-handle"></span></div>
+  <div class="modal-head" @pointerdown="onYamlDrag">
+    <div class="modal-head-title">
+      <EntityIcon :kind="'yaml'" />
+      <div>
+        <h2 id="yaml-dialog-title">{{ yamlView ? yamlView.name : "" }}</h2>
+        <div class="modal-head-sub mono">{{ configPath || "config file" }} · read-only</div>
+      </div>
+    </div>
+    <button type="button" class="icon-btn" aria-label="Close" @click="closeYaml">×</button>
+  </div>
+  <div class="modal-body">
+    <pre class="code-block yaml" tabindex="0" aria-label="Project YAML"><code><span class="code-line" :each="line in yamlLines"><span :each="tok in line" :class="tok.c">{{ tok.t }}</span></span></code></pre>
+  </div>
+  <div class="modal-foot">
+    <div class="row-actions">
+      <button type="button" class="btn ghost" @click="closeYaml">Close</button>
+    </div>
+    <div class="row-actions">
+      <button type="button" class="btn secondary" @click="copyYaml">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        Copy YAML
+      </button>
+    </div>
+  </div>
+</dialog>
 
 <!-- Shared Create / Edit Deploy Modal -->
 <dialog

@@ -2709,6 +2709,54 @@ async fn spa_routes_serve_index_without_404() {
 }
 
 #[tokio::test]
+async fn projects_list_includes_yaml_source_of_config_file() {
+    let h = start_admin(0).await;
+    let (cookie, _csrf) = login_with_otp(&h, "ops@example.com").await;
+    let get_projects = || async {
+        h.http
+            .get(format!("{}/api/admin/projects", h.base))
+            .header(reqwest::header::COOKIE, &cookie)
+            .send()
+            .await
+            .expect("list projects")
+            .json::<Value>()
+            .await
+            .expect("projects json")
+    };
+
+    // Without a recorded source there is no path and no YAML.
+    let before = get_projects().await;
+    assert!(before["config_path"].is_null());
+    assert!(before["yaml_projects"][0]["yaml"].is_null());
+
+    // A file with a comment above the project: the YAML keeps it, as written.
+    let dir = std::env::temp_dir().join(format!("deployer-src-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("config.yaml");
+    let text = CONFIG_WITH_ADMIN.replace("projects:\n  app:", "projects:\n  # Main app.\n  app:");
+    std::fs::write(&path, &text).expect("write config");
+    h.app.load_config_source(&path);
+
+    let after = get_projects().await;
+    let expected_path = std::fs::canonicalize(&path).expect("canonical");
+    assert_eq!(
+        after["config_path"].as_str(),
+        Some(expected_path.to_str().expect("utf-8 path"))
+    );
+    let yaml = after["yaml_projects"][0]["yaml"]
+        .as_str()
+        .expect("yaml text");
+    assert!(
+        yaml.starts_with("# Main app.\napp:\n  artifact:\n"),
+        "{yaml}"
+    );
+    assert!(yaml.contains("image: ghcr.io/owner/app"), "{yaml}");
+    assert!(!yaml.contains("issuers:"), "only the project block: {yaml}");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
 async fn spa_favicon_is_served_and_allowed_by_csp() {
     let h = start_admin(0).await;
 

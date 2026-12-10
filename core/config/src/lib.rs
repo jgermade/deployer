@@ -8,6 +8,7 @@
 //! checks cross-field rules and reports every problem it finds at once.
 
 mod schema;
+mod source;
 mod types;
 mod validate;
 
@@ -19,6 +20,7 @@ pub use schema::{
     GitHubAppConfig, GitHubDeploymentRule, Issuer, Notification, NotificationEvent, Project,
     RegistryAuthConfig, ServerConfig, SmtpConfig, SmtpTls, Target,
 };
+pub use source::project_sources;
 pub use types::{Name, VersionPattern};
 pub use validate::{is_valid_email, is_valid_host};
 

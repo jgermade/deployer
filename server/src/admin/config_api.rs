@@ -2727,17 +2727,23 @@ async fn projects_list<B: Backends>(
     }
 
     let cfg = app.base_config();
+    let source = app.config_source();
     let yaml_projects: Vec<serde_json::Value> = cfg
         .projects
         .iter()
         .map(|(name, proj)| {
             let envs: Vec<String> = proj.environments.keys().map(ToString::to_string).collect();
+            // The project's YAML as written in the file (it only names secret env vars).
+            let yaml = source
+                .as_ref()
+                .and_then(|s| s.projects_yaml.get(name.as_str()).cloned());
             json!({
                 "name": name.to_string(),
                 "source": "yaml",
                 "image": proj.artifact.image,
                 "version_pattern": proj.artifact.version_pattern.as_str(),
                 "environments": envs,
+                "yaml": yaml,
             })
         })
         .collect();
@@ -2767,6 +2773,7 @@ async fn projects_list<B: Backends>(
     json_ok(json!({
         "yaml_projects": yaml_projects,
         "managed_projects": ui_projects,
+        "config_path": source.map(|s| s.path.display().to_string()),
     }))
 }
 

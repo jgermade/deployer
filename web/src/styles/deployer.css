@@ -4057,3 +4057,119 @@ c79-entity-icon {
 .result-row + .result-row {
   margin-top: var(--space-3);
 }
+
+/* --- Clickable entity rows (YAML projects) -------------------------------- */
+
+.section-help {
+  max-width: 80ch;
+  margin: calc(var(--space-2) * -1) 0 var(--space-4);
+  color: #5f6f8f;
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}
+
+.entity-item-link {
+  position: relative;
+}
+
+/* The name is the row's button; its ::after stretches over the whole row. */
+.entity-link {
+  padding: 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.entity-link::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+}
+
+.entity-link:disabled {
+  cursor: default;
+}
+
+.entity-link:focus-visible {
+  outline: none;
+}
+
+.entity-item-link:has(.entity-link:focus-visible) {
+  outline: 2px solid var(--brand);
+  outline-offset: 4px;
+  border-radius: 10px;
+}
+
+.entity-item-link:hover .entity-link:not(:disabled) strong {
+  color: #c2410c;
+}
+
+.entity-chevron {
+  flex-shrink: 0;
+  color: #8a97b0;
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+.entity-item-link:hover .entity-chevron {
+  color: #c2410c;
+  transform: translateX(2px);
+}
+
+/* --- Read-only code viewer -------------------------------------------------- */
+
+@media (min-width: 640px) {
+  #yaml-dialog {
+    width: min(820px, calc(100vw - 2 * var(--space-6)));
+    max-width: min(820px, calc(100vw - 2 * var(--space-6)));
+  }
+}
+
+.code-block {
+  margin: 0;
+  max-height: 60vh;
+  overflow: auto;
+  padding: var(--space-4) var(--space-5);
+  background: #0f1729;
+  color: #e2e8f0;
+  border-radius: 12px;
+  font-family: var(--mono);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  tab-size: 2;
+}
+
+.code-block:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+/* Reset the inline `code` chip style: here it is the block's whole content. */
+.code-block code {
+  display: block;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  color: inherit;
+  font: inherit;
+  white-space: pre;
+}
+
+.code-line {
+  display: block;
+  min-height: 1.6em;
+}
+
+/* YAML tokens (see lib/yaml-highlight.js). >= 4.5:1 on #0f1729. */
+.code-block .y-key { color: #7dd3fc; }
+.code-block .y-punct { color: #94a3b8; }
+.code-block .y-str { color: #86efac; }
+.code-block .y-num { color: #fdba74; }
+.code-block .y-lit { color: #f0abfc; }
+.code-block .y-anchor,
+.code-block .y-tag { color: #c4b5fd; }
+.code-block .y-val { color: #e2e8f0; }
+.code-block .y-comment { color: #8b9bb4; font-style: italic; }
