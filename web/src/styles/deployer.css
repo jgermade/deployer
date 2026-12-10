@@ -4177,6 +4177,15 @@ c79-entity-icon {
   font-size: var(--text-base);
 }
 
+/* Inline tags next to a row title: compact, so they read as metadata, not buttons. */
+.entity-title .badge {
+  min-height: 0;
+  padding: 0.05rem 0.45rem;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  gap: 0.3rem;
+}
+
 .entity-sub {
   color: #5f6f8f;
   font-size: var(--text-sm);
