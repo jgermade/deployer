@@ -555,17 +555,17 @@
         Code hosts, deploy notifications, private container registries and signed inbound webhooks.
       </p>
     </div>
-    <div class="page-actions">
-      <button type="button" class="btn" @click="openWizard()">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-        Add integration
-      </button>
-    </div>
   </header>
 
-  <div class="section-bar section-bar-first">
-    <h2>Connected</h2>
-    <span class="muted">{{ connections.length }} {{ connections.length === 1 ? "integration" : "integrations" }}</span>
+  <div class="section-bar section-bar-first section-bar-action">
+    <div class="section-bar-title">
+      <h2>Connected</h2>
+      <span class="muted">{{ connections.length }} {{ connections.length === 1 ? "integration" : "integrations" }}</span>
+    </div>
+    <button type="button" class="btn sm" @click="openWizard()">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      Add integration
+    </button>
   </div>
   <div class="card">
     <ul class="integration-list" :if="connections.length > 0">

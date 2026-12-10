@@ -4024,6 +4024,22 @@ c79-provider-icon {
   margin-bottom: var(--space-6);
 }
 
+/* Section bar with a title + count on the left and an action on the right. */
+.section-bar-action {
+  align-items: center;
+}
+
+.section-bar-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
+.section-bar-title > .muted {
+  color: #5f6f8f;
+  font-size: var(--text-sm);
+}
+
 /* First section right under the page header. */
 .section-bar-first {
   margin-top: 0;
