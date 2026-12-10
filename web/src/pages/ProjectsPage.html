@@ -342,12 +342,6 @@
       ghConnected = Boolean(ghData.connected);
       ghRepos = ghData.repos || [];
       ghLoaded = true;
-      if (ghConnected && ghRepos.length > 0 && (!newTrigRepo || newTrigRepo === "org/app")) {
-        newTrigRepo = ghRepos[0].full_name;
-        newTrigBranch = ghRepos[0].default_branch || "main";
-        if (newTrigKind === "github_oidc") syncGithubOidcSub();
-        if (newTrigKind === "github_branch") loadBranches(newTrigRepo);
-      }
     } catch {
       ghConnected = false;
       ghRepos = [];
@@ -364,12 +358,6 @@
       glConnected = Boolean(glData.connected);
       glProjects = glData.projects || [];
       glLoaded = true;
-      if (glConnected && glProjects.length > 0 && (!newTrigGitlabProject || newTrigGitlabProject === "group/app")) {
-        newTrigGitlabProject = glProjects[0].path_with_namespace;
-        newTrigBranch = glProjects[0].default_branch || "main";
-        if (newTrigKind === "gitlab_oidc") syncGitlabOidcSub();
-        if (newTrigKind === "gitlab_branch") loadGitlabBranches(newTrigGitlabProject);
-      }
     } catch {
       glConnected = false;
       glProjects = [];
@@ -385,16 +373,10 @@
       newTrigKind = "github_release";
       newTrigIssuer = "github";
       ensureGithubRepos();
-      if (ghConnected && ghRepos.length > 0 && (!newTrigRepo || newTrigRepo === "org/app")) {
-        onGithubRepoChange(ghRepos[0].full_name);
-      }
     } else if (provider === "gitlab") {
       newTrigKind = "gitlab_release";
       newTrigIssuer = "gitlab";
       ensureGitlabProjects();
-      if (glConnected && glProjects.length > 0 && (!newTrigGitlabProject || newTrigGitlabProject === "group/app")) {
-        onGitlabProjectChange(glProjects[0].path_with_namespace);
-      }
     } else if (provider === "custom") {
       newTrigKind = "custom_webhook";
       newTrigIssuer = "oidc";
@@ -454,9 +436,10 @@
     newTrigProvider = "github";
     newTrigKind = "github_release";
     newTrigIssuer = "github";
-    newTrigRepo = ghConnected && ghRepos.length > 0 ? ghRepos[0].full_name : "";
-    newTrigGitlabProject = glConnected && glProjects.length > 0 ? glProjects[0].path_with_namespace : "";
-    newTrigBranch = ghConnected && ghRepos.length > 0 ? ghRepos[0].default_branch || "main" : "main";
+    // Repository / project start empty: the user picks one explicitly.
+    newTrigRepo = "";
+    newTrigGitlabProject = "";
+    newTrigBranch = "main";
     newTrigSub = `repo:${newTrigRepo || "org/app"}:environment:${defaultEnv || "production"}`;
     newTrigCreators = "";
     newTrigRefPattern = "^v\\d+\\.\\d+\\.\\d+$";
@@ -1139,13 +1122,11 @@
         Configure deployment pipelines: Triggers → Fetches → Transforms → Deliveries.
       </p>
     </div>
-    <div class="page-actions" :if="isOwner">
-      <button type="button" class="btn" @click="openNewModal">+ New deployment</button>
-    </div>
   </header>
 
   <div class="card">
-  <div class="tabs" role="tablist" aria-label="Project source">
+  <div class="tabs">
+  <div class="tabs-list" role="tablist" aria-label="Project source">
     <button
       type="button"
       role="tab"
@@ -1166,6 +1147,14 @@
     >
       <span>YAML-configured</span><span class="count">{{ yamlProjects.length }}</span>
     </button>
+  </div>
+  <!-- New deployments are UI-managed; the action sits next to the tabs. -->
+  <div class="tabs-actions" :if="isOwner">
+    <button type="button" class="btn sm" aria-label="New deployment" @click="openNewModal">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      <span class="btn-label">New deployment</span>
+    </button>
+  </div>
   </div>
 
   <div :if="listTab === 'managed'" role="tabpanel">
