@@ -2543,19 +2543,60 @@ td.empty-state {
 .net-sat:nth-child(5) { animation-duration: 7.5s; animation-delay: -4s; }
 .net-sat:nth-child(6) { animation-duration: 5s; animation-delay: -0.8s; }
 
-/* Short bright dashes running from the core to each node. */
+/* Short bright dashes run from the core to each node (every link normalised to
+   pathLength 100, so all arrive at 83% of the 3.2s cycle). When a dash lands, its
+   node flashes and pops, and a ring ripples out. Each node shares its link's delay. */
 .net-flow path {
-  stroke-dasharray: 6 220;
+  stroke-dasharray: 4 112;
   stroke-dashoffset: 0;
   opacity: 0.9;
   animation: net-flow 3.2s linear infinite;
 }
 
-.net-flow path:nth-child(2) { animation-delay: -0.6s; }
-.net-flow path:nth-child(3) { animation-delay: -1.4s; }
-.net-flow path:nth-child(4) { animation-delay: -2s; }
-.net-flow path:nth-child(5) { animation-delay: -2.6s; }
-.net-flow path:nth-child(6) { animation-delay: -1s; }
+.net-hit,
+.net-ping,
+.net-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation-duration: 3.2s;
+  animation-timing-function: ease-out;
+  animation-iteration-count: infinite;
+}
+
+.net-hit { animation-name: net-hit; }
+.net-dot { animation-name: net-dot; }
+
+.net-ping {
+  opacity: 0;
+  animation-name: net-ping;
+}
+
+.net-flow path:nth-child(2),
+.net-sat:nth-child(2) :is(.net-hit, .net-ping, .net-dot) { animation-delay: -0.6s; }
+.net-flow path:nth-child(3),
+.net-sat:nth-child(3) :is(.net-hit, .net-ping, .net-dot) { animation-delay: -1.4s; }
+.net-flow path:nth-child(4),
+.net-sat:nth-child(4) :is(.net-hit, .net-ping, .net-dot) { animation-delay: -2s; }
+.net-flow path:nth-child(5),
+.net-sat:nth-child(5) :is(.net-hit, .net-ping, .net-dot) { animation-delay: -2.6s; }
+.net-flow path:nth-child(6),
+.net-sat:nth-child(6) :is(.net-hit, .net-ping, .net-dot) { animation-delay: -1s; }
+
+@keyframes net-hit {
+  0%, 80%, 100% { transform: scale(1); filter: none; }
+  86% { transform: scale(1.08); filter: brightness(1.55) drop-shadow(0 0 6px rgba(255, 176, 112, 0.85)); }
+}
+
+@keyframes net-dot {
+  0%, 80%, 100% { transform: scale(1); }
+  86% { transform: scale(2); }
+}
+
+@keyframes net-ping {
+  0%, 82% { opacity: 0; transform: scale(0.5); }
+  86% { opacity: 0.85; }
+  100% { opacity: 0; transform: scale(1.7); }
+}
 
 .net-sparks circle {
   animation: net-twinkle 3s ease-in-out infinite;
@@ -2575,7 +2616,7 @@ td.empty-state {
 
 @keyframes net-flow {
   from { stroke-dashoffset: 0; }
-  to { stroke-dashoffset: -226; }
+  to { stroke-dashoffset: -116; }
 }
 
 @keyframes net-twinkle {
@@ -2585,7 +2626,10 @@ td.empty-state {
 @media (prefers-reduced-motion: reduce) {
   .net-glow,
   .net-sat,
+  .net-hit,
+  .net-dot,
   .net-sparks circle { animation: none; }
+  .net-ping { display: none; }
   .net-flow { display: none; }
 }
 
