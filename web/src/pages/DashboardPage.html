@@ -297,10 +297,14 @@
             <stop offset="0" stop-color="#64748b"/>
             <stop offset="1" stop-color="#1e293b"/>
           </radialGradient>
-          <radialGradient id="heroCloud" cx="0.5" cy="0.3" r="0.8">
+          <linearGradient id="heroCloud" x1="0" y1="104" x2="0" y2="182" gradientUnits="userSpaceOnUse">
             <stop offset="0" stop-color="#ffffff"/>
-            <stop offset="1" stop-color="#fde7d8"/>
-          </radialGradient>
+            <stop offset="0.55" stop-color="#fff6f0"/>
+            <stop offset="1" stop-color="#fbdcc6"/>
+          </linearGradient>
+          <filter id="heroSoft" x="-20%" y="-20%" width="140%" height="140%">
+            <feGaussianBlur stdDeviation="4"/>
+          </filter>
         </defs>
         <circle cx="120" cy="100" r="96" fill="url(#heroGlow)"/>
         <g transform="translate(152 74) rotate(42)">
@@ -318,13 +322,16 @@
           <ellipse cx="-3.5" cy="-10" rx="3.6" ry="2.4" fill="#fff" opacity="0.65"/>
           <path d="M-4 30H4L2 50H-2Z" fill="#c2410c"/>
         </g>
-        <g fill="url(#heroCloud)">
-          <circle cx="58" cy="150" r="24"/>
-          <circle cx="88" cy="140" r="28"/>
-          <circle cx="120" cy="156" r="20"/>
-          <circle cx="30" cy="162" r="20"/>
-          <circle cx="146" cy="168" r="16"/>
-          <rect x="10" y="158" width="160" height="30" rx="15"/>
+        <!-- One continuous silhouette, so the puffs read as a single cloud. -->
+        <path d="M2 190V168C2 155 12 145 25 146C27 131 40 121 55 123C62 107 80 99 97 104C112 108 121 120 121 133C133 128 146 135 149 147C161 146 171 155 172 166C180 168 186 176 186 190Z" fill="url(#heroCloud)"/>
+        <g filter="url(#heroSoft)" fill="#ffffff">
+          <ellipse cx="92" cy="118" rx="18" ry="9" opacity="0.9"/>
+          <ellipse cx="54" cy="136" rx="14" ry="7" opacity="0.8"/>
+          <ellipse cx="136" cy="146" rx="10" ry="5" opacity="0.7"/>
+        </g>
+        <g filter="url(#heroSoft)" fill="#f6c7a6" opacity="0.45">
+          <ellipse cx="78" cy="160" rx="30" ry="6"/>
+          <ellipse cx="140" cy="170" rx="22" ry="5"/>
         </g>
         <g fill="#ff8a3d">
           <circle cx="214" cy="104" r="2.4" opacity="0.5"/>
