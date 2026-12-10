@@ -75,7 +75,7 @@
       notify("err", `GitLab OAuth connection failed (${glErr}).`);
     }
     if (okState || errState || glOk || glErr) {
-      window.history.replaceState({}, "", "/integrations");
+      window.history.replaceState({}, "", "/integrations/");
     }
   };
 

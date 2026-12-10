@@ -1120,12 +1120,12 @@
 
   const goTargets = () => {
     forceCloseModal();
-    navigate("/targets");
+    navigate("/targets/");
   };
 
   const goIntegrations = () => {
     forceCloseModal();
-    navigate("/integrations");
+    navigate("/integrations/");
   };
 
   await load();
@@ -1528,7 +1528,7 @@
             </div>
 
             <p class="muted" :if="!ghConnected && !ghLoadingRepos">
-              Tip: <a class="link" href="/integrations" @click.prevent="goIntegrations">Connect GitHub App in 1 click</a> to auto-list repositories, branches, and register webhooks automatically.
+              Tip: <a class="link" href="/integrations/" @click.prevent="goIntegrations">Connect GitHub App in 1 click</a> to auto-list repositories, branches, and register webhooks automatically.
             </p>
 
             <div class="form-row" :if="newTrigKind === 'github_branch'">
@@ -1651,7 +1651,7 @@
             </div>
 
             <p class="muted" :if="!glConnected && !glLoadingProjects">
-              Tip: <a class="link" href="/integrations" @click.prevent="goIntegrations">Connect GitLab in Integrations</a> to auto-list projects, branches, and register webhooks in 1 click.
+              Tip: <a class="link" href="/integrations/" @click.prevent="goIntegrations">Connect GitLab in Integrations</a> to auto-list projects, branches, and register webhooks in 1 click.
             </p>
 
             <div class="form-row" :if="newTrigKind === 'gitlab_branch'">
@@ -1749,7 +1749,7 @@
 
             <p class="muted" :elseif="newTrigKind === 'custom_webhook'">
               Endpoint: <code class="mono">/v1/webhooks/custom/{{ deployName || "&lt;deploy&gt;" }}/{{ defaultEnv || "production" }}</code>.
-              Manage signing secrets in <a class="link" href="/integrations" @click.prevent="goIntegrations">Integrations → Inbound Webhooks</a>.
+              Manage signing secrets in <a class="link" href="/integrations/" @click.prevent="goIntegrations">Integrations → Inbound Webhooks</a>.
             </p>
           </div>
 
@@ -1980,7 +1980,7 @@
             </div>
           </div>
           <p class="muted" :if="targets.length === 0">
-            No targets defined yet. Create one in <a class="link" href="/targets" @click.prevent="goTargets">Targets</a>.
+            No targets defined yet. Create one in <a class="link" href="/targets/" @click.prevent="goTargets">Targets</a>.
           </p>
           <button type="button" class="btn secondary sm" @click="addDelivery">+ Add delivery</button>
         </div>

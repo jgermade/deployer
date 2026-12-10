@@ -36,28 +36,28 @@
 
   <nav class="subnav" aria-label="Admin sections">
     <a
-      href="/users"
+      href="/users/"
       :if="canManageUsers"
       :class.active="section === 'users'"
       :aria-current="section === 'users' ? 'page' : null"
-      @click.prevent="go('/users')"
+      @click.prevent="go('/users/')"
     >
       Users &amp; roles
     </a>
     <a
-      href="/audit"
+      href="/audit/"
       :class.active="section === 'audit'"
       :aria-current="section === 'audit' ? 'page' : null"
-      @click.prevent="go('/audit')"
+      @click.prevent="go('/audit/')"
     >
       Audit log
     </a>
     <a
-      href="/settings"
+      href="/settings/"
       :if="canManageSettings"
       :class.active="section === 'settings'"
       :aria-current="section === 'settings' ? 'page' : null"
-      @click.prevent="go('/settings')"
+      @click.prevent="go('/settings/')"
     >
       Email (SMTP)
     </a>

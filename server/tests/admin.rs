@@ -1003,7 +1003,7 @@ async fn rbac_enforces_owner_admin_and_member_permissions() {
     let (owner_cookie, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
     let owner_users = h
         .http
-        .get(format!("{}/users", h.base))
+        .get(format!("{}/users/", h.base))
         .header("cookie", &owner_cookie)
         .send()
         .await
@@ -1299,10 +1299,10 @@ async fn dashboard_filtering_and_deploy_detail_page() {
         .expect("missing");
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 
-    // Styleguide route serves the embedded SPA shell.
+    // Styleguide route (canonical trailing-slash URL) serves the embedded SPA shell.
     let sg = h
         .http
-        .get(format!("{}/styleguide", h.base))
+        .get(format!("{}/styleguide/", h.base))
         .send()
         .await
         .expect("styleguide");
@@ -2635,8 +2635,15 @@ async fn spa_routes_serve_index_without_404() {
         return;
     }
 
+    let index = h
+        .http
+        .get(format!("{}/", h.base))
+        .send()
+        .await
+        .expect("get /");
+    assert_eq!(index.status(), StatusCode::OK);
+
     for path in [
-        "/",
         "/setup",
         "/login",
         "/passkeys",
@@ -2652,18 +2659,53 @@ async fn spa_routes_serve_index_without_404() {
         "/account",
         "/styleguide",
     ] {
+        // The canonical URL ends with a slash and serves the SPA.
         let resp = h
             .http
-            .get(format!("{}{path}", h.base))
+            .get(format!("{}{path}/", h.base))
             .send()
             .await
             .expect("get spa route");
         assert_eq!(
             resp.status(),
             StatusCode::OK,
-            "SPA route {path} should return 200 OK"
+            "SPA route {path}/ should return 200 OK"
+        );
+
+        // The slash-less form permanently redirects to the canonical one.
+        let resp = h
+            .http
+            .get(format!("{}{path}", h.base))
+            .send()
+            .await
+            .expect("get slash-less spa route");
+        assert_eq!(
+            resp.status(),
+            StatusCode::PERMANENT_REDIRECT,
+            "{path} should redirect"
+        );
+        assert_eq!(
+            resp.headers()
+                .get(reqwest::header::LOCATION)
+                .expect("location header"),
+            format!("{path}/").as_str()
         );
     }
+
+    // The query string survives the redirect.
+    let resp = h
+        .http
+        .get(format!("{}/integrations?github=connected", h.base))
+        .send()
+        .await
+        .expect("get with query");
+    assert_eq!(resp.status(), StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(
+        resp.headers()
+            .get(reqwest::header::LOCATION)
+            .expect("location header"),
+        "/integrations/?github=connected"
+    );
 }
 
 #[tokio::test]
@@ -2810,7 +2852,7 @@ async fn github_app_manifest_connect_install_and_disconnect_lifecycle() {
             .headers()
             .get(reqwest::header::LOCATION)
             .expect("location header"),
-        "/integrations?github_error=invalid_state"
+        "/integrations/?github_error=invalid_state"
     );
 
     // 3. Callback with valid state exchanges code and redirects to GitHub App install URL.
@@ -2850,7 +2892,7 @@ async fn github_app_manifest_connect_install_and_disconnect_lifecycle() {
             .headers()
             .get(reqwest::header::LOCATION)
             .expect("location header"),
-        "/integrations?github=connected"
+        "/integrations/?github=connected"
     );
 
     // 5. Connect a second organization App alongside the first.
@@ -3241,7 +3283,7 @@ async fn gitlab_integration_projects_branches_webhook_and_dispatch() {
             .headers()
             .get(reqwest::header::LOCATION)
             .expect("location"),
-        "/integrations?gitlab=connected"
+        "/integrations/?gitlab=connected"
     );
 
     let integ: Value = h

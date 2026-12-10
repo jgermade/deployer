@@ -154,20 +154,20 @@
       </a>
       <a
         class="rail-item"
-        href="/deploys"
+        href="/deploys/"
         :class.active="isDeploys"
         :aria-current="isDeploys ? 'page' : null"
-        @click.prevent="go('/deploys')"
+        @click.prevent="go('/deploys/')"
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
         <span class="rail-label">Projects</span>
       </a>
       <a
         class="rail-item"
-        href="/targets"
+        href="/targets/"
         :class.active="store.path === '/targets'"
         :aria-current="store.path === '/targets' ? 'page' : null"
-        @click.prevent="go('/targets')"
+        @click.prevent="go('/targets/')"
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>
         <span class="rail-label">Targets</span>
@@ -175,30 +175,30 @@
       <a
         :if="canManageSettings"
         class="rail-item"
-        href="/integrations"
+        href="/integrations/"
         :class.active="store.path === '/integrations'"
         :aria-current="store.path === '/integrations' ? 'page' : null"
-        @click.prevent="go('/integrations')"
+        @click.prevent="go('/integrations/')"
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
         <span class="rail-label">Integrations</span>
       </a>
       <a
         class="rail-item rail-end"
-        href="/admin"
+        href="/admin/"
         :class.active="isAdminRoute"
         :aria-current="isAdminRoute ? 'page' : null"
-        @click.prevent="go('/admin')"
+        @click.prevent="go('/admin/')"
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>
         <span class="rail-label">Admin</span>
       </a>
       <a
         class="rail-item rail-desktop"
-        href="/styleguide"
+        href="/styleguide/"
         :class.active="store.path === '/styleguide'"
         :aria-current="store.path === '/styleguide' ? 'page' : null"
-        @click.prevent="go('/styleguide')"
+        @click.prevent="go('/styleguide/')"
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.13-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.55-2.5 5.55-5.55C21.97 6.01 17.46 2 12 2z"/></svg>
         <span class="rail-label">Styleguide</span>
@@ -215,11 +215,11 @@
       <span class="topbar-title">{{ pageTitle }}</span>
       <a
         class="account-chip"
-        href="/account"
+        href="/account/"
         :class.active="isAccountRoute"
         :aria-current="isAccountRoute ? 'page' : null"
         :aria-label="`Account: ${store.user.email}`"
-        @click.prevent="go('/account')"
+        @click.prevent="go('/account/')"
       >
         <span class="avatar" aria-hidden="true">{{ initial }}</span>
         <span class="account-email">{{ store.user.email }}</span>
@@ -243,9 +243,9 @@
         <span class="mono muted">deployer · control plane</span>
         <nav class="footer-links" aria-label="Footer">
           <a
-            href="/styleguide"
+            href="/styleguide/"
             :class.active="store.path === '/styleguide'"
-            @click.prevent="go('/styleguide')"
+            @click.prevent="go('/styleguide/')"
           >
             Styleguide
           </a>

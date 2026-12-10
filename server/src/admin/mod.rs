@@ -203,21 +203,16 @@ pub(crate) fn router<B: Backends>() -> Router<Arc<App<B>>> {
         .merge(config_api::router::<B>());
 
     if spa::HAS_SPA {
-        base.route("/", get(spa::index))
-            .route("/setup", get(spa::index))
-            .route("/login", get(spa::index))
-            .route("/passkeys", get(spa::index))
-            .route("/deploys", get(spa::index))
-            .route("/deploys/{id}", get(spa::index))
-            .route("/users", get(spa::index))
-            .route("/settings", get(spa::index))
-            .route("/targets", get(spa::index))
-            .route("/integrations", get(spa::index))
-            .route("/projects", get(spa::index))
-            .route("/audit", get(spa::index))
-            .route("/admin", get(spa::index))
-            .route("/account", get(spa::index))
-            .route("/styleguide", get(spa::index))
+        // SPA pages use canonical trailing-slash URLs (`/targets/`, `/deploys/7/`),
+        // which map cleanly onto static hosting rewrites. The slash-less form
+        // permanently redirects to the canonical one, query string included.
+        let mut router = base.route("/", get(spa::index));
+        for page in SPA_PAGES {
+            router = router
+                .route(page, get(spa::redirect_to_slash))
+                .route(&format!("{page}/"), get(spa::index));
+        }
+        router
     } else {
         base.route("/assets/admin.css", get(asset_css))
             .route("/assets/admin.js", get(asset_js))
@@ -231,6 +226,24 @@ pub(crate) fn router<B: Backends>() -> Router<Arc<App<B>>> {
             .route("/styleguide", get(styleguide_get::<B>))
     }
 }
+
+/// SPA page routes, without their canonical trailing slash.
+const SPA_PAGES: &[&str] = &[
+    "/setup",
+    "/login",
+    "/passkeys",
+    "/deploys",
+    "/deploys/{id}",
+    "/users",
+    "/settings",
+    "/targets",
+    "/integrations",
+    "/projects",
+    "/audit",
+    "/admin",
+    "/account",
+    "/styleguide",
+];
 
 // --- Security headers & response helpers -----------------------------------
 

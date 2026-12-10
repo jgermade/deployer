@@ -1211,7 +1211,7 @@ async fn github_manifest_callback<B: Backends>(
         }
         SessionAuth::Forbidden => {
             return with_security_headers(
-                Redirect::to("/integrations?github_error=owner_required").into_response(),
+                Redirect::to("/integrations/?github_error=owner_required").into_response(),
             );
         }
     };
@@ -1225,7 +1225,7 @@ async fn github_manifest_callback<B: Backends>(
         raw_pending.and_then(|s| serde_json::from_str::<PendingGithubManifestState>(&s).ok())
     else {
         return with_security_headers(
-            Redirect::to("/integrations?github_error=invalid_state").into_response(),
+            Redirect::to("/integrations/?github_error=invalid_state").into_response(),
         );
     };
 
@@ -1233,7 +1233,7 @@ async fn github_manifest_callback<B: Backends>(
     let expired = now_ts.saturating_sub(pending.created_at) > GITHUB_MANIFEST_STATE_TTL_SECS;
     if expired || !constant_time_str_eq(&pending.state, q.state.trim()) {
         return with_security_headers(
-            Redirect::to("/integrations?github_error=invalid_state").into_response(),
+            Redirect::to("/integrations/?github_error=invalid_state").into_response(),
         );
     }
 
@@ -1247,7 +1247,7 @@ async fn github_manifest_callback<B: Backends>(
         Err(e) => {
             tracing::warn!(error = %e, "GitHub App manifest exchange failed");
             return with_security_headers(
-                Redirect::to("/integrations?github_error=exchange_failed").into_response(),
+                Redirect::to("/integrations/?github_error=exchange_failed").into_response(),
             );
         }
     };
@@ -1284,7 +1284,7 @@ async fn github_manifest_callback<B: Backends>(
         Ok(s) => s,
         Err(_) => {
             return with_security_headers(
-                Redirect::to("/integrations?github_error=save_failed").into_response(),
+                Redirect::to("/integrations/?github_error=save_failed").into_response(),
             );
         }
     };
@@ -1295,7 +1295,7 @@ async fn github_manifest_callback<B: Backends>(
     {
         tracing::error!(error = %e, "cannot save converted github app");
         return with_security_headers(
-            Redirect::to("/integrations?github_error=save_failed").into_response(),
+            Redirect::to("/integrations/?github_error=save_failed").into_response(),
         );
     }
 
@@ -1316,7 +1316,7 @@ async fn github_manifest_callback<B: Backends>(
 
     app.sync_managed_overlay().await;
 
-    let target = install_url.unwrap_or_else(|| "/integrations?github=created".to_owned());
+    let target = install_url.unwrap_or_else(|| "/integrations/?github=created".to_owned());
     with_security_headers(Redirect::to(&target).into_response())
 }
 
@@ -1339,13 +1339,13 @@ async fn github_install_callback<B: Backends>(
         }
         SessionAuth::Forbidden => {
             return with_security_headers(
-                Redirect::to("/integrations?github_error=owner_required").into_response(),
+                Redirect::to("/integrations/?github_error=owner_required").into_response(),
             );
         }
     };
     if q.installation_id == 0 {
         return with_security_headers(
-            Redirect::to("/integrations?github_error=invalid_installation").into_response(),
+            Redirect::to("/integrations/?github_error=invalid_installation").into_response(),
         );
     }
 
@@ -1357,7 +1357,7 @@ async fn github_install_callback<B: Backends>(
     );
     if list.is_empty() {
         return with_security_headers(
-            Redirect::to("/integrations?github_error=not_configured").into_response(),
+            Redirect::to("/integrations/?github_error=not_configured").into_response(),
         );
     }
 
@@ -1379,7 +1379,7 @@ async fn github_install_callback<B: Backends>(
         Ok(s) => s,
         Err(_) => {
             return with_security_headers(
-                Redirect::to("/integrations?github_error=save_failed").into_response(),
+                Redirect::to("/integrations/?github_error=save_failed").into_response(),
             );
         }
     };
@@ -1390,7 +1390,7 @@ async fn github_install_callback<B: Backends>(
     {
         tracing::error!(error = %e, "cannot save github installation_id");
         return with_security_headers(
-            Redirect::to("/integrations?github_error=save_failed").into_response(),
+            Redirect::to("/integrations/?github_error=save_failed").into_response(),
         );
     }
 
@@ -1411,7 +1411,7 @@ async fn github_install_callback<B: Backends>(
 
     app.sync_managed_overlay().await;
 
-    with_security_headers(Redirect::to("/integrations?github=connected").into_response())
+    with_security_headers(Redirect::to("/integrations/?github=connected").into_response())
 }
 
 #[derive(Deserialize, Default)]
@@ -1934,7 +1934,7 @@ async fn gitlab_oauth_callback<B: Backends>(
         }
         SessionAuth::Forbidden => {
             return with_security_headers(
-                Redirect::to("/integrations?gitlab_error=owner_required").into_response(),
+                Redirect::to("/integrations/?gitlab_error=owner_required").into_response(),
             );
         }
     };
@@ -1948,7 +1948,7 @@ async fn gitlab_oauth_callback<B: Backends>(
         raw_pending.and_then(|s| serde_json::from_str::<PendingGitlabOAuthState>(&s).ok())
     else {
         return with_security_headers(
-            Redirect::to("/integrations?gitlab_error=invalid_state").into_response(),
+            Redirect::to("/integrations/?gitlab_error=invalid_state").into_response(),
         );
     };
 
@@ -1956,7 +1956,7 @@ async fn gitlab_oauth_callback<B: Backends>(
     let expired = now_ts.saturating_sub(pending.created_at) > GITHUB_MANIFEST_STATE_TTL_SECS;
     if expired || !constant_time_str_eq(&pending.state, q.state.trim()) {
         return with_security_headers(
-            Redirect::to("/integrations?gitlab_error=invalid_state").into_response(),
+            Redirect::to("/integrations/?gitlab_error=invalid_state").into_response(),
         );
     }
 
@@ -1977,7 +1977,7 @@ async fn gitlab_oauth_callback<B: Backends>(
         Err(e) => {
             tracing::warn!(error = %e, "GitLab OAuth token exchange failed");
             return with_security_headers(
-                Redirect::to("/integrations?gitlab_error=exchange_failed").into_response(),
+                Redirect::to("/integrations/?gitlab_error=exchange_failed").into_response(),
             );
         }
     };
@@ -2026,7 +2026,7 @@ async fn gitlab_oauth_callback<B: Backends>(
         Ok(s) => s,
         Err(_) => {
             return with_security_headers(
-                Redirect::to("/integrations?gitlab_error=save_failed").into_response(),
+                Redirect::to("/integrations/?gitlab_error=save_failed").into_response(),
             );
         }
     };
@@ -2037,7 +2037,7 @@ async fn gitlab_oauth_callback<B: Backends>(
     {
         tracing::error!(error = %e, "cannot save gitlab oauth connection");
         return with_security_headers(
-            Redirect::to("/integrations?gitlab_error=save_failed").into_response(),
+            Redirect::to("/integrations/?gitlab_error=save_failed").into_response(),
         );
     }
 
@@ -2057,7 +2057,7 @@ async fn gitlab_oauth_callback<B: Backends>(
 
     app.sync_managed_overlay().await;
 
-    with_security_headers(Redirect::to("/integrations?gitlab=connected").into_response())
+    with_security_headers(Redirect::to("/integrations/?gitlab=connected").into_response())
 }
 
 #[derive(Deserialize)]

@@ -1142,7 +1142,7 @@ async fn deploy_rollback<B: Backends>(
         "deploy_id": new_id,
         "message": format!("Rollback queued as deploy #{new_id} (from #{source_id})."),
     }));
-    if let Ok(val) = HeaderValue::from_str(&format!("/deploys/{new_id}")) {
+    if let Ok(val) = HeaderValue::from_str(&format!("/deploys/{new_id}/")) {
         res.headers_mut().insert(LOCATION, val);
     }
     res
@@ -1307,7 +1307,7 @@ async fn deploy_dispatch<B: Backends>(
         "deploy_id": new_id,
         "message": format!("Dispatched deploy #{new_id} ({project}/{environment} @ {version})."),
     }));
-    if let Ok(val) = HeaderValue::from_str(&format!("/deploys/{new_id}")) {
+    if let Ok(val) = HeaderValue::from_str(&format!("/deploys/{new_id}/")) {
         res.headers_mut().insert(LOCATION, val);
     }
     res

@@ -1,8 +1,9 @@
 //! Serves the embedded Vite+ / jq79 admin SPA built into `web/dist/`.
 
 use axum::extract::Path;
+use axum::http::header::LOCATION;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 
 use super::with_security_headers;
@@ -22,6 +23,19 @@ pub(super) async fn index() -> Response {
     let mut res = ([(CONTENT_TYPE, ct)], bytes).into_response();
     res = with_security_headers(res);
     res
+}
+
+/// Redirects a slash-less SPA URL to its canonical trailing-slash form.
+/// The target is built from the request's own path, so it stays same-origin.
+pub(super) async fn redirect_to_slash(uri: Uri) -> Response {
+    let location = match uri.query() {
+        Some(q) => format!("{}/?{q}", uri.path()),
+        None => format!("{}/", uri.path()),
+    };
+    let Ok(value) = HeaderValue::from_str(&location) else {
+        return with_security_headers(StatusCode::BAD_REQUEST.into_response());
+    };
+    with_security_headers((StatusCode::PERMANENT_REDIRECT, [(LOCATION, value)]).into_response())
 }
 
 pub(super) async fn asset(Path(tail): Path<String>) -> Response {

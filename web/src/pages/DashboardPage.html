@@ -196,14 +196,14 @@
   };
 
   const statusClass = (status) => `dash-status ${status}`;
-  const goToDeploys = () => navigate("/deploys");
+  const goToDeploys = () => navigate("/deploys/");
   // Opens the create-deploy dialog over the dashboard, without leaving it.
   const startNewDeploy = () => {
     store.openNewDeployModal = true;
     store.newDeployOverlay = true;
   };
-  const goToAudit = () => navigate("/audit");
-  const openDeploy = (id) => navigate(`/deploys/${id}`);
+  const goToAudit = () => navigate("/audit/");
+  const openDeploy = (id) => navigate(`/deploys/${id}/`);
 
   const dispatchDeploy = async () => {
     dispatching = true;
@@ -507,7 +507,7 @@
       </div>
       <footer class="panel-footer">
         <span>Showing {{ visibleDeploys.length }} of {{ deploys.length }} deployments</span>
-        <a href="/deploys" @click.prevent="goToDeploys">View all deployments <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+        <a href="/deploys/" @click.prevent="goToDeploys">View all deployments <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
       </footer>
     </section>
 
@@ -529,7 +529,7 @@
           <time>{{ relativeTime(deployment.finished_at || deployment.requested_at) }}</time>
         </li>
       </ol>
-      <a class="activity-footer" href="/audit" @click.prevent="goToAudit">View all activity <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+      <a class="activity-footer" href="/audit/" @click.prevent="goToAudit">View all activity <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
     </aside>
   </div>
 
