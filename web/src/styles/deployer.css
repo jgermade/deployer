@@ -3872,3 +3872,127 @@ dialog.modal-dialog.wizard-dialog {
 .copy-box .btn {
   flex-shrink: 0;
 }
+
+/* ==========================================================================
+   INTEGRATIONS: provider icons, connected list, provider grid
+   ========================================================================== */
+
+/* jq79 wraps the component in a custom element: keep it out of layout. */
+c79-provider-icon {
+  display: contents;
+}
+
+.provider-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  background: #fff0e6;
+  color: #e0560a;
+}
+
+.provider-icon svg {
+  width: 22px;
+  height: 22px;
+}
+
+.provider-icon.github { background: #eef0f3; color: #1f2328; }
+.provider-icon.gitlab { background: #fdeee9; color: #d93f1e; }
+.provider-icon.slack { background: #f6eef7; color: #611f69; }
+.provider-icon.registry { background: #eaf1ff; color: #2f62d9; }
+
+.type-card .provider-icon {
+  grid-row: span 2;
+}
+
+/* Wizard header: same size and visibility as .modal-head-icon. */
+.modal-head-title .provider-icon {
+  display: none;
+  width: 40px;
+  height: 40px;
+}
+
+@media (min-width: 640px) {
+  .modal-head-title .provider-icon {
+    display: inline-grid;
+  }
+}
+
+.integration-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.integration-item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-4);
+  padding: var(--space-4) 0;
+  border-top: 1px solid var(--card-border);
+}
+
+.integration-item:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.integration-item:last-child {
+  padding-bottom: 0;
+}
+
+.integration-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.integration-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-size: var(--text-base);
+}
+
+.integration-sub {
+  color: #5f6f8f;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* On phones the actions drop below the text, aligned with it. */
+.integration-item > .row-actions {
+  flex-wrap: wrap;
+  margin-left: calc(44px + var(--space-4));
+}
+
+@media (min-width: 640px) {
+  .integration-item > .row-actions {
+    margin-left: 0;
+  }
+}
+
+.provider-grid {
+  margin-bottom: var(--space-6);
+}
+
+/* Six providers: a 3 x 2 grid instead of a 5 + 1 auto-fill. */
+@media (min-width: 1080px) {
+  .provider-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.wizard-result-title {
+  margin: 0 0 var(--space-3);
+}
+
+.result-row + .result-row {
+  margin-top: var(--space-3);
+}

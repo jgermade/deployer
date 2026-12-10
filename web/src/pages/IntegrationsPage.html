@@ -1,10 +1,35 @@
 <script :setup>
-  const { apiGet, apiPost, notify, confirmAction } = await $importAll(["../lib/api.js"]).then(
-    ([m]) => m,
-  );
+  const [{ apiGet, apiPost, notify, confirmAction }, { startSheetDrag }, ProviderIcon] =
+    await $importAll(["../lib/api.js", "../lib/sheet.js", "../components/ProviderIcon.html"]);
 
-  let activeTab = "github";
+  // Providers offered in the "Add an integration" grid and the wizard's first step.
+  const PROVIDERS = {
+    github: { name: "GitHub", group: "code", desc: "Private GitHub App: repository list and push, release and deployment triggers." },
+    gitlab: { name: "GitLab", group: "code", desc: "gitlab.com or self-hosted, through OAuth or an access token." },
+    slack: { name: "Slack", group: "notifications", desc: "Post deploy results to an incoming webhook." },
+    webhook: { name: "Signed webhook", group: "notifications", desc: "Send deploy events as JSON, optionally HMAC-signed." },
+    registry: { name: "Container registry", group: "registries", desc: "Pull credentials for private OCI images." },
+    inbound: { name: "Inbound webhook", group: "webhooks", desc: "HMAC-signed endpoint that triggers a deploy." },
+  };
+  const PROVIDER_LIST = Object.entries(PROVIDERS).map(([id, p]) => ({ id, ...p }));
+
+  const FILTERS = [
+    { id: "all", label: "All" },
+    { id: "code", label: "Code hosts" },
+    { id: "notifications", label: "Notifications" },
+    { id: "registries", label: "Registries" },
+    { id: "webhooks", label: "Inbound webhooks" },
+  ];
+
+  let filter = "all";
   let busy = false;
+
+  // Wizard: 1 Provider → 2 Configure → 3 Connect, then 4 for one-time secrets.
+  let wizStep = 1;
+  let provider = "github";
+  let ghMethod = "oneclick";
+  let editingGh = false;
+  let result = null;
 
   // GitHub Apps (supports multiple personal accounts / organizations)
   let ghApps = [];
@@ -29,7 +54,6 @@
   let glClientSecret = "";
   let glToken = "";
   let glSecret = "";
-  let lastSavedGitlab = null;
 
   $: glAppsUrl = `${(glBaseUrl || "https://gitlab.com").replace(/\/+$/, "")}/-/user_settings/applications`;
   $: glPatUrl = `${(glBaseUrl || "https://gitlab.com").replace(/\/+$/, "")}/-/user_settings/personal_access_tokens?name=Deployer&scopes=api,read_api`;
@@ -37,7 +61,6 @@
   // Notifications
   let notifications = [];
   let nName = "";
-  let nKind = "slack";
   let nUrl = "";
   let nSecret = "";
 
@@ -52,7 +75,6 @@
   let whProject = "";
   let whEnv = "production";
   let whSecret = "";
-  let lastCreatedWebhook = null;
 
   const checkCallbackParams = () => {
     const params = new URLSearchParams(window.location.search);
@@ -68,10 +90,10 @@
       notify("err", `GitHub connection failed (${errState}).`);
     }
     if (glOk === "connected") {
-      activeTab = "gitlab";
+      filter = "code";
       notify("ok", "GitLab account connected via OAuth. Projects are now available in Deploys.");
     } else if (glErr) {
-      activeTab = "gitlab";
+      filter = "code";
       notify("err", `GitLab OAuth connection failed (${glErr}).`);
     }
     if (okState || errState || glOk || glErr) {
@@ -90,20 +112,6 @@
         : data.github
           ? [data.github]
           : [];
-      const primary = ghApps[0] || null;
-      if (primary) {
-        ghAppId = String(primary.app_id || "");
-        ghInstId = String(primary.installation_id || "");
-        ghApiBase = primary.api_base || "";
-        ghHasKey = Boolean(primary.has_private_key);
-        ghHasSecret = Boolean(primary.has_webhook_secret);
-      } else {
-        ghAppId = "";
-        ghInstId = "";
-        ghApiBase = "";
-        ghHasKey = false;
-        ghHasSecret = false;
-      }
       glConnections = data.gitlab_connections || [];
       glOAuthApps = data.gitlab_oauth_apps || [];
       glWebhookUrl = data.gitlab_webhook_url || "";
@@ -116,8 +124,17 @@
     }
   };
 
-  const selectTab = (tab) => {
-    activeTab = tab;
+  const selectFilter = (f) => {
+    filter = f;
+  };
+
+  const copyText = async (text, label) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify("ok", `Copied ${label} to clipboard.`);
+    } catch {
+      notify("err", "Could not copy to the clipboard.");
+    }
   };
 
   const connectGitlabOAuth = async () => {
@@ -176,25 +193,27 @@
         webhook_secret: glSecret.trim(),
       });
       notify("ok", res.message || "GitLab connection saved.");
-      if (res.webhook_secret) {
-        lastSavedGitlab = {
-          name: glName.trim(),
-          webhook_url: res.webhook_url || glWebhookUrl,
-          webhook_secret: res.webhook_secret,
-        };
-      }
       glToken = "";
       glSecret = "";
       await load();
+      if (res.webhook_secret) {
+        return {
+          title: `${glName.trim() || "GitLab"} connected`,
+          note: "If you register webhooks in GitLab by hand, use these values. The secret is shown only once.",
+          rows: [
+            { label: "Webhook URL", value: res.webhook_url || glWebhookUrl },
+            { label: "Secret token (X-Gitlab-Token)", value: res.webhook_secret },
+          ],
+        };
+      }
+      return true;
     } catch (e) {
       notify("err", e.message);
+      return false;
     } finally {
       busy = false;
     }
   };
-
-  const submitGitlabConnection = () =>
-    glAuthMode === "oauth" ? connectGitlabOAuth() : saveGitlab();
 
   const deleteGitlab = async (id) => {
     if (!(await confirmAction({ title: "Disconnect this GitLab connection?", body: "GitLab triggers that use it stop working.", confirmLabel: "Disconnect" }))) return;
@@ -266,8 +285,10 @@
       ghPem = "";
       ghWebhookSecret = "";
       await load();
+      return true;
     } catch (e) {
       notify("err", e.message);
+      return false;
     } finally {
       busy = false;
     }
@@ -282,9 +303,9 @@
         ...notifications,
         {
           name: nName.trim(),
-          kind: nKind,
+          kind: provider === "slack" ? "slack" : "webhook",
           url: nUrl.trim(),
-          secret: nSecret.trim() || null,
+          secret: provider === "slack" ? null : nSecret.trim() || null,
           events: ["succeeded", "failed"],
         },
       ];
@@ -296,8 +317,10 @@
       nUrl = "";
       nSecret = "";
       await load();
+      return true;
     } catch (e) {
       notify("err", e.message);
+      return false;
     } finally {
       busy = false;
     }
@@ -335,8 +358,10 @@
       rUser = "";
       rPass = "";
       await load();
+      return true;
     } catch (e) {
       notify("err", e.message);
+      return false;
     } finally {
       busy = false;
     }
@@ -365,13 +390,22 @@
         secret: whSecret,
       });
       notify("ok", res.message || "Webhook trigger saved.");
-      lastCreatedWebhook = res.secret
-        ? { endpoint: res.endpoint, secret: res.secret }
-        : null;
       whSecret = "";
       await load();
+      if (res.secret) {
+        return {
+          title: "Inbound webhook ready",
+          note: "Sign each call with this secret (HMAC-SHA256 of the body in X-Deployer-Signature-256, plus a unique X-Deployer-Delivery). It is shown only once.",
+          rows: [
+            { label: "Endpoint", value: res.endpoint },
+            { label: "HMAC secret", value: res.secret },
+          ],
+        };
+      }
+      return true;
     } catch (e) {
       notify("err", e.message);
+      return false;
     } finally {
       busy = false;
     }
@@ -390,6 +424,149 @@
     }
   };
 
+  // --- Wizard -------------------------------------------------------------
+
+  const wizardDialog = () => document.getElementById("integration-wizard");
+
+  const resetDrafts = () => {
+    ghMethod = "oneclick";
+    editingGh = false;
+    ghOrg = "";
+    ghAppId = "";
+    ghInstId = "";
+    ghApiBase = "";
+    ghPem = "";
+    ghWebhookSecret = "";
+    ghHasKey = false;
+    ghHasSecret = false;
+    glAuthMode = glOAuthApps.length > 0 ? "token" : "oauth";
+    glName = "GitLab.com";
+    glBaseUrl = "https://gitlab.com";
+    glClientId = "";
+    glClientSecret = "";
+    glToken = "";
+    glSecret = "";
+    nName = "";
+    nUrl = "";
+    nSecret = "";
+    rHost = "ghcr.io";
+    rUser = "";
+    rPass = "";
+    whProject = "";
+    whEnv = "production";
+    whSecret = "";
+  };
+
+  // With a provider the wizard skips straight to its Configure step.
+  const openWizard = (p) => {
+    resetDrafts();
+    result = null;
+    busy = false;
+    if (p) {
+      provider = p;
+      wizStep = 2;
+    } else {
+      wizStep = 1;
+    }
+    const dlg = wizardDialog();
+    if (dlg && !dlg.open) dlg.showModal();
+  };
+
+  // Manual credentials of an existing GitHub App (key and secret kept if blank).
+  const editGithub = (g) => {
+    openWizard("github");
+    editingGh = true;
+    ghMethod = "manual";
+    ghAppId = String(g.app_id || "");
+    ghInstId = String(g.installation_id || "");
+    ghApiBase = g.api_base || "";
+    ghHasKey = Boolean(g.has_private_key);
+    ghHasSecret = Boolean(g.has_webhook_secret);
+  };
+
+  const closeWizard = () => {
+    const dlg = wizardDialog();
+    if (dlg && dlg.open) dlg.close();
+  };
+
+  const pickProvider = (p) => {
+    provider = p;
+    wizStep = 2;
+  };
+
+  const goToStep = (n) => {
+    if (wizStep === 4) return;
+    if (n === 3 && wizStep === 1) n = 2;
+    if (n === 3 && wizStep === 2) {
+      const form = document.getElementById("integration-wizard-form");
+      if (form && !form.reportValidity()) return;
+    }
+    wizStep = n;
+  };
+
+  // Redirect flows (GitHub 1-click, GitLab OAuth) leave the page; the others
+  // close the wizard, or show their one-time secret on a final step.
+  const runAction = async () => {
+    let outcome = false;
+    if (provider === "github") {
+      if (ghMethod === "oneclick") return connectGithubManifest();
+      outcome = await saveGithub();
+    } else if (provider === "gitlab") {
+      if (glAuthMode === "oauth") return connectGitlabOAuth();
+      outcome = await saveGitlab();
+    } else if (provider === "slack" || provider === "webhook") {
+      outcome = await addNotification();
+    } else if (provider === "registry") {
+      outcome = await addRegistry();
+    } else {
+      outcome = await saveWebhook();
+    }
+    if (outcome && typeof outcome === "object") {
+      result = outcome;
+      wizStep = 4;
+    } else if (outcome) {
+      closeWizard();
+    }
+  };
+
+  const onWizardSubmit = () => {
+    if (wizStep === 2) wizStep = 3;
+    else if (wizStep === 3) runAction();
+  };
+
+  const onWizardCancel = (ev) => {
+    ev.preventDefault();
+    closeWizard();
+  };
+
+  const onWizardClick = (ev) => {
+    if (ev.target === ev.currentTarget) {
+      const r = ev.currentTarget.getBoundingClientRect();
+      const inside = ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
+      if (!inside) closeWizard();
+    }
+  };
+
+  const onWizardDrag = (ev) => startSheetDrag(ev, () => closeWizard());
+
+  // Everything connected, as one list the filter tabs narrow down.
+  $: connections = [
+    ...ghApps.map((g) => ({ key: `gh-${g.app_id}`, kind: "github", group: "code", ref: g })),
+    ...glConnections.map((gl) => ({ key: `gl-${gl.id}`, kind: "gitlab", group: "code", ref: gl })),
+    ...glOAuthApps.map((oa) => ({ key: `gloa-${oa.base_url}`, kind: "gitlab-oauth", group: "code", ref: oa })),
+    ...notifications.map((n, idx) => ({ key: `n-${idx}`, kind: n.kind === "slack" ? "slack" : "webhook", group: "notifications", ref: n, idx })),
+    ...registries.map((r) => ({ key: `r-${r.host}`, kind: "registry", group: "registries", ref: r })),
+    ...webhooks.map((w) => ({ key: `w-${w.endpoint}`, kind: "inbound", group: "webhooks", ref: w })),
+  ];
+  $: shown = filter === "all" ? connections : connections.filter((c) => c.group === filter);
+  $: counts = {
+    all: connections.length,
+    code: connections.filter((c) => c.group === "code").length,
+    notifications: notifications.length,
+    registries: registries.length,
+    webhooks: webhooks.length,
+  };
+
   await load();
 </script>
 
@@ -398,392 +575,403 @@
     <div>
       <h1>Integrations</h1>
       <p class="lede">
-        GitHub and GitLab connections, outbound notifications, private OCI registries and signed inbound webhooks.
+        Code hosts, deploy notifications, private container registries and signed inbound webhooks.
       </p>
+    </div>
+    <div class="page-actions">
+      <button type="button" class="btn" @click="openWizard()">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        Add integration
+      </button>
     </div>
   </header>
 
   <div class="card">
-    <div class="tabs" role="tablist">
-      <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'github'" @click="selectTab('github')">
-        <span>GitHub Apps</span><span class="count">{{ ghApps.length }}</span>
-      </button>
-      <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'gitlab'" @click="selectTab('gitlab')">
-        <span>GitLab</span><span class="count">{{ glConnections.length }}</span>
-      </button>
-      <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'notifications'" @click="selectTab('notifications')">
-        <span>Notifications</span><span class="count">{{ notifications.length }}</span>
-      </button>
-      <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'registries'" @click="selectTab('registries')">
-        <span>Registries</span><span class="count">{{ registries.length }}</span>
-      </button>
-      <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'webhooks'" @click="selectTab('webhooks')">
-        <span>Inbound webhooks</span><span class="count">{{ webhooks.length }}</span>
+    <div class="tabs" role="tablist" aria-label="Filter integrations">
+      <button
+        type="button"
+        role="tab"
+        class="tab-btn"
+        :each="f in FILTERS"
+        :class.active="filter === f.id"
+        :aria-selected="filter === f.id ? 'true' : 'false'"
+        @click="selectFilter(f.id)"
+      >
+        <span>{{ f.label }}</span><span class="count">{{ counts[f.id] }}</span>
       </button>
     </div>
 
-    <div :if="activeTab === 'github'">
-      <div class="stage-item-list mb-1" :if="ghApps.length > 0">
-        <div class="stage-item" :each="g in ghApps">
-          <div class="stage-item-meta">
-            <div class="stage-item-title">
-              {{ g.owner_login || g.app_name || g.app_slug || ("App #" + g.app_id) }}
-              <span class="badge ok" :if="g.connected">Connected</span>
-              <span class="badge accent" :else>Pending install</span>
-            </div>
-            <div class="stage-item-sub">
-              {{ g.app_name || g.app_slug || "GitHub App" }}
-              · App ID: {{ g.app_id }}
-              · Installation: {{ g.installation_id || "pending" }}
-            </div>
+    <ul class="integration-list" :if="shown.length > 0">
+      <li class="integration-item" :each="c in shown">
+        <ProviderIcon :kind="c.kind === 'gitlab-oauth' ? 'gitlab' : c.kind" />
+
+        <div class="integration-meta" :if="c.kind === 'github'">
+          <div class="integration-title">
+            <strong>{{ c.ref.owner_login || c.ref.app_name || c.ref.app_slug || ("App #" + c.ref.app_id) }}</strong>
+            <span class="badge ok" :if="c.ref.connected">Connected</span>
+            <span class="badge accent" :else>Pending install</span>
           </div>
-          <div class="row-actions">
-            <a class="btn secondary sm" :if="g.connected && g.install_url" :href="g.install_url" target="_blank" rel="noopener">
-              Manage repos ↗
-            </a>
-            <a class="btn sm" :elseif="!g.connected && g.install_url" :href="g.install_url">
-              Finish install →
-            </a>
-            <button type="button" class="btn danger sm" :disabled="busy" @click="disconnectGithub(g.app_id)">
-              Disconnect
-            </button>
+          <div class="integration-sub">
+            GitHub App {{ c.ref.app_name || c.ref.app_slug || "" }} · ID {{ c.ref.app_id }} · installation {{ c.ref.installation_id || "pending" }}
           </div>
         </div>
-      </div>
-
-      <div class="stage-add-box mb-1">
-        <h3>{{ ghApps.length > 0 ? "Connect another GitHub account or organization" : "1-Click GitHub App Connection" }}</h3>
-        <p class="muted">
-          Automatically creates a private GitHub App, registers webhooks (<code>push</code>, <code>release</code>, <code>deployment</code>),
-          and syncs your signing secret and repository list — zero manual secret copying.
-          Connect your personal account and as many GitHub organizations as you need.
-        </p>
-
-        <div class="form-row">
-          <div>
-            <label for="gh-org">GitHub Organization (optional — leave blank for personal account)</label>
-            <input id="gh-org" type="text" placeholder="my-org" :value="ghOrg" @input="ghOrg = $event.target.value" />
+        <div class="integration-meta" :elseif="c.kind === 'gitlab'">
+          <div class="integration-title">
+            <strong>{{ c.ref.name }}</strong>
+            <span class="badge ok">Connected</span>
+            <span class="badge" :if="c.ref.auth_kind === 'oauth'">OAuth</span>
+            <span class="badge" :elseif="c.ref.has_access_token">Token</span>
+          </div>
+          <div class="integration-sub">
+            GitLab · {{ c.ref.base_url }}{{ c.ref.username ? (" · @" + c.ref.username) : "" }} · webhook token {{ c.ref.has_webhook_secret ? "configured" : "none" }}
           </div>
         </div>
-        <button class="btn" type="button" :disabled="busy" @click="connectGithubManifest">
-          {{ busy ? "Redirecting to GitHub…" : "Connect with GitHub →" }}
-        </button>
-      </div>
+        <div class="integration-meta" :elseif="c.kind === 'gitlab-oauth'">
+          <div class="integration-title">
+            <strong>GitLab OAuth app</strong>
+            <span class="badge muted">Saved</span>
+          </div>
+          <div class="integration-sub">{{ c.ref.base_url }} · application {{ c.ref.client_id }} · connects more accounts in one click</div>
+        </div>
+        <div class="integration-meta" :elseif="c.kind === 'slack' || c.kind === 'webhook'">
+          <div class="integration-title">
+            <strong>{{ c.ref.name }}</strong>
+            <span class="badge admin">{{ c.kind === "slack" ? "Slack" : "Webhook" }}</span>
+            <span class="badge ok" :if="c.ref.has_secret">Signed</span>
+          </div>
+          <div class="integration-sub">Notifications · {{ c.ref.url }}</div>
+        </div>
+        <div class="integration-meta" :elseif="c.kind === 'registry'">
+          <div class="integration-title">
+            <strong>{{ c.ref.host }}</strong>
+            <span class="badge ok" :if="c.ref.has_password">Credentials stored</span>
+            <span class="badge muted" :else>No password</span>
+          </div>
+          <div class="integration-sub">Container registry · user {{ c.ref.username }}</div>
+        </div>
+        <div class="integration-meta" :else>
+          <div class="integration-title">
+            <strong>{{ c.ref.project }} / {{ c.ref.environment }}</strong>
+            <span class="badge ok">HMAC-SHA256</span>
+          </div>
+          <div class="integration-sub">Inbound webhook · {{ c.ref.endpoint }}</div>
+        </div>
 
-      <details>
-        <summary class="mono">Manual / GitHub Enterprise App credentials</summary>
-        <form @submit.prevent="saveGithub" class="mt-1">
-          <div class="form-row">
-            <div>
-              <label for="gh-app">GitHub App ID</label>
-              <input id="gh-app" type="number" min="1" required :value="ghAppId" @input="ghAppId = $event.target.value" />
-            </div>
-            <div>
-              <label for="gh-inst">Installation ID</label>
-              <input id="gh-inst" type="number" min="1" required :value="ghInstId" @input="ghInstId = $event.target.value" />
-            </div>
-            <div>
-              <label for="gh-base">API Base URL (optional, GHES)</label>
-              <input id="gh-base" type="text" placeholder="https://api.github.com" :value="ghApiBase" @input="ghApiBase = $event.target.value" />
-            </div>
-          </div>
-          <div class="form-row">
-            <div>
-              <label for="gh-pem">
-                App Private Key PEM {{ ghHasKey ? "(stored — leave blank to keep)" : "" }}
-              </label>
-              <input id="gh-pem" type="password" placeholder="-----BEGIN RSA PRIVATE KEY-----" :value="ghPem" @input="ghPem = $event.target.value" />
-            </div>
-            <div>
-              <label for="gh-sec">
-                Webhook HMAC Secret {{ ghHasSecret ? "(stored — leave blank to keep)" : "(optional)" }}
-              </label>
-              <input id="gh-sec" type="password" :value="ghWebhookSecret" @input="ghWebhookSecret = $event.target.value" />
-            </div>
-          </div>
-          <button class="btn" type="submit" :disabled="busy">
-            {{ busy ? "Saving…" : "Save GitHub App" }}
+        <div class="row-actions" :if="c.kind === 'github'">
+          <a class="btn secondary sm" :if="c.ref.connected && c.ref.install_url" :href="c.ref.install_url" target="_blank" rel="noopener">Manage repos ↗</a>
+          <a class="btn sm" :elseif="!c.ref.connected && c.ref.install_url" :href="c.ref.install_url">Finish install →</a>
+          <button type="button" class="btn secondary sm" @click="editGithub(c.ref)">Edit</button>
+          <button type="button" class="btn danger sm" :disabled="busy" @click="disconnectGithub(c.ref.app_id)">Disconnect</button>
+        </div>
+        <div class="row-actions" :elseif="c.kind === 'gitlab'">
+          <button type="button" class="btn danger sm" :disabled="busy" @click="deleteGitlab(c.ref.id)">Disconnect</button>
+        </div>
+        <div class="row-actions" :elseif="c.kind === 'gitlab-oauth'">
+          <button type="button" class="btn secondary sm" :disabled="busy" @click="connectGitlabOAuthQuick(c.ref.base_url)">Connect account →</button>
+          <button type="button" class="btn danger sm" :disabled="busy" @click="deleteGitlabOAuthApp(c.ref.base_url)">Remove</button>
+        </div>
+        <div class="row-actions" :elseif="c.kind === 'slack' || c.kind === 'webhook'">
+          <button type="button" class="btn danger sm" @click="removeNotification(c.idx)">Remove</button>
+        </div>
+        <div class="row-actions" :elseif="c.kind === 'registry'">
+          <button type="button" class="btn danger sm" @click="removeRegistry(c.ref.host)">Remove</button>
+        </div>
+        <div class="row-actions" :else>
+          <button type="button" class="btn danger sm" @click="removeWebhook(c.ref.project, c.ref.environment)">Revoke</button>
+        </div>
+      </li>
+    </ul>
+    <div class="empty-state" :else>
+      {{ filter === "all" ? "Nothing connected yet." : "Nothing connected in this category yet." }}
+      <button type="button" class="btn secondary sm ml-sm" @click="openWizard()">+ Add integration</button>
+    </div>
+  </div>
+
+  <div class="section-bar">
+    <h2>Add an integration</h2>
+    <span class="muted">Pick a provider to start its setup.</span>
+  </div>
+  <div class="type-cards provider-grid">
+    <button type="button" class="type-card" :each="p in PROVIDER_LIST" @click="openWizard(p.id)">
+      <ProviderIcon :kind="p.id" />
+      <span class="type-card-name">{{ p.name }}</span>
+      <span class="type-card-desc">{{ p.desc }}</span>
+    </button>
+  </div>
+</main>
+
+<!-- Add integration wizard: Provider → Configure → Connect (→ one-time secret) -->
+<dialog
+  id="integration-wizard"
+  class="modal-dialog wizard-dialog"
+  aria-labelledby="integration-wizard-title"
+  @click="onWizardClick"
+  @cancel="onWizardCancel"
+>
+  <div class="sheet-grab" aria-hidden="true" @pointerdown="onWizardDrag"><span class="sheet-handle"></span></div>
+  <div class="modal-head" @pointerdown="onWizardDrag">
+    <div class="modal-head-title">
+      <ProviderIcon :kind="wizStep === 1 ? 'any' : provider" />
+      <div>
+        <h2 id="integration-wizard-title">{{ wizStep === 1 ? "Add integration" : (editingGh ? "Edit GitHub App" : ("Connect " + PROVIDERS[provider].name)) }}</h2>
+        <div class="modal-head-sub">{{ wizStep === 1 ? "Choose a provider" : PROVIDERS[provider].desc }}</div>
+      </div>
+    </div>
+    <button type="button" class="icon-btn" aria-label="Close" @click="closeWizard">×</button>
+  </div>
+
+  <div class="modal-stepper" role="tablist" aria-label="Integration wizard steps">
+    <button type="button" role="tab" class="step-btn" :class.active="wizStep === 1" :class.has-items="wizStep > 1" :aria-selected="wizStep === 1 ? 'true' : 'false'" :disabled="editingGh || wizStep === 4" @click="goToStep(1)">
+      <span class="step-num">1</span>
+      <span class="step-label">Provider</span>
+    </button>
+    <span class="step-line" :class.done="wizStep > 1" aria-hidden="true"></span>
+    <button type="button" role="tab" class="step-btn" :class.active="wizStep === 2" :class.has-items="wizStep > 2" :aria-selected="wizStep === 2 ? 'true' : 'false'" :disabled="wizStep === 4" @click="goToStep(2)">
+      <span class="step-num">2</span>
+      <span class="step-label">Configure</span>
+    </button>
+    <span class="step-line" :class.done="wizStep > 2" aria-hidden="true"></span>
+    <button type="button" role="tab" class="step-btn" :class.active="wizStep >= 3" :class.has-items="wizStep > 3" :aria-selected="wizStep >= 3 ? 'true' : 'false'" :disabled="wizStep === 4" @click="goToStep(3)">
+      <span class="step-num">3</span>
+      <span class="step-label">Connect</span>
+    </button>
+  </div>
+
+  <form id="integration-wizard-form" class="wizard-form" @submit.prevent="onWizardSubmit">
+    <div class="modal-body">
+      <div :if="wizStep === 1">
+        <div class="type-cards" role="group" aria-label="Provider">
+          <button type="button" class="type-card" :each="p in PROVIDER_LIST" :class.active="provider === p.id" @click="pickProvider(p.id)">
+            <ProviderIcon :kind="p.id" />
+            <span class="type-card-name">{{ p.name }}</span>
+            <span class="type-card-desc">{{ p.desc }}</span>
           </button>
-        </form>
-      </details>
-    </div>
-
-    <div :elseif="activeTab === 'gitlab'">
-      <div class="stage-item-list mb-1" :if="glConnections.length > 0">
-        <div class="stage-item" :each="gl in glConnections">
-          <div class="stage-item-meta">
-            <div class="stage-item-title">
-              {{ gl.name }}
-              <span class="badge ok">Connected</span>
-              <span class="badge accent" :if="gl.auth_kind === 'oauth'">OAuth</span>
-              <span class="badge" :elseif="gl.has_access_token">Token</span>
-            </div>
-            <div class="stage-item-sub">
-              {{ gl.base_url }}
-              {{ gl.username ? ("· @" + gl.username) : "" }}
-              · Webhook token: {{ gl.has_webhook_secret ? "configured" : "none" }}
-            </div>
-          </div>
-          <div class="row-actions">
-            <button type="button" class="btn danger sm" :disabled="busy" @click="deleteGitlab(gl.id)">
-              Disconnect
-            </button>
-          </div>
         </div>
       </div>
 
-      <div class="stage-add-box mb-1" :if="lastSavedGitlab">
-        <h3>GitLab Webhook Secret (shown once)</h3>
-        <p class="muted">
-          Saved for <strong>{{ lastSavedGitlab.name }}</strong>. If you register webhooks manually in GitLab, use:
-        </p>
-        <p class="mono">URL: <code>{{ lastSavedGitlab.webhook_url }}</code></p>
-        <p class="mono">Secret token (<code>X-Gitlab-Token</code>): <code>{{ lastSavedGitlab.webhook_secret }}</code></p>
-      </div>
+      <div :elseif="wizStep === 2">
+        <div class="wizard-type-chip" :if="!editingGh">
+          <span class="badge admin">{{ PROVIDERS[provider].name }}</span>
+          <button type="button" class="link" @click="goToStep(1)">Change provider</button>
+        </div>
 
-      <div class="stage-add-box mb-1" :if="glOAuthApps.length > 0">
-        <h3>1-Click Connect with GitLab (Saved OAuth Apps)</h3>
-        <p class="muted">
-          Reuse your saved GitLab OAuth Application to connect another account or organization in 1 click.
-        </p>
-        <div class="stage-item-list">
-          <div class="stage-item" :each="oa in glOAuthApps">
-            <div class="stage-item-meta">
-              <div class="stage-item-title">{{ oa.base_url }}</div>
-              <div class="stage-item-sub">Application ID: {{ oa.client_id }}</div>
+        <!-- GitHub -->
+        <div :if="provider === 'github'">
+          <div class="provider-pills provider-pills-2" role="group" aria-label="Connection method" :if="!editingGh">
+            <button type="button" class="provider-pill" :aria-pressed="ghMethod === 'oneclick' ? 'true' : 'false'" @click="ghMethod = 'oneclick'">1-click (recommended)</button>
+            <button type="button" class="provider-pill" :aria-pressed="ghMethod === 'manual' ? 'true' : 'false'" @click="ghMethod = 'manual'">Manual / Enterprise</button>
+          </div>
+          <div :if="ghMethod === 'oneclick'">
+            <label for="gh-org">GitHub organization</label>
+            <input id="gh-org" type="text" placeholder="Leave blank for your personal account" :value="ghOrg" @input="ghOrg = $event.target.value" />
+            <ul class="wizard-notes">
+              <li>Creates a private GitHub App on your account or organization.</li>
+              <li>Registers the <code>push</code>, <code>release</code> and <code>deployment</code> webhooks and stores the signing secret; nothing to copy by hand.</li>
+              <li>Repeat for each personal account or organization you need.</li>
+            </ul>
+          </div>
+          <div :else>
+            <div class="form-row">
+              <div>
+                <label for="gh-app">GitHub App ID</label>
+                <input id="gh-app" type="number" min="1" required :readonly="editingGh" :value="ghAppId" @input="ghAppId = $event.target.value" />
+              </div>
+              <div>
+                <label for="gh-inst">Installation ID</label>
+                <input id="gh-inst" type="number" min="1" required :value="ghInstId" @input="ghInstId = $event.target.value" />
+              </div>
             </div>
-            <div class="row-actions">
-              <button type="button" class="btn sm" :disabled="busy" @click="connectGitlabOAuthQuick(oa.base_url)">
-                {{ busy ? "Redirecting…" : "Connect with GitLab →" }}
-              </button>
-              <button type="button" class="btn danger sm" :disabled="busy" @click="deleteGitlabOAuthApp(oa.base_url)">
-                Remove app
-              </button>
+            <label for="gh-base">API base URL (GitHub Enterprise Server only)</label>
+            <input id="gh-base" type="text" placeholder="https://api.github.com" :value="ghApiBase" @input="ghApiBase = $event.target.value" />
+            <div class="form-row">
+              <div>
+                <label for="gh-pem">Private key (PEM){{ ghHasKey ? " · stored, blank keeps it" : "" }}</label>
+                <input id="gh-pem" type="password" :required="!ghHasKey" placeholder="-----BEGIN RSA PRIVATE KEY-----" :value="ghPem" @input="ghPem = $event.target.value" />
+              </div>
+              <div>
+                <label for="gh-sec">Webhook secret{{ ghHasSecret ? " · stored, blank keeps it" : " (optional)" }}</label>
+                <input id="gh-sec" type="password" :value="ghWebhookSecret" @input="ghWebhookSecret = $event.target.value" />
+              </div>
             </div>
           </div>
         </div>
-      </div>
 
-      <div class="stage-add-box mb-1">
-        <h3>{{ glConnections.length > 0 ? "Connect another GitLab account or instance" : "Connect GitLab" }}</h3>
-        <form @submit.prevent="submitGitlabConnection">
+        <!-- GitLab -->
+        <div :elseif="provider === 'gitlab'">
           <div class="form-row">
             <div>
               <label for="gl-name">Connection name</label>
               <input id="gl-name" type="text" required placeholder="GitLab.com" :value="glName" @input="glName = $event.target.value" />
             </div>
             <div>
-              <label for="gl-base">GitLab Base URL</label>
+              <label for="gl-base">GitLab URL</label>
               <input id="gl-base" type="text" required placeholder="https://gitlab.com" :value="glBaseUrl" @input="glBaseUrl = $event.target.value" />
             </div>
           </div>
-
-          <label>Connection type</label>
-          <div class="provider-pills provider-pills-2">
-            <button type="button" class="provider-pill" :class.active="glAuthMode === 'oauth'" @click="glAuthMode = 'oauth'">
-              OAuth 2.0 Application
-            </button>
-            <button type="button" class="provider-pill" :class.active="glAuthMode === 'token'" @click="glAuthMode = 'token'">
-              Access Token (PAT / Group / Project)
-            </button>
+          <div class="provider-pills provider-pills-2" role="group" aria-label="Connection method">
+            <button type="button" class="provider-pill" :aria-pressed="glAuthMode === 'oauth' ? 'true' : 'false'" @click="glAuthMode = 'oauth'">OAuth application</button>
+            <button type="button" class="provider-pill" :aria-pressed="glAuthMode === 'token' ? 'true' : 'false'" @click="glAuthMode = 'token'">Access token</button>
           </div>
-
           <div :if="glAuthMode === 'oauth'">
-            <div class="stage-item mb-1">
-              <div class="stage-item-meta">
-                <div class="stage-item-title">
-                  1. Create a GitLab OAuth Application once:
-                  <a class="link" :href="glAppsUrl" target="_blank" rel="noopener">Open GitLab Applications ↗</a>
-                </div>
-                <div class="stage-item-sub">
-                  Redirect URI: <code>{{ glOAuthCallbackUrl || "/admin/gitlab/callback" }}</code>
-                </div>
-                <div class="stage-item-sub">
-                  Confidential: <code>Enabled (✓)</code> · Scopes: <code>api</code>, <code>read_api</code>
-                </div>
-                <div class="stage-item-sub">
-                  2. Paste the generated Application ID &amp; Secret below (saved automatically for 1-click reconnects).
-                </div>
-              </div>
-            </div>
+            <ul class="wizard-notes">
+              <li>Create an application once in <a class="link" :href="glAppsUrl" target="_blank" rel="noopener">GitLab → Applications ↗</a>: confidential, scopes <code>api</code> and <code>read_api</code>.</li>
+              <li>Redirect URI: <code>{{ glOAuthCallbackUrl || "/admin/gitlab/callback" }}</code></li>
+              <li>The application is saved, so later accounts connect in one click.</li>
+            </ul>
             <div class="form-row">
               <div>
                 <label for="gl-client-id">Application ID</label>
-                <input id="gl-client-id" type="text" required placeholder="GitLab OAuth Application ID" :value="glClientId" @input="glClientId = $event.target.value" />
+                <input id="gl-client-id" type="text" required :value="glClientId" @input="glClientId = $event.target.value" />
               </div>
               <div>
-                <label for="gl-client-secret">Application Secret</label>
-                <input id="gl-client-secret" type="password" required placeholder="gloas-..." :value="glClientSecret" @input="glClientSecret = $event.target.value" />
+                <label for="gl-client-secret">Application secret</label>
+                <input id="gl-client-secret" type="password" required placeholder="gloas-…" :value="glClientSecret" @input="glClientSecret = $event.target.value" />
               </div>
             </div>
-            <button class="btn" type="submit" :disabled="busy">
-              {{ busy ? "Redirecting to GitLab…" : "Save & Connect with GitLab →" }}
-            </button>
           </div>
-
           <div :else>
-            <div class="stage-item mb-1">
-              <div class="stage-item-meta">
-                <div class="stage-item-title">
-                  Generate a token on GitLab:
-                  <a class="link" :href="glPatUrl" target="_blank" rel="noopener">Create a pre-filled token ↗</a>
-                </div>
-                <div class="stage-item-sub">
-                  Scopes: <code>api</code>, <code>read_api</code> · Inbound webhook URL: <code>{{ glWebhookUrl || "/v1/webhooks/gitlab" }}</code>
-                </div>
-              </div>
-            </div>
+            <ul class="wizard-notes">
+              <li>Personal, group or project token with <code>api</code> and <code>read_api</code>: <a class="link" :href="glPatUrl" target="_blank" rel="noopener">create a pre-filled token ↗</a></li>
+              <li>Inbound webhook URL: <code>{{ glWebhookUrl || "/v1/webhooks/gitlab" }}</code></li>
+            </ul>
             <div class="form-row">
               <div>
-                <label for="gl-token">Access Token (<code>glpat-...</code>)</label>
-                <input id="gl-token" type="password" required placeholder="glpat-..." :value="glToken" @input="glToken = $event.target.value" />
+                <label for="gl-token">Access token</label>
+                <input id="gl-token" type="password" required placeholder="glpat-…" :value="glToken" @input="glToken = $event.target.value" />
               </div>
               <div>
-                <label for="gl-secret">Webhook Secret Token (leave blank to auto-generate)</label>
+                <label for="gl-secret">Webhook secret (blank generates one)</label>
                 <input id="gl-secret" type="password" :value="glSecret" @input="glSecret = $event.target.value" />
               </div>
             </div>
-            <button class="btn" type="submit" :disabled="busy">
-              {{ busy ? "Saving…" : "Save GitLab Token Connection" }}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-
-    <div :elseif="activeTab === 'notifications'">
-      <form @submit.prevent="addNotification" class="mb-1">
-        <div class="form-row">
-          <div>
-            <label for="n-name">Channel name</label>
-            <input id="n-name" type="text" required placeholder="ops-slack" :value="nName" @input="nName = $event.target.value" />
-          </div>
-          <div>
-            <label for="n-kind">Channel type</label>
-            <select id="n-kind" class="cselect" :value="nKind" @change="nKind = $event.target.value">
-              <button type="button"><selectedcontent></selectedcontent></button>
-              <option value="slack"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg>Slack Incoming Webhook</option>
-              <option value="webhook"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>Signed JSON Webhook</option>
-            </select>
           </div>
         </div>
-        <div class="form-row">
-          <div>
-            <label for="n-url">Endpoint URL</label>
-            <input id="n-url" type="text" required placeholder="https://hooks.slack.com/services/..." :value="nUrl" @input="nUrl = $event.target.value" />
-          </div>
-          <div>
-            <label for="n-sec">HMAC Secret (optional)</label>
+
+        <!-- Notifications -->
+        <div :elseif="provider === 'slack' || provider === 'webhook'">
+          <label for="n-name">Channel name</label>
+          <input id="n-name" type="text" required :placeholder="provider === 'slack' ? 'ops-slack' : 'status-page'" :value="nName" @input="nName = $event.target.value" />
+          <label for="n-url">{{ provider === "slack" ? "Incoming webhook URL" : "Endpoint URL" }}</label>
+          <input id="n-url" type="url" required :placeholder="provider === 'slack' ? 'https://hooks.slack.com/services/…' : 'https://example.com/deploy-events'" :value="nUrl" @input="nUrl = $event.target.value" />
+          <div :if="provider === 'webhook'">
+            <label for="n-sec">HMAC secret (optional)</label>
             <input id="n-sec" type="password" :value="nSecret" @input="nSecret = $event.target.value" />
           </div>
+          <ul class="wizard-notes">
+            <li>Sent when a deploy succeeds or fails.</li>
+          </ul>
         </div>
-        <button class="btn" type="submit" :disabled="busy">Add channel</button>
-      </form>
 
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr><th>Name</th><th>Type</th><th>URL</th><th>Secret</th><th>Actions</th></tr>
-          </thead>
-          <tbody>
-            <tr :if="notifications.length === 0">
-              <td colspan="5" class="empty-state">No notification channels configured.</td>
-            </tr>
-            <tr :each="(n, idx) in notifications">
-              <td class="mono"><strong>{{ n.name }}</strong></td>
-              <td><span class="badge admin">{{ n.kind }}</span></td>
-              <td class="mono muted">{{ n.url }}</td>
-              <td><span :class="n.has_secret ? 'badge ok' : 'badge muted'">{{ n.has_secret ? 'Signed' : 'Unsigned' }}</span></td>
-              <td><button type="button" class="btn danger sm" @click="removeNotification(idx)">Remove</button></td>
-            </tr>
-          </tbody>
-        </table>
+        <!-- Registry -->
+        <div :elseif="provider === 'registry'">
+          <label for="r-host">Registry host</label>
+          <input id="r-host" type="text" required placeholder="ghcr.io" :value="rHost" @input="rHost = $event.target.value" />
+          <div class="form-row">
+            <div>
+              <label for="r-user">Username</label>
+              <input id="r-user" type="text" required placeholder="deploy-bot" :value="rUser" @input="rUser = $event.target.value" />
+            </div>
+            <div>
+              <label for="r-pass">Token or password</label>
+              <input id="r-pass" type="password" :value="rPass" @input="rPass = $event.target.value" />
+            </div>
+          </div>
+          <ul class="wizard-notes">
+            <li>Saving a host that already exists replaces its credentials.</li>
+          </ul>
+        </div>
+
+        <!-- Inbound webhook -->
+        <div :else>
+          <div class="form-row">
+            <div>
+              <label for="wh-p">Project</label>
+              <input id="wh-p" type="text" required placeholder="my-app" :value="whProject" @input="whProject = $event.target.value" />
+            </div>
+            <div>
+              <label for="wh-e">Environment</label>
+              <input id="wh-e" type="text" required placeholder="production" :value="whEnv" @input="whEnv = $event.target.value" />
+            </div>
+          </div>
+          <label for="wh-s">HMAC secret (blank generates one)</label>
+          <input id="wh-s" type="password" :value="whSecret" @input="whSecret = $event.target.value" />
+          <ul class="wizard-notes">
+            <li>Endpoint: <code>POST /v1/webhooks/custom/&lt;project&gt;/&lt;env&gt;</code></li>
+            <li>Calls carry <code>X-Deployer-Signature-256: sha256=&lt;hex&gt;</code> and a unique <code>X-Deployer-Delivery</code>.</li>
+            <li>An existing project / environment pair gets its secret rotated.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div :elseif="wizStep === 3" class="wizard-review">
+        <dl class="review-list" :if="provider === 'github' && ghMethod === 'oneclick'">
+          <div><dt>Provider</dt><dd>GitHub · 1-click app</dd></div>
+          <div><dt>Account</dt><dd class="mono">{{ ghOrg.trim() || "Personal account" }}</dd></div>
+        </dl>
+        <dl class="review-list" :elseif="provider === 'github'">
+          <div><dt>Provider</dt><dd>GitHub · manual app</dd></div>
+          <div><dt>App ID</dt><dd class="mono">{{ ghAppId }}</dd></div>
+          <div><dt>Installation</dt><dd class="mono">{{ ghInstId }}</dd></div>
+          <div><dt>API base</dt><dd class="mono">{{ ghApiBase.trim() || "https://api.github.com" }}</dd></div>
+          <div><dt>Private key</dt><dd>{{ ghPem ? "New key" : (ghHasKey ? "Kept" : "Missing") }}</dd></div>
+          <div><dt>Webhook secret</dt><dd>{{ ghWebhookSecret ? "New secret" : (ghHasSecret ? "Kept" : "None") }}</dd></div>
+        </dl>
+        <dl class="review-list" :elseif="provider === 'gitlab'">
+          <div><dt>Provider</dt><dd>GitLab · {{ glAuthMode === "oauth" ? "OAuth application" : "access token" }}</dd></div>
+          <div><dt>Name</dt><dd>{{ glName }}</dd></div>
+          <div><dt>URL</dt><dd class="mono">{{ glBaseUrl }}</dd></div>
+          <div :if="glAuthMode === 'oauth'"><dt>Application ID</dt><dd class="mono">{{ glClientId }}</dd></div>
+          <div :else><dt>Webhook secret</dt><dd>{{ glSecret ? "Provided" : "Generated on save" }}</dd></div>
+        </dl>
+        <dl class="review-list" :elseif="provider === 'slack' || provider === 'webhook'">
+          <div><dt>Provider</dt><dd>{{ PROVIDERS[provider].name }}</dd></div>
+          <div><dt>Name</dt><dd class="mono">{{ nName }}</dd></div>
+          <div><dt>URL</dt><dd class="mono break-all">{{ nUrl }}</dd></div>
+          <div :if="provider === 'webhook'"><dt>Signature</dt><dd>{{ nSecret ? "HMAC-signed" : "Unsigned" }}</dd></div>
+        </dl>
+        <dl class="review-list" :elseif="provider === 'registry'">
+          <div><dt>Host</dt><dd class="mono">{{ rHost }}</dd></div>
+          <div><dt>Username</dt><dd class="mono">{{ rUser }}</dd></div>
+          <div><dt>Password</dt><dd>{{ rPass ? "Provided" : "None" }}</dd></div>
+        </dl>
+        <dl class="review-list" :else>
+          <div><dt>Endpoint</dt><dd class="mono break-all">/v1/webhooks/custom/{{ whProject }}/{{ whEnv }}</dd></div>
+          <div><dt>Secret</dt><dd>{{ whSecret ? "Provided" : "Generated on save" }}</dd></div>
+        </dl>
+        <p class="muted tab-intro" :if="provider === 'github' && ghMethod === 'oneclick'">You continue on GitHub to create the app, then install it on the repositories Deployer may use.</p>
+        <p class="muted tab-intro" :elseif="provider === 'gitlab' && glAuthMode === 'oauth'">You continue on GitLab to authorize the application.</p>
+      </div>
+
+      <div :else class="wizard-review">
+        <p class="wizard-result-title" :if="result"><strong>{{ result.title }}</strong></p>
+        <div :if="result">
+          <div class="result-row" :each="row in result.rows">
+            <label>{{ row.label }}</label>
+            <div class="copy-box">
+              <code class="mono break-all">{{ row.value }}</code>
+              <button type="button" class="btn secondary sm" @click="copyText(row.value, row.label)">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                Copy
+              </button>
+            </div>
+          </div>
+          <p class="muted tab-intro">{{ result.note }}</p>
+        </div>
       </div>
     </div>
 
-    <div :elseif="activeTab === 'registries'">
-      <form @submit.prevent="addRegistry" class="mb-1">
-        <div class="form-row">
-          <div>
-            <label for="r-host">Registry host</label>
-            <input id="r-host" type="text" required placeholder="ghcr.io" :value="rHost" @input="rHost = $event.target.value" />
-          </div>
-          <div>
-            <label for="r-user">Username</label>
-            <input id="r-user" type="text" required placeholder="deploy-bot" :value="rUser" @input="rUser = $event.target.value" />
-          </div>
-          <div>
-            <label for="r-pass">Token / Password</label>
-            <input id="r-pass" type="password" :value="rPass" @input="rPass = $event.target.value" />
-          </div>
-        </div>
-        <button class="btn" type="submit" :disabled="busy">Save registry</button>
-      </form>
-
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr><th>Host</th><th>Username</th><th>Credentials</th><th>Actions</th></tr>
-          </thead>
-          <tbody>
-            <tr :if="registries.length === 0">
-              <td colspan="4" class="empty-state">No private registries configured.</td>
-            </tr>
-            <tr :each="r in registries">
-              <td class="mono"><strong>{{ r.host }}</strong></td>
-              <td class="mono">{{ r.username }}</td>
-              <td><span :class="r.has_password ? 'badge ok' : 'badge muted'">{{ r.has_password ? 'Stored' : 'Empty' }}</span></td>
-              <td><button type="button" class="btn danger sm" @click="removeRegistry(r.host)">Remove</button></td>
-            </tr>
-          </tbody>
-        </table>
+    <div class="modal-foot">
+      <div class="row-actions">
+        <button type="button" class="btn ghost" :if="wizStep === 1 || (editingGh && wizStep === 2)" @click="closeWizard">Cancel</button>
+        <button type="button" class="btn ghost" :elseif="wizStep < 4" @click="goToStep(wizStep - 1)">← Back</button>
+      </div>
+      <div class="row-actions">
+        <button type="submit" class="btn" :if="wizStep === 2">Continue →</button>
+        <button type="submit" class="btn" :elseif="wizStep === 3" :disabled="busy">
+          {{ busy ? "Working…" : ((provider === "github" && ghMethod === "oneclick") ? "Continue on GitHub →" : ((provider === "gitlab" && glAuthMode === "oauth") ? "Continue on GitLab →" : (editingGh ? "Save app" : "Connect"))) }}
+        </button>
+        <button type="button" class="btn" :elseif="wizStep === 4" @click="closeWizard">Done</button>
       </div>
     </div>
-
-    <div :else>
-      <p class="muted">
-        Signed HMAC-SHA256 trigger endpoints (<code>POST /v1/webhooks/custom/&lt;project&gt;/&lt;env&gt;</code>) requiring <code>X-Deployer-Signature-256: sha256=&lt;hex&gt;</code> and <code>X-Deployer-Delivery</code>.
-      </p>
-      <form @submit.prevent="saveWebhook" class="mb-1">
-        <div class="form-row">
-          <div>
-            <label for="wh-p">Project</label>
-            <input id="wh-p" type="text" required placeholder="my-app" :value="whProject" @input="whProject = $event.target.value" />
-          </div>
-          <div>
-            <label for="wh-e">Environment</label>
-            <input id="wh-e" type="text" required placeholder="production" :value="whEnv" @input="whEnv = $event.target.value" />
-          </div>
-          <div>
-            <label for="wh-s">HMAC Secret (leave blank to auto-generate)</label>
-            <input id="wh-s" type="password" :value="whSecret" @input="whSecret = $event.target.value" />
-          </div>
-        </div>
-        <button class="btn" type="submit" :disabled="busy">Create / rotate webhook trigger</button>
-      </form>
-
-      <div class="flash ok" :if="lastCreatedWebhook">
-        <strong>Generated HMAC secret (shown once):</strong>
-        <div class="mono break-all">{{ lastCreatedWebhook.endpoint }} → {{ lastCreatedWebhook.secret }}</div>
-      </div>
-
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr><th>Endpoint</th><th>Secret</th><th>Actions</th></tr>
-          </thead>
-          <tbody>
-            <tr :if="webhooks.length === 0">
-              <td colspan="3" class="empty-state">No custom inbound webhooks configured.</td>
-            </tr>
-            <tr :each="w in webhooks">
-              <td class="mono"><strong>{{ w.endpoint }}</strong></td>
-              <td><span class="badge ok">HMAC-SHA256</span></td>
-              <td><button type="button" class="btn danger sm" @click="removeWebhook(w.project, w.environment)">Revoke</button></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </div>
-</main>
+  </form>
+</dialog>
