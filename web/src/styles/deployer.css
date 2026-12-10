@@ -707,6 +707,190 @@ button.link {
   font-size: var(--text-xl);
 }
 
+/* --- Activity bell (every view, left of the account chip) ---------------- */
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.activity-bell-btn {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  background: var(--surface);
+  color: #1f2a44;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.activity-bell-btn:hover {
+  background: var(--accent-soft);
+  color: #c2410c;
+}
+
+.activity-bell-btn svg {
+  width: 21px;
+  height: 21px;
+}
+
+.activity-bell-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  display: inline-grid;
+  place-items: center;
+  background: #d92d20;
+  color: #fff;
+  border: 2px solid var(--surface);
+  border-radius: 999px;
+  font-size: 0.6875rem;
+  font-weight: var(--weight-bold);
+  line-height: 1;
+}
+
+.activity-bell-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 11px;
+  height: 11px;
+  background: #f97316;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  animation: activity-pulse 1.6s var(--ease) infinite;
+}
+
+@keyframes activity-pulse {
+  50% { box-shadow: 0 0 0 5px rgba(249, 115, 22, 0.18); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .activity-bell-dot { animation: none; }
+}
+
+/* Popover panel, under the bell. */
+.activity-popover {
+  inset: auto;
+  top: calc(var(--topbar-h) + var(--space-2));
+  right: var(--gutter);
+  width: min(380px, calc(100vw - 2 * var(--gutter)));
+  margin: 0;
+  padding: 0;
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.18);
+}
+
+.activity-popover-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: var(--space-4) var(--space-4) var(--space-2);
+}
+
+.activity-popover-head .muted {
+  font-size: var(--text-sm);
+}
+
+.activity-popover-list {
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
+  margin: 0;
+  padding: 0 var(--space-2);
+  list-style: none;
+}
+
+.activity-popover-empty {
+  padding: var(--space-4);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.activity-popover-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  background: none;
+  border: 0;
+  border-radius: 10px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.activity-popover-item:hover {
+  background: var(--surface-subtle);
+}
+
+.activity-popover-item.unseen {
+  background: #fff7f0;
+}
+
+.activity-popover-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #94a3b8;
+}
+
+.activity-popover-item.succeeded .activity-popover-dot { background: #16a34a; }
+.activity-popover-item.failed .activity-popover-dot { background: #d92d20; }
+.activity-popover-item.running .activity-popover-dot,
+.activity-popover-item.queued .activity-popover-dot { background: #f97316; }
+
+.activity-popover-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.activity-popover-text strong,
+.activity-popover-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-popover-text strong {
+  font-size: var(--text-sm);
+}
+
+.activity-popover-text > span,
+.activity-popover-item time {
+  color: #5f6f8f;
+  font-size: var(--text-xs);
+}
+
+.activity-popover-foot {
+  display: block;
+  margin-top: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--card-border);
+  color: #c2410c;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  text-decoration: none;
+}
+
 /* The compact account control floats above the desktop canvas. This block is
    deliberately after the base topbar and account rules so it wins the cascade. */
 @media (min-width: 960px) {
@@ -726,6 +910,30 @@ button.link {
   .topbar-title,
   .topbar .brand {
     display: none;
+  }
+
+  .topbar .activity-bell-btn {
+    pointer-events: auto;
+    width: 50px;
+    height: 50px;
+    border-color: transparent;
+    box-shadow: 0 0 0 3px var(--surface), 0 4px 12px rgba(15, 23, 42, 0.12);
+  }
+
+  .topbar .activity-bell-btn svg {
+    width: 24px;
+    height: 24px;
+  }
+
+  .topbar-actions {
+    gap: var(--space-3);
+  }
+
+  /* The floating topbar ignores the pointer; its popover must not. */
+  .activity-popover {
+    top: calc(var(--space-5) + 62px);
+    right: var(--space-5);
+    pointer-events: auto;
   }
 
   .topbar .account-chip {
@@ -901,9 +1109,10 @@ button.link {
   }
 }
 
+/* Room for the fixed bell + avatar at the top right. */
 @media (min-width: 960px) {
   .page-header {
-    padding-right: 76px;
+    padding-right: 136px;
   }
 }
 
@@ -2122,33 +2331,6 @@ td.empty-state {
 .dashboard-search input::placeholder { color: #5f6f8f; }
 .dashboard-search input:focus { box-shadow: none; outline: none; }
 
-.dashboard-bell {
-  position: relative;
-  display: inline-grid;
-  place-items: center;
-  width: 48px;
-  height: 48px;
-  padding: 0;
-  background: transparent;
-  color: #3a4a6b;
-  border: 0;
-  border-radius: var(--radius-pill);
-}
-
-.dashboard-bell:hover { background: var(--surface-subtle); }
-.dashboard-bell svg { width: 26px; height: 26px; }
-
-.dashboard-bell-dot {
-  position: absolute;
-  top: 9px;
-  right: 10px;
-  width: 10px;
-  height: 10px;
-  background: #ef1c3a;
-  border: 2px solid var(--surface);
-  border-radius: 50%;
-}
-
 /* --- Hero -------------------------------------------------------------- */
 .dashboard-hero {
   position: relative;
@@ -2751,7 +2933,7 @@ select.dash-status-select {
 
 @media (min-width: 1080px) {
   .dashboard-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .dashboard-header { padding-right: 76px; }
+  .dashboard-header { padding-right: 136px; }
 }
 
 /* Same 4-column grid as the metric cards, so the activity panel lines up

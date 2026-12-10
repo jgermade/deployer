@@ -12,6 +12,7 @@
     AdminPage,
     AccountPage,
     StyleguidePage,
+    NotificationBell,
   ] = await $importAll([
     "./lib/api.js",
     "./lib/sheet.js",
@@ -25,6 +26,7 @@
     "./pages/AdminPage.html",
     "./pages/AccountPage.html",
     "./pages/StyleguidePage.html",
+    "./components/NotificationBell.html",
   ]);
 
   $: deployMatch = store.path.match(/^\/deploys\/(\d+)$/);
@@ -213,6 +215,8 @@
         <span>deployer</span>
       </a>
       <span class="topbar-title">{{ pageTitle }}</span>
+      <div class="topbar-actions">
+      <NotificationBell />
       <a
         class="account-chip"
         href="/account/"
@@ -224,6 +228,7 @@
         <span class="avatar" aria-hidden="true">{{ initial }}</span>
         <span class="account-email">{{ store.user.email }}</span>
       </a>
+      </div>
     </header>
 
     <div class="app-main" id="main" tabindex="-1">
