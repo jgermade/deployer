@@ -1211,6 +1211,11 @@ dialog.modal-dialog[open]::backdrop {
 
 .typeahead {
   position: relative;
+  margin-bottom: 0.9rem;
+}
+
+.typeahead input[type="text"] {
+  margin-bottom: 0;
 }
 
 .typeahead-list {
