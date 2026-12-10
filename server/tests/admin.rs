@@ -2726,7 +2726,7 @@ async fn projects_list_includes_yaml_source_of_config_file() {
 
     // Without a recorded source there is no path and no YAML.
     let before = get_projects().await;
-    assert!(before["config_path"].is_null());
+    assert!(before["config_file"].is_null());
     assert!(before["yaml_projects"][0]["yaml"].is_null());
 
     // A file with a comment above the project: the YAML keeps it, as written.
@@ -2738,11 +2738,9 @@ async fn projects_list_includes_yaml_source_of_config_file() {
     h.app.load_config_source(&path);
 
     let after = get_projects().await;
-    let expected_path = std::fs::canonicalize(&path).expect("canonical");
-    assert_eq!(
-        after["config_path"].as_str(),
-        Some(expected_path.to_str().expect("utf-8 path"))
-    );
+    // Only the file name: never the absolute path on the server.
+    assert_eq!(after["config_file"].as_str(), Some("config.yaml"));
+    assert!(after.get("config_path").is_none());
     let yaml = after["yaml_projects"][0]["yaml"]
         .as_str()
         .expect("yaml text");

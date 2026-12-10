@@ -6,7 +6,7 @@
 
   let yamlProjects = [];
   // Path of the YAML config file the server loaded, if it reports one.
-  let configPath = "";
+  let configFile = "";
   // YAML viewer: the project shown and its highlighted lines.
   let yamlView = null;
   let yamlLines = [];
@@ -405,7 +405,7 @@
         apiGet("/api/admin/targets"),
       ]);
       yamlProjects = pData.yaml_projects || [];
-      configPath = pData.config_path || "";
+      configFile = pData.config_file || "";
       managedProjects = pData.managed_projects || [];
       targets = tData.targets || [];
       if (!newDelivTarget && targets.length > 0) {
@@ -1191,8 +1191,7 @@
     <span class="muted section-bar-note">Read-only</span>
   </div>
   <p class="section-help">
-    Defined under <code>projects:</code> in
-    <code :if="configPath">{{ configPath }}</code><span :else>the server's config file</span>.
+    Defined under <code>projects:</code> in the server's config file<span :if="configFile"> (<code>{{ configFile }}</code>)</span>.
     Edit the file, then reload it with <code>systemctl reload deployer</code> (it sends
     <code>SIGHUP</code>; an invalid file is rejected and the running config kept) or restart the server.
   </p>
@@ -1232,7 +1231,7 @@
       <EntityIcon :kind="'yaml'" />
       <div>
         <h2 id="yaml-dialog-title">{{ yamlView ? yamlView.name : "" }}</h2>
-        <div class="modal-head-sub mono">{{ configPath || "config file" }} · read-only</div>
+        <div class="modal-head-sub mono">{{ configFile || "config file" }} · read-only</div>
       </div>
     </div>
     <button type="button" class="icon-btn" aria-label="Close" @click="closeYaml">×</button>

@@ -2869,7 +2869,11 @@ async fn projects_list<B: Backends>(
     json_ok(json!({
         "yaml_projects": yaml_projects,
         "managed_projects": ui_projects,
-        "config_path": source.map(|s| s.path.display().to_string()),
+        // File name only: the panel must not reveal the server's directory layout.
+        "config_file": source
+            .as_ref()
+            .and_then(|s| s.path.file_name())
+            .map(|n| n.to_string_lossy().into_owned()),
     }))
 }
 
