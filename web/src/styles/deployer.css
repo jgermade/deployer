@@ -719,14 +719,13 @@ button.link {
   position: relative;
   display: inline-grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
+  width: 36px;
+  height: 36px;
   padding: 0;
-  background: var(--surface);
+  background: transparent;
   color: #1f2a44;
-  border: 1px solid var(--border-strong);
+  border: 0;
   border-radius: 50%;
-  box-shadow: var(--shadow-sm);
   cursor: pointer;
   transition:
     background-color var(--dur-fast) var(--ease),
@@ -739,8 +738,8 @@ button.link {
 }
 
 .activity-bell-btn svg {
-  width: 21px;
-  height: 21px;
+  width: 20px;
+  height: 20px;
 }
 
 .activity-bell-badge {
@@ -754,7 +753,7 @@ button.link {
   place-items: center;
   background: #d92d20;
   color: #fff;
-  border: 2px solid var(--surface);
+  border: 2px solid var(--bg, #f5f7fb);
   border-radius: 999px;
   font-size: 0.6875rem;
   font-weight: var(--weight-bold);
@@ -768,7 +767,7 @@ button.link {
   width: 11px;
   height: 11px;
   background: #f97316;
-  border: 2px solid var(--surface);
+  border: 2px solid var(--bg, #f5f7fb);
   border-radius: 50%;
   animation: activity-pulse 1.6s var(--ease) infinite;
 }
@@ -914,15 +913,13 @@ button.link {
 
   .topbar .activity-bell-btn {
     pointer-events: auto;
-    width: 50px;
-    height: 50px;
-    border-color: transparent;
-    box-shadow: 0 0 0 3px var(--surface), 0 4px 12px rgba(15, 23, 42, 0.12);
+    width: 40px;
+    height: 40px;
   }
 
   .topbar .activity-bell-btn svg {
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
   }
 
   .topbar-actions {
