@@ -36,10 +36,7 @@
   $: canManageUsers =
     store.user && (store.user.role === "owner" || store.user.role === "admin");
   $: canManageSettings = store.user && store.user.role === "owner";
-  $: isAdminRoute =
-    store.path === "/users" ||
-    store.path === "/audit" ||
-    store.path === "/settings";
+  $: isAdminRoute = store.path === "/users" || store.path === "/audit" || store.path === "/settings";
 
   let openMenu = "";
 
@@ -47,8 +44,16 @@
     openMenu = openMenu === name ? "" : name;
   };
 
-  const closeMenus = () => {
-    openMenu = "";
+  const onShellClick = (ev) => {
+    if (openMenu && (!ev.target || !ev.target.closest(".nav-menu"))) {
+      openMenu = "";
+    }
+  };
+
+  const onShellKey = (ev) => {
+    if (ev.key === "Escape" && openMenu) {
+      openMenu = "";
+    }
   };
 
   const go = (to) => {
@@ -60,19 +65,6 @@
     openMenu = "";
     await logout();
   };
-
-  if (typeof document !== "undefined") {
-    document.addEventListener("click", (ev) => {
-      if (openMenu && !ev.target.closest(".nav-menu")) {
-        openMenu = "";
-      }
-    });
-    document.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape" && openMenu) {
-        openMenu = "";
-      }
-    });
-  }
 
   await refreshState();
 </script>
@@ -99,7 +91,7 @@
 
 <LoginPage :elseif="!store.user" />
 
-<div :else class="app-shell">
+<div :else class="app-shell" @click="onShellClick" @keydown="onShellKey">
   <div class="hazard-bar"></div>
   <header class="topbar">
     <div class="topbar-inner">
