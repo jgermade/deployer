@@ -19,6 +19,7 @@
 
   // GitLab (supports gitlab.com and multiple self-hosted instances)
   let glConnections = [];
+  let glOAuthApps = [];
   let glWebhookUrl = "";
   let glOAuthCallbackUrl = "";
   let glName = "GitLab.com";
@@ -103,6 +104,7 @@
         ghHasSecret = false;
       }
       glConnections = data.gitlab_connections || [];
+      glOAuthApps = data.gitlab_oauth_apps || [];
       glWebhookUrl = data.gitlab_webhook_url || "";
       glOAuthCallbackUrl = data.gitlab_oauth_callback_url || "";
       notifications = data.notifications || [];
@@ -129,6 +131,35 @@
       window.location.assign(res.authorize_url);
     } catch (e) {
       notify("err", e.message);
+      busy = false;
+    }
+  };
+
+  const connectGitlabOAuthQuick = async (baseUrl) => {
+    busy = true;
+    try {
+      const res = await apiPost("/api/admin/integrations/gitlab/oauth/start", {
+        name: "GitLab",
+        base_url: baseUrl,
+      });
+      window.location.assign(res.authorize_url);
+    } catch (e) {
+      notify("err", e.message);
+      busy = false;
+    }
+  };
+
+  const deleteGitlabOAuthApp = async (baseUrl) => {
+    busy = true;
+    try {
+      const res = await apiPost("/api/admin/integrations/gitlab/oauth/delete", {
+        base_url: baseUrl,
+      });
+      notify("ok", res.message || "Saved GitLab OAuth App removed.");
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
       busy = false;
     }
   };
@@ -497,13 +528,37 @@
         <p class="mono">Secret token (<code>X-Gitlab-Token</code>): <code>{{ lastSavedGitlab.webhook_secret }}</code></p>
       </div>
 
+      <div class="stage-add-box mb-1" :if="glOAuthApps.length > 0">
+        <h3>1-Click Connect with GitLab (Saved OAuth Apps)</h3>
+        <p class="muted">
+          Reuse your saved GitLab OAuth Application to connect another account or organization in 1 click.
+        </p>
+        <div class="stage-item-list">
+          <div class="stage-item" :each="oa in glOAuthApps">
+            <div class="stage-item-meta">
+              <div class="stage-item-title">{{ oa.base_url }}</div>
+              <div class="stage-item-sub">Application ID: {{ oa.client_id }}</div>
+            </div>
+            <div class="row-actions">
+              <button type="button" class="sm" :disabled="busy" @click="connectGitlabOAuthQuick(oa.base_url)">
+                {{ busy ? "Redirecting…" : "Connect with GitLab →" }}
+              </button>
+              <button type="button" class="danger sm" :disabled="busy" @click="deleteGitlabOAuthApp(oa.base_url)">
+                Remove app
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="stage-add-box mb-1">
-        <h3>{{ glConnections.length > 0 ? "Connect another GitLab account (OAuth 2.0)" : "Connect with GitLab (OAuth 2.0)" }}</h3>
+        <h3>{{ glOAuthApps.length > 0 ? "Register another GitLab OAuth App (self-hosted or new instance)" : "Connect with GitLab (OAuth 2.0)" }}</h3>
         <p class="muted">
           Authorize Deployer via GitLab OAuth 2.0 (works with <strong>gitlab.com</strong> and self-hosted GitLab).
-          Create a confidential GitLab OAuth Application (<a class="link" :href="glAppsUrl" target="_blank" rel="noopener">open GitLab Applications ↗</a>)
+          Create a confidential GitLab OAuth Application once (<a class="link" :href="glAppsUrl" target="_blank" rel="noopener">open GitLab Applications ↗</a>)
           with scopes <code>api</code> + <code>read_api</code> and Redirect URI:
           <code class="mono">{{ glOAuthCallbackUrl || "/admin/gitlab/callback" }}</code>.
+          Credentials are saved automatically so subsequent accounts connect in 1 click.
         </p>
         <form @submit.prevent="connectGitlabOAuth">
           <div class="form-row">
@@ -527,7 +582,7 @@
             </div>
           </div>
           <button type="submit" :disabled="busy">
-            {{ busy ? "Redirecting to GitLab…" : "Connect with GitLab →" }}
+            {{ busy ? "Redirecting to GitLab…" : "Save & Connect with GitLab →" }}
           </button>
         </form>
       </div>

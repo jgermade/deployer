@@ -98,6 +98,10 @@ pub(super) fn router<B: Backends>() -> Router<Arc<App<B>>> {
             "/api/admin/integrations/gitlab/oauth/start",
             post(integrations_gitlab_oauth_start_post::<B>),
         )
+        .route(
+            "/api/admin/integrations/gitlab/oauth/delete",
+            post(integrations_gitlab_oauth_delete_post::<B>),
+        )
         .route("/admin/gitlab/callback", get(gitlab_oauth_callback::<B>))
         .route(
             "/api/admin/integrations/gitlab/{id}/delete",
@@ -863,12 +867,13 @@ async fn integrations_get<B: Backends>(
             Ok((
                 s.get_admin_setting("github")?,
                 s.get_admin_setting("gitlab")?,
+                s.get_admin_setting("gitlab_oauth_apps")?,
                 s.get_admin_setting("notifications")?,
                 s.get_admin_setting("registries")?,
             ))
         })
         .await;
-    let (gh_raw, gl_raw, notif_raw, reg_raw) = match raw {
+    let (gh_raw, gl_raw, gl_oauth_raw, notif_raw, reg_raw) = match raw {
         Ok(v) => v,
         Err(e) => {
             tracing::error!(error = %e, "cannot load integrations");
@@ -899,6 +904,16 @@ async fn integrations_get<B: Backends>(
                 "username": g.username.as_deref().unwrap_or(""),
                 "has_access_token": g.access_token.as_deref().is_some_and(|v| !v.is_empty()),
                 "has_webhook_secret": !g.webhook_secret.is_empty(),
+            })
+        })
+        .collect();
+    let gitlab_oauth_apps: Vec<serde_json::Value> = parse_gitlab_oauth_apps(gl_oauth_raw)
+        .iter()
+        .map(|a| {
+            json!({
+                "base_url": a.base_url,
+                "client_id": a.client_id,
+                "has_secret": !a.client_secret.is_empty(),
             })
         })
         .collect();
@@ -935,6 +950,7 @@ async fn integrations_get<B: Backends>(
         "github": github,
         "github_apps": github_apps,
         "gitlab_connections": gitlab_connections,
+        "gitlab_oauth_apps": gitlab_oauth_apps,
         "gitlab_webhook_url": gitlab_webhook_url,
         "gitlab_oauth_callback_url": gitlab_oauth_callback_url,
         "notifications": notifications,
@@ -1679,13 +1695,33 @@ fn slugify_gitlab_id(raw: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredGitlabOAuthApp {
+    base_url: String,
+    client_id: String,
+    client_secret: String,
+}
+
+fn parse_gitlab_oauth_apps(raw: Option<String>) -> Vec<StoredGitlabOAuthApp> {
+    let Some(s) = raw else {
+        return Vec::new();
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_str::<Vec<StoredGitlabOAuthApp>>(trimmed).unwrap_or_default()
+}
+
 #[derive(Deserialize)]
 struct GitlabOAuthStartBody {
     #[serde(default)]
     name: String,
     #[serde(default)]
     base_url: String,
+    #[serde(default)]
     client_id: String,
+    #[serde(default)]
     client_secret: String,
 }
 
@@ -1705,14 +1741,6 @@ async fn integrations_gitlab_oauth_start_post<B: Backends>(
         return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
     }
 
-    let client_id = body.client_id.trim();
-    let client_secret = body.client_secret.trim();
-    if client_id.is_empty() || client_secret.is_empty() {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "GitLab OAuth Application ID and Secret are required.",
-        );
-    }
     let base_url = {
         let trimmed = body.base_url.trim().trim_end_matches('/');
         if trimmed.is_empty() {
@@ -1727,6 +1755,50 @@ async fn integrations_gitlab_oauth_start_post<B: Backends>(
             "GitLab Base URL must start with https:// or http://.",
         );
     }
+
+    let mut saved_apps = parse_gitlab_oauth_apps(
+        app.with_store(|s| s.get_admin_setting("gitlab_oauth_apps"))
+            .await
+            .ok()
+            .flatten(),
+    );
+    let existing_app = saved_apps
+        .iter()
+        .find(|a| a.base_url.eq_ignore_ascii_case(&base_url))
+        .cloned();
+
+    let provided_id = body.client_id.trim();
+    let provided_secret = body.client_secret.trim();
+    let (client_id, client_secret) = if !provided_id.is_empty() && !provided_secret.is_empty() {
+        let entry = StoredGitlabOAuthApp {
+            base_url: base_url.clone(),
+            client_id: provided_id.to_owned(),
+            client_secret: provided_secret.to_owned(),
+        };
+        if let Some(pos) = saved_apps
+            .iter()
+            .position(|a| a.base_url.eq_ignore_ascii_case(&base_url))
+        {
+            saved_apps[pos] = entry;
+        } else {
+            saved_apps.push(entry);
+        }
+        if let Ok(serialized_apps) = serde_json::to_string(&saved_apps) {
+            let at = db_time(now());
+            let _ = app
+                .with_store(move |s| s.set_admin_setting("gitlab_oauth_apps", &serialized_apps, at))
+                .await;
+        }
+        (provided_id.to_owned(), provided_secret.to_owned())
+    } else if let Some(saved) = existing_app {
+        (saved.client_id, saved.client_secret)
+    } else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "GitLab OAuth Application ID and Secret are required for this instance.",
+        );
+    };
+
     let name = {
         let trimmed = body.name.trim();
         if trimmed.is_empty() {
@@ -1749,8 +1821,8 @@ async fn integrations_gitlab_oauth_start_post<B: Backends>(
         created_at: db_time(now()),
         name,
         base_url: base_url.clone(),
-        client_id: client_id.to_owned(),
-        client_secret: client_secret.to_owned(),
+        client_id: client_id.clone(),
+        client_secret,
         redirect_uri: redirect_uri.clone(),
     };
     let serialized = match serde_json::to_string(&pending) {
@@ -1772,7 +1844,7 @@ async fn integrations_gitlab_oauth_start_post<B: Backends>(
     };
     auth_url
         .query_pairs_mut()
-        .append_pair("client_id", client_id)
+        .append_pair("client_id", &client_id)
         .append_pair("redirect_uri", &redirect_uri)
         .append_pair("response_type", "code")
         .append_pair("state", &state_token)
@@ -1783,6 +1855,63 @@ async fn integrations_gitlab_oauth_start_post<B: Backends>(
         "state": state_token,
         "redirect_uri": redirect_uri,
     }))
+}
+
+#[derive(Deserialize)]
+struct GitlabOAuthDeleteBody {
+    base_url: String,
+}
+
+async fn integrations_gitlab_oauth_delete_post<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Json(body): Json<GitlabOAuthDeleteBody>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "owner role required"),
+    };
+    if !check_csrf_header(&headers, &auth.session.csrf_token) {
+        return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
+    }
+
+    let target = body.base_url.trim().trim_end_matches('/');
+    let mut saved_apps = parse_gitlab_oauth_apps(
+        app.with_store(|s| s.get_admin_setting("gitlab_oauth_apps"))
+            .await
+            .ok()
+            .flatten(),
+    );
+    saved_apps.retain(|a| !a.base_url.eq_ignore_ascii_case(target));
+    let serialized = if saved_apps.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(&saved_apps).unwrap_or_default()
+    };
+    let at = db_time(now());
+    if let Err(e) = app
+        .with_store(move |s| s.set_admin_setting("gitlab_oauth_apps", &serialized, at))
+        .await
+    {
+        tracing::error!(error = %e, "cannot delete gitlab oauth app");
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+    }
+
+    record_audit_event(
+        &app,
+        &auth.session.email,
+        auth.role.as_str(),
+        "integration.gitlab.oauth_app_delete",
+        "integration",
+        target,
+        json!({}),
+    )
+    .await;
+
+    json_ok(json!({ "ok": true, "message": "Saved GitLab OAuth App removed." }))
 }
 
 #[derive(Deserialize)]

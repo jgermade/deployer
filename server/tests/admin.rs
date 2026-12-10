@@ -3069,8 +3069,50 @@ async fn gitlab_integration_projects_branches_webhook_and_dispatch() {
     assert_eq!(gl_conns.len(), 2);
     assert_eq!(gl_conns[1]["auth_kind"], "oauth");
     assert_eq!(gl_conns[1]["username"], "alice");
+    let oauth_apps = integ["gitlab_oauth_apps"]
+        .as_array()
+        .expect("gitlab_oauth_apps");
+    assert_eq!(oauth_apps.len(), 1);
+    assert_eq!(oauth_apps[0]["client_id"], "gl-app-id-123");
 
-    // 7. Delete GitLab connection cleanly.
+    // 7. Subsequent OAuth connect on the same instance works in 1 click without re-entering credentials.
+    let quick_oauth: Value = h
+        .http
+        .post(format!(
+            "{}/api/admin/integrations/gitlab/oauth/start",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({ "base_url": mock_base }))
+        .send()
+        .await
+        .expect("quick oauth start")
+        .json()
+        .await
+        .expect("quick oauth json");
+    assert!(
+        quick_oauth["authorize_url"]
+            .as_str()
+            .expect("quick authorize_url")
+            .contains("client_id=gl-app-id-123")
+    );
+
+    // 8. Delete GitLab connection and saved OAuth App cleanly.
+    let del_oauth = h
+        .http
+        .post(format!(
+            "{}/api/admin/integrations/gitlab/oauth/delete",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({ "base_url": mock_base }))
+        .send()
+        .await
+        .expect("delete oauth app");
+    assert_eq!(del_oauth.status(), StatusCode::OK);
+
     let del = h
         .http
         .post(format!(
