@@ -2667,6 +2667,62 @@ async fn spa_routes_serve_index_without_404() {
 }
 
 #[tokio::test]
+async fn spa_favicon_is_served_and_allowed_by_csp() {
+    let h = start_admin(0).await;
+
+    let index = h
+        .http
+        .get(format!("{}/", h.base))
+        .send()
+        .await
+        .expect("get /");
+    let csp = index
+        .headers()
+        .get("content-security-policy")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    // Same-origin images only (the favicon); still no other source.
+    assert!(csp.contains("img-src 'self';"), "CSP: {csp}");
+    assert!(csp.contains("default-src 'none'"), "CSP: {csp}");
+
+    // Without the embedded SPA bundle there is no favicon to check.
+    let probe = h
+        .http
+        .get(format!("{}/projects", h.base))
+        .send()
+        .await
+        .expect("probe /projects");
+    if probe.status() == StatusCode::NOT_FOUND {
+        return;
+    }
+
+    let html = index.text().await.expect("index body");
+    let href = html
+        .split("<link rel=\"icon\"")
+        .nth(1)
+        .and_then(|tail| tail.split("href=\"").nth(1))
+        .and_then(|tail| tail.split('"').next())
+        .expect("index links a favicon")
+        .to_owned();
+    assert!(href.starts_with("/assets/"), "favicon href: {href}");
+
+    let icon = h
+        .http
+        .get(format!("{}{href}", h.base))
+        .send()
+        .await
+        .expect("get favicon");
+    assert_eq!(icon.status(), StatusCode::OK);
+    assert_eq!(
+        icon.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("image/svg+xml")
+    );
+}
+
+#[tokio::test]
 async fn github_app_manifest_connect_install_and_disconnect_lifecycle() {
     use axum::extract::Path as AxumPath;
     use axum::routing::post;

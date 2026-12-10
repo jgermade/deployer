@@ -17,5 +17,8 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     target: "es2022",
+    // The server CSP has `img-src 'self'` (no `data:`), so never inline
+    // assets as data URIs: emit them as files under /assets/.
+    assetsInlineLimit: 0,
   },
 });
