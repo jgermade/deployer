@@ -2047,9 +2047,9 @@ dialog.modal-dialog[open]::backdrop {
 }
 
 .step-btn.active .step-num {
-  background: var(--brand);
-  border-color: var(--brand);
-  color: var(--fg);
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--surface);
   box-shadow: var(--shadow-accent);
 }
 
@@ -2374,8 +2374,8 @@ dialog.modal-dialog[open]::backdrop {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: var(--brand);
-  color: var(--fg);
+  background: var(--accent);
+  color: var(--surface);
   font-size: var(--text-2xs);
   font-weight: var(--weight-bold);
 }
