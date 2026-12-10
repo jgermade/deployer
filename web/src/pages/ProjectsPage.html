@@ -139,6 +139,160 @@
     loadGitlabBranches(val);
   };
 
+  // Typeahead state for GitHub / GitLab repos & branches
+  let ghRepoOpen = false;
+  let ghRepoIdx = 0;
+  let ghBranchOpen = false;
+  let ghBranchIdx = 0;
+  let glProjOpen = false;
+  let glProjIdx = 0;
+  let glBranchOpen = false;
+  let glBranchIdx = 0;
+
+  $: filteredGhRepos = (() => {
+    const q = (newTrigRepo || "").trim().toLowerCase();
+    const list = q
+      ? ghRepos.filter((r) => r.full_name.toLowerCase().includes(q))
+      : ghRepos;
+    return list.slice(0, 40);
+  })();
+
+  $: filteredGhBranches = (() => {
+    const q = (newTrigBranch || "").trim().toLowerCase();
+    const list = q
+      ? ghBranches.filter((b) => b.toLowerCase().includes(q))
+      : ghBranches;
+    return list.slice(0, 40);
+  })();
+
+  $: filteredGlProjects = (() => {
+    const q = (newTrigGitlabProject || "").trim().toLowerCase();
+    const list = q
+      ? glProjects.filter((p) => p.path_with_namespace.toLowerCase().includes(q))
+      : glProjects;
+    return list.slice(0, 40);
+  })();
+
+  $: filteredGlBranches = (() => {
+    const q = (newTrigBranch || "").trim().toLowerCase();
+    const list = q
+      ? glBranches.filter((b) => b.toLowerCase().includes(q))
+      : glBranches;
+    return list.slice(0, 40);
+  })();
+
+  const onGhRepoInput = (val) => {
+    onGithubRepoChange(val);
+    ghRepoOpen = true;
+    ghRepoIdx = 0;
+  };
+  const pickGhRepo = (fullName) => {
+    onGithubRepoChange(fullName);
+    ghRepoOpen = false;
+  };
+  const onGhRepoKey = (ev) => {
+    if (!ghRepoOpen && (ev.key === "ArrowDown" || ev.key === "ArrowUp")) {
+      ghRepoOpen = true;
+      return;
+    }
+    if (!ghRepoOpen || filteredGhRepos.length === 0) return;
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      ghRepoIdx = (ghRepoIdx + 1) % filteredGhRepos.length;
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      ghRepoIdx = (ghRepoIdx - 1 + filteredGhRepos.length) % filteredGhRepos.length;
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      pickGhRepo(filteredGhRepos[ghRepoIdx]?.full_name || newTrigRepo);
+    } else if (ev.key === "Escape") {
+      ev.stopPropagation();
+      ghRepoOpen = false;
+    }
+  };
+
+  const onGhBranchInput = (val) => {
+    newTrigBranch = val;
+    ghBranchOpen = true;
+    ghBranchIdx = 0;
+  };
+  const pickGhBranch = (b) => {
+    newTrigBranch = b;
+    ghBranchOpen = false;
+  };
+  const onGhBranchKey = (ev) => {
+    if (!ghBranchOpen || filteredGhBranches.length === 0) return;
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      ghBranchIdx = (ghBranchIdx + 1) % filteredGhBranches.length;
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      ghBranchIdx = (ghBranchIdx - 1 + filteredGhBranches.length) % filteredGhBranches.length;
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      pickGhBranch(filteredGhBranches[ghBranchIdx] || newTrigBranch);
+    } else if (ev.key === "Escape") {
+      ev.stopPropagation();
+      ghBranchOpen = false;
+    }
+  };
+
+  const onGlProjInput = (val) => {
+    onGitlabProjectChange(val);
+    glProjOpen = true;
+    glProjIdx = 0;
+  };
+  const pickGlProj = (path) => {
+    onGitlabProjectChange(path);
+    glProjOpen = false;
+  };
+  const onGlProjKey = (ev) => {
+    if (!glProjOpen && (ev.key === "ArrowDown" || ev.key === "ArrowUp")) {
+      glProjOpen = true;
+      return;
+    }
+    if (!glProjOpen || filteredGlProjects.length === 0) return;
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      glProjIdx = (glProjIdx + 1) % filteredGlProjects.length;
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      glProjIdx = (glProjIdx - 1 + filteredGlProjects.length) % filteredGlProjects.length;
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      pickGlProj(filteredGlProjects[glProjIdx]?.path_with_namespace || newTrigGitlabProject);
+    } else if (ev.key === "Escape") {
+      ev.stopPropagation();
+      glProjOpen = false;
+    }
+  };
+
+  const onGlBranchInput = (val) => {
+    newTrigBranch = val;
+    glBranchOpen = true;
+    glBranchIdx = 0;
+  };
+  const pickGlBranch = (b) => {
+    newTrigBranch = b;
+    glBranchOpen = false;
+  };
+  const onGlBranchKey = (ev) => {
+    if (!glBranchOpen || filteredGlBranches.length === 0) return;
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      glBranchIdx = (glBranchIdx + 1) % filteredGlBranches.length;
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      glBranchIdx = (glBranchIdx - 1 + filteredGlBranches.length) % filteredGlBranches.length;
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      pickGlBranch(filteredGlBranches[glBranchIdx] || newTrigBranch);
+    } else if (ev.key === "Escape") {
+      ev.stopPropagation();
+      glBranchOpen = false;
+    }
+  };
+
   const registerGitlabHook = async () => {
     const proj = newTrigGitlabProject.trim();
     if (!proj || !proj.includes("/")) {
@@ -961,18 +1115,36 @@
                 </select>
               </div>
 
-              <div :if="ghConnected && ghRepos.length > 0">
-                <label for="tr-gh-repo-sel">Repository (connected via GitHub App)</label>
-                <select id="tr-gh-repo-sel" class="cselect" :value="newTrigRepo" @change="onGithubRepoChange($event.target.value)">
-                  <button type="button"><selectedcontent></selectedcontent></button>
-                  <option :each="r in ghRepos" :value="r.full_name">
-                    {{ r.full_name }}{{ r.private ? " (private)" : "" }}
-                  </option>
-                </select>
-              </div>
-              <div :else>
-                <label for="tr-repo">GitHub repo (owner/repo)</label>
-                <input id="tr-repo" type="text" placeholder="owner/repo" :value="newTrigRepo" @input="onGithubRepoChange($event.target.value)" />
+              <div class="typeahead">
+                <label for="tr-repo">
+                  {{ ghConnected && ghRepos.length > 0 ? "Repository (connected via GitHub App)" : "GitHub repo (owner/repo)" }}
+                </label>
+                <input
+                  id="tr-repo"
+                  type="text"
+                  autocomplete="off"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  :aria-expanded="ghRepoOpen && filteredGhRepos.length > 0"
+                  placeholder="Search or type owner/repo…"
+                  :value="newTrigRepo"
+                  @focus="ghRepoOpen = true"
+                  @blur="ghRepoOpen = false"
+                  @input="onGhRepoInput($event.target.value)"
+                  @keydown="onGhRepoKey($event)"
+                />
+                <ul class="typeahead-list" role="listbox" :if="ghConnected && ghRepoOpen && filteredGhRepos.length > 0">
+                  <li
+                    class="typeahead-opt"
+                    role="option"
+                    :each="(r, idx) in filteredGhRepos"
+                    :class.active="idx === ghRepoIdx"
+                    @mousedown.prevent="pickGhRepo(r.full_name)"
+                  >
+                    <span class="mono">{{ r.full_name }}</span>
+                    <span class="badge" :if="r.private">private</span>
+                  </li>
+                </ul>
               </div>
             </div>
 
@@ -981,16 +1153,33 @@
             </p>
 
             <div class="form-row" :if="newTrigKind === 'github_branch'">
-              <div :if="ghConnected && ghBranches.length > 0">
-                <label for="tr-gh-branch-sel">Branch</label>
-                <select id="tr-gh-branch-sel" class="cselect" :value="newTrigBranch" @change="newTrigBranch = $event.target.value">
-                  <button type="button"><selectedcontent></selectedcontent></button>
-                  <option :each="b in ghBranches" :value="b">{{ b }}</option>
-                </select>
-              </div>
-              <div :else>
-                <label for="tr-gh-branch">Branch name</label>
-                <input id="tr-gh-branch" type="text" placeholder="main" :value="newTrigBranch" @input="newTrigBranch = $event.target.value" />
+              <div class="typeahead">
+                <label for="tr-gh-branch">Branch</label>
+                <input
+                  id="tr-gh-branch"
+                  type="text"
+                  autocomplete="off"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  :aria-expanded="ghBranchOpen && filteredGhBranches.length > 0"
+                  placeholder="main"
+                  :value="newTrigBranch"
+                  @focus="ghBranchOpen = true"
+                  @blur="ghBranchOpen = false"
+                  @input="onGhBranchInput($event.target.value)"
+                  @keydown="onGhBranchKey($event)"
+                />
+                <ul class="typeahead-list" role="listbox" :if="ghConnected && ghBranchOpen && filteredGhBranches.length > 0">
+                  <li
+                    class="typeahead-opt"
+                    role="option"
+                    :each="(b, idx) in filteredGhBranches"
+                    :class.active="idx === ghBranchIdx"
+                    @mousedown.prevent="pickGhBranch(b)"
+                  >
+                    <span class="mono">{{ b }}</span>
+                  </li>
+                </ul>
               </div>
               <div>
                 <label for="tr-gh-creators-b">Allowed authors (optional, comma-separated)</label>
@@ -1031,18 +1220,36 @@
                 </select>
               </div>
 
-              <div :if="glConnected && glProjects.length > 0">
-                <label for="tr-gl-proj-sel">GitLab project (connected)</label>
-                <select id="tr-gl-proj-sel" class="cselect" :value="newTrigGitlabProject" @change="onGitlabProjectChange($event.target.value)">
-                  <button type="button"><selectedcontent></selectedcontent></button>
-                  <option :each="p in glProjects" :value="p.path_with_namespace">
-                    {{ p.path_with_namespace }} ({{ p.visibility }})
-                  </option>
-                </select>
-              </div>
-              <div :else>
-                <label for="tr-gl-proj">GitLab project (group/repo)</label>
-                <input id="tr-gl-proj" type="text" placeholder="group/app" :value="newTrigGitlabProject" @input="onGitlabProjectChange($event.target.value)" />
+              <div class="typeahead">
+                <label for="tr-gl-proj">
+                  {{ glConnected && glProjects.length > 0 ? "GitLab project (connected)" : "GitLab project (group/repo)" }}
+                </label>
+                <input
+                  id="tr-gl-proj"
+                  type="text"
+                  autocomplete="off"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  :aria-expanded="glProjOpen && filteredGlProjects.length > 0"
+                  placeholder="Search or type group/app…"
+                  :value="newTrigGitlabProject"
+                  @focus="glProjOpen = true"
+                  @blur="glProjOpen = false"
+                  @input="onGlProjInput($event.target.value)"
+                  @keydown="onGlProjKey($event)"
+                />
+                <ul class="typeahead-list" role="listbox" :if="glConnected && glProjOpen && filteredGlProjects.length > 0">
+                  <li
+                    class="typeahead-opt"
+                    role="option"
+                    :each="(p, idx) in filteredGlProjects"
+                    :class.active="idx === glProjIdx"
+                    @mousedown.prevent="pickGlProj(p.path_with_namespace)"
+                  >
+                    <span class="mono">{{ p.path_with_namespace }}</span>
+                    <span class="badge">{{ p.visibility }}</span>
+                  </li>
+                </ul>
               </div>
             </div>
 
@@ -1051,16 +1258,33 @@
             </p>
 
             <div class="form-row" :if="newTrigKind === 'gitlab_branch'">
-              <div :if="glConnected && glBranches.length > 0">
-                <label for="tr-gl-branch-sel">Branch</label>
-                <select id="tr-gl-branch-sel" class="cselect" :value="newTrigBranch" @change="newTrigBranch = $event.target.value">
-                  <button type="button"><selectedcontent></selectedcontent></button>
-                  <option :each="b in glBranches" :value="b">{{ b }}</option>
-                </select>
-              </div>
-              <div :else>
-                <label for="tr-gl-branch">Branch name</label>
-                <input id="tr-gl-branch" type="text" placeholder="main" :value="newTrigBranch" @input="newTrigBranch = $event.target.value" />
+              <div class="typeahead">
+                <label for="tr-gl-branch">Branch</label>
+                <input
+                  id="tr-gl-branch"
+                  type="text"
+                  autocomplete="off"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  :aria-expanded="glBranchOpen && filteredGlBranches.length > 0"
+                  placeholder="main"
+                  :value="newTrigBranch"
+                  @focus="glBranchOpen = true"
+                  @blur="glBranchOpen = false"
+                  @input="onGlBranchInput($event.target.value)"
+                  @keydown="onGlBranchKey($event)"
+                />
+                <ul class="typeahead-list" role="listbox" :if="glConnected && glBranchOpen && filteredGlBranches.length > 0">
+                  <li
+                    class="typeahead-opt"
+                    role="option"
+                    :each="(b, idx) in filteredGlBranches"
+                    :class.active="idx === glBranchIdx"
+                    @mousedown.prevent="pickGlBranch(b)"
+                  >
+                    <span class="mono">{{ b }}</span>
+                  </li>
+                </ul>
               </div>
             </div>
 
