@@ -609,15 +609,14 @@ code {
 
 /* --- Avatar -------------------------------------------------------------- */
 .avatar {
-  display: inline-grid;
-  place-items: center;
   width: 28px;
   height: 28px;
   border-radius: 50%;
   background: var(--surface-inverse);
   color: var(--fg-inverse);
-  font-family: var(--display);
-  font-size: var(--text-xs);
+  /* Sans, not mono: a monospace capital O reads as a zero. */
+  font-family: var(--sans);
+  font-size: var(--text-sm);
   font-weight: var(--weight-bold);
   text-transform: uppercase;
   flex-shrink: 0;
@@ -626,7 +625,7 @@ code {
 .avatar.lg {
   width: 56px;
   height: 56px;
-  font-size: var(--text-lg);
+  font-size: var(--text-xl);
 }
 
 /* --- Footer -------------------------------------------------------------- */
@@ -816,7 +815,6 @@ code {
   min-height: var(--control-h);
   padding: 0 var(--space-3);
   margin-bottom: -1px;
-  border-bottom: 2px solid transparent;
   color: var(--muted);
   text-decoration: none;
   font-size: var(--text-sm);
@@ -831,7 +829,7 @@ code {
 .subnav a.active,
 .subnav a[aria-current="page"] {
   color: var(--accent);
-  border-bottom-color: var(--brand);
+  box-shadow: inset 0 -2px 0 var(--brand);
 }
 
 @media (min-width: 640px) {
@@ -932,7 +930,6 @@ code {
   background: transparent;
   color: var(--muted);
   border: none;
-  border-bottom: 2px solid transparent;
   border-radius: var(--radius-sm) var(--radius-sm) 0 0;
   font: inherit;
   font-size: var(--text-sm);
@@ -953,7 +950,7 @@ code {
 .tab-btn.active {
   background: var(--surface);
   color: var(--accent);
-  border-bottom-color: var(--brand);
+  box-shadow: inset 0 -2px 0 var(--brand);
 }
 
 .tab-btn:disabled {
@@ -963,8 +960,6 @@ code {
 
 /* Counter chip used in tabs, stepper and sub navigation. */
 .count {
-  display: inline-grid;
-  place-items: center;
   min-width: 1.4rem;
   padding: 0 var(--space-1);
   border-radius: var(--radius-pill);
@@ -1831,8 +1826,6 @@ td.empty-state {
 
 /* Numbered circle shared by the stepper and the stage bar. */
 .step-num {
-  display: inline-grid;
-  place-items: center;
   width: 24px;
   height: 24px;
   border-radius: 50%;
@@ -2082,9 +2075,6 @@ dialog.modal-dialog[open]::backdrop {
     display: inline;
   }
 
-  .step-btn .count {
-    display: inline-grid;
-  }
 }
 
 .modal-identity {
@@ -2369,8 +2359,6 @@ dialog.modal-dialog[open]::backdrop {
   position: absolute;
   top: var(--space-1);
   right: var(--space-1);
-  display: grid;
-  place-items: center;
   width: 18px;
   height: 18px;
   border-radius: 50%;
@@ -2600,4 +2588,59 @@ dialog.modal-dialog[open]::backdrop {
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
+}
+
+/* ==========================================================================
+   OPTICAL CENTRING
+   Monospace glyphs sit high in their line box (tall ascent, short descent),
+   so a grid/flex "place-items: center" centres the line box, not the ink.
+   Boxes that hold one or two glyphs are block containers trimmed to the cap
+   height (text-box), with the remaining space split evenly as padding.
+   Kept last so it overrides the component `display` declarations.
+   ========================================================================== */
+
+.avatar,
+.step-num,
+.count,
+.provider-card-check {
+  --box-border: 0px;
+  display: inline-block;
+  height: var(--box);
+  min-width: var(--box);
+  padding-block: calc((var(--box) - 2 * var(--box-border) - 1cap) / 2);
+  line-height: 1;
+  text-align: center;
+  text-box: trim-both cap alphabetic;
+}
+
+.avatar {
+  --box: 28px;
+}
+
+.avatar.lg {
+  --box: 56px;
+}
+
+.step-num {
+  --box: 24px;
+  --box-border: 1px;
+}
+
+.count {
+  --box: 1.125rem;
+}
+
+.provider-card-check {
+  --box: 18px;
+}
+
+/* Hidden-on-mobile counters inside the stepper keep their own rule. */
+.step-btn .count {
+  display: none;
+}
+
+@media (min-width: 640px) {
+  .step-btn .count {
+    display: inline-block;
+  }
 }
