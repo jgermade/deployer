@@ -13,6 +13,7 @@
     AccountPage,
     StyleguidePage,
     NotificationBell,
+    BrandLogo,
   ] = await $importAll([
     "./lib/api.js",
     "./lib/sheet.js",
@@ -27,6 +28,7 @@
     "./pages/AccountPage.html",
     "./pages/StyleguidePage.html",
     "./components/NotificationBell.html",
+    "./components/BrandLogo.html",
   ]);
 
   $: deployMatch = store.path.match(/^\/deploys\/(\d+)$/);
@@ -112,7 +114,7 @@
 </dialog>
 
 <div :if="store.loading" class="wrap empty-state">
-  Initializing deployer control…
+  Initializing DeployMatic…
 </div>
 
 <SetupPage :elseif="store.setupMode" />
@@ -125,23 +127,34 @@
   <!-- Primary navigation: bottom tab bar on mobile, expanded side navigation from md up.
        No dropdown menus: every destination, Admin and Account included, is a view. -->
   <aside class="rail">
-    <a class="rail-brand" href="/" aria-label="deployer home" @click.prevent="go('/')">
-      <svg class="rail-logo" viewBox="0 0 48 48" aria-hidden="true">
-        <defs>
-          <linearGradient id="railLogoBody" x1="14" y1="34" x2="38" y2="10" gradientUnits="userSpaceOnUse">
-            <stop offset="0" stop-color="#ff8a1f"/>
-            <stop offset="1" stop-color="#ff4d12"/>
-          </linearGradient>
-        </defs>
-        <g transform="rotate(45 24 24)">
-          <path d="M20 33h8c0 4.8-1.8 8.2-4 11-2.2-2.8-4-6.2-4-11Z" fill="#ffb547"/>
-          <path d="M15.5 24 9.5 30.5v7l6-3.8ZM32.5 24l6 6.5v7l-6-3.8Z" fill="#e2530a"/>
-          <path d="M24 3c6.2 4.5 9 11.6 9 19.6V34H15V22.6C15 14.6 17.8 7.5 24 3Z" fill="url(#railLogoBody)"/>
-          <circle cx="24" cy="19" r="4" fill="#fff"/>
-          <circle cx="24" cy="19" r="2.2" fill="#ff5a1f" opacity="0.35"/>
-        </g>
-      </svg>
-      <span class="rail-brand-name">deployer</span>
+    <!-- Decorative orange wave, slowly drifting behind the navigation (desktop). -->
+    <svg class="rail-wave" viewBox="0 0 260 420" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="railWaveFill" x1="0" y1="1" x2="1" y2="0">
+          <stop offset="0" stop-color="#ff6a1a" stop-opacity="0.55"/>
+          <stop offset="0.55" stop-color="#ff7a2a" stop-opacity="0.22"/>
+          <stop offset="1" stop-color="#ff8a3d" stop-opacity="0"/>
+        </linearGradient>
+        <linearGradient id="railWaveEdge" x1="0" y1="1" x2="1" y2="0">
+          <stop offset="0" stop-color="#ff7a2a" stop-opacity="0.9"/>
+          <stop offset="1" stop-color="#ffb070" stop-opacity="0.15"/>
+        </linearGradient>
+        <linearGradient id="railWaveDeep" x1="0" y1="1" x2="1" y2="0">
+          <stop offset="0" stop-color="#2b3a78" stop-opacity="0.7"/>
+          <stop offset="1" stop-color="#2b3a78" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <g class="rail-wave-back">
+        <path d="M0 360C70 300 140 250 260 230V330C170 340 90 380 0 420Z" fill="url(#railWaveDeep)"/>
+      </g>
+      <g class="rail-wave-front">
+        <path d="M0 300C60 220 150 150 260 120V190C160 205 80 270 0 360Z" fill="url(#railWaveFill)"/>
+        <path d="M0 300C60 220 150 150 260 120" fill="none" stroke="url(#railWaveEdge)" stroke-width="1.6"/>
+      </g>
+    </svg>
+    <a class="rail-brand" href="/" aria-label="DeployMatic home" @click.prevent="go('/')">
+      <BrandLogo />
+      <span class="rail-brand-name">Deploy<span class="brand-accent">Matic</span></span>
     </a>
     <nav class="rail-nav" aria-label="Primary">
       <a
@@ -211,8 +224,8 @@
   <div class="app-body">
     <header class="topbar">
       <a class="brand" href="/" @click.prevent="go('/')">
-        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg></span>
-        <span>deployer</span>
+        <BrandLogo />
+        <span>Deploy<span class="brand-accent">Matic</span></span>
       </a>
       <span class="topbar-title">{{ pageTitle }}</span>
       <div class="topbar-actions">
@@ -245,7 +258,7 @@
 
     <footer class="site-footer">
       <div class="site-footer-inner">
-        <span class="mono muted">deployer · control plane</span>
+        <span class="mono muted">DeployMatic · control plane</span>
         <nav class="footer-links" aria-label="Footer">
           <a
             href="/styleguide/"

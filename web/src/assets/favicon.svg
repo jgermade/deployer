@@ -1,14 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
   <defs>
-    <linearGradient id="b" x1="14" y1="34" x2="38" y2="10" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#ff8a1f"/>
-      <stop offset="1" stop-color="#ff4d12"/>
+    <linearGradient id="g" x1="4" y1="4" x2="44" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffb534"/>
+      <stop offset="0.55" stop-color="#ff7a1a"/>
+      <stop offset="1" stop-color="#ff520f"/>
     </linearGradient>
   </defs>
-  <g transform="rotate(45 24 24)">
-    <path d="M20 33h8c0 4.8-1.8 8.2-4 11-2.2-2.8-4-6.2-4-11Z" fill="#ffb547"/>
-    <path d="M15.5 24 9.5 30.5v7l6-3.8ZM32.5 24l6 6.5v7l-6-3.8Z" fill="#e2530a"/>
-    <path d="M24 3c6.2 4.5 9 11.6 9 19.6V34H15V22.6C15 14.6 17.8 7.5 24 3Z" fill="url(#b)"/>
-    <circle cx="24" cy="19" r="4" fill="#fff"/>
+  <g fill="none" stroke="url(#g)" stroke-linecap="round">
+    <path d="M17.6 17.6 12.6 12.6M30.4 17.6l5-5M17.6 30.4l-5 5M30.4 30.4l5 5" stroke-width="4.6"/>
+    <circle cx="9.2" cy="9.2" r="4.6" stroke-width="3.8"/>
+    <circle cx="38.8" cy="9.2" r="4.6" stroke-width="3.8"/>
+    <circle cx="9.2" cy="38.8" r="4.6" stroke-width="3.8"/>
+    <circle cx="38.8" cy="38.8" r="4.6" stroke-width="3.8"/>
+    <circle cx="24" cy="24" r="9.4" stroke-width="4.4"/>
   </g>
+  <circle cx="24" cy="24" r="4.4" fill="url(#g)"/>
 </svg>

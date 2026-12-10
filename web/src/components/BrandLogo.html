@@ -1,0 +1,25 @@
+<script :setup>
+  // Each copy needs its own gradient id: a shared id breaks when the first
+  // copy on the page is hidden (display: none disables its <defs>).
+  const gid = "brand-grad-" + Math.random().toString(36).slice(2, 9);
+</script>
+
+<!-- DeployMatic mark: a hub orchestrating four nodes, amber to orange. -->
+<svg class="brand-logo" viewBox="0 0 48 48" aria-hidden="true">
+  <defs>
+    <linearGradient :id="gid" x1="4" y1="4" x2="44" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffb534"/>
+      <stop offset="0.55" stop-color="#ff7a1a"/>
+      <stop offset="1" stop-color="#ff520f"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" :stroke="'url(#' + gid + ')'" stroke-linecap="round">
+    <path d="M17.6 17.6 12.6 12.6M30.4 17.6l5-5M17.6 30.4l-5 5M30.4 30.4l5 5" stroke-width="4.6"/>
+    <circle cx="9.2" cy="9.2" r="4.6" stroke-width="3.8"/>
+    <circle cx="38.8" cy="9.2" r="4.6" stroke-width="3.8"/>
+    <circle cx="9.2" cy="38.8" r="4.6" stroke-width="3.8"/>
+    <circle cx="38.8" cy="38.8" r="4.6" stroke-width="3.8"/>
+    <circle cx="24" cy="24" r="9.4" stroke-width="4.4"/>
+  </g>
+  <circle cx="24" cy="24" r="4.4" :fill="'url(#' + gid + ')'"/>
+</svg>

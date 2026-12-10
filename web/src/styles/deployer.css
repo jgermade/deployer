@@ -396,8 +396,30 @@ button.link {
 }
 
 .rail-brand,
+.rail-wave,
 .rail-item.rail-desktop {
   display: none;
+}
+
+/* DeployMatic mark (components/BrandLogo.html). */
+.brand-logo {
+  display: block;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+}
+
+.auth-brand .brand-logo {
+  width: 38px;
+  height: 38px;
+}
+
+/* "Matic" in the wordmark: the mark's amber-to-orange gradient. */
+.brand-accent {
+  background: linear-gradient(90deg, #ff9a1f 0%, #ff5a0f 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 .rail-nav {
@@ -453,6 +475,7 @@ button.link {
   background: var(--accent-soft);
 }
 
+/* Desktop: a navy side navigation with a slowly drifting orange wave. */
 @media (min-width: 960px) {
   .rail {
     top: 0;
@@ -463,33 +486,59 @@ button.link {
     align-items: stretch;
     gap: var(--space-6);
     padding: var(--space-5) var(--space-3) var(--space-4);
+    overflow: hidden;
+    isolation: isolate;
+    background: linear-gradient(180deg, #161d3a 0%, #121833 55%, #0e1329 100%);
+    backdrop-filter: none;
     border-top: none;
-    border-right: 1px solid var(--border);
+    border-right: none;
+    box-shadow: 4px 0 24px rgba(14, 19, 41, 0.18);
+  }
+
+  .rail-wave {
+    display: block;
+    position: absolute;
+    left: 0;
+    top: 34%;
+    width: 100%;
+    height: 50%;
+    z-index: -1;
+    pointer-events: none;
+    overflow: visible;
+  }
+
+  .rail-wave-front {
+    transform-origin: 0 100%;
+    animation: rail-wave-front 13s ease-in-out infinite alternate;
+  }
+
+  .rail-wave-back {
+    transform-origin: 100% 100%;
+    animation: rail-wave-back 17s ease-in-out infinite alternate;
   }
 
   .rail-brand {
     display: inline-flex;
     align-items: center;
+    gap: var(--space-2);
     min-height: var(--topbar-h);
     margin-bottom: var(--space-4);
-    padding: 0 var(--space-6);
-    color: var(--fg);
+    padding: 0 var(--space-2);
+    color: #fff;
     text-decoration: none;
   }
 
-  .rail-logo {
-    width: 58px;
-    height: 58px;
-    filter: drop-shadow(0 3px 4px rgba(255, 90, 31, 0.25));
+  .rail-brand .brand-logo {
+    width: 38px;
+    height: 38px;
+    filter: drop-shadow(0 0 10px rgba(255, 106, 26, 0.35));
   }
 
-  /* The reference shows the mark alone; the name stays for screen readers. */
   .rail-brand-name {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
+    font-family: var(--display);
+    font-size: 1.25rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
     white-space: nowrap;
   }
 
@@ -499,7 +548,7 @@ button.link {
     flex: 1;
     flex-direction: column;
     justify-content: flex-start;
-    gap: var(--space-3);
+    gap: var(--space-2);
     height: auto;
     width: 100%;
     padding: 0;
@@ -511,24 +560,27 @@ button.link {
     flex-direction: row;
     justify-content: flex-start;
     gap: var(--space-4);
-    min-height: 52px;
+    min-height: 50px;
     padding: 0 var(--space-4);
-    border-radius: 0 12px 12px 0;
-    color: #1f2c47;
+    border-radius: 12px;
+    color: #c9d1e4;
     font-size: var(--text-md);
+    transition:
+      background-color var(--dur-fast) var(--ease),
+      color var(--dur-fast) var(--ease);
   }
 
   .rail-item:hover {
-    background: #f6f8fb;
-    color: var(--fg);
+    background: rgba(255, 255, 255, 0.07);
+    color: #fff;
   }
 
   .rail-item svg {
-    width: 24px;
-    height: 24px;
+    width: 23px;
+    height: 23px;
     padding: 0;
     background: transparent;
-    color: #2a3a5c;
+    color: currentColor;
     flex-shrink: 0;
   }
 
@@ -540,9 +592,9 @@ button.link {
 
   .rail-item.active,
   .rail-item[aria-current="page"] {
-    background: #fff0e6;
-    color: #e8590c;
-    box-shadow: inset 3px 0 0 #ff6a10;
+    background: linear-gradient(135deg, #ff7a1f 0%, #ec560b 100%);
+    color: #fff;
+    box-shadow: 0 8px 22px rgba(255, 106, 26, 0.32);
   }
 
   .rail-item.active .rail-label,
@@ -553,10 +605,30 @@ button.link {
   .rail-item.active svg,
   .rail-item[aria-current="page"] svg {
     background: transparent;
-    color: #ff6410;
+    color: #fff;
+  }
+
+  .rail-item:focus-visible {
+    outline: 2px solid #ffb070;
+    outline-offset: 2px;
   }
 
   .rail-end { margin-top: auto; }
+}
+
+@keyframes rail-wave-front {
+  from { transform: translateY(0) scaleY(1); }
+  to { transform: translateY(-26px) scaleY(1.14) skewY(-2deg); }
+}
+
+@keyframes rail-wave-back {
+  from { transform: translateY(0) scaleY(1); }
+  to { transform: translateY(18px) scaleY(0.88) skewY(2deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rail-wave-front,
+  .rail-wave-back { animation: none; }
 }
 
 .app-body {

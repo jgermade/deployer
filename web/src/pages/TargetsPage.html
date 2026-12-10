@@ -10,7 +10,7 @@
     kubernetes: { name: "Kubernetes", desc: "Sets the workload image with kubectl" },
     helm: { name: "Helm", desc: "Atomic, digest-pinned chart upgrade" },
     webhook: { name: "Webhook", desc: "Sends a signed JSON POST to a URL" },
-    script: { name: "Local script", desc: "Runs a fixed command on the deployer host" },
+    script: { name: "Local script", desc: "Runs a fixed command on the DeployMatic host" },
   };
 
   // Wizard state: step 1 type, 2 configure, 3 review.
@@ -449,7 +449,7 @@
         </div>
       </li>
     </ul>
-    <div class="empty-state" :else>No SSH keypairs yet. Private keys are generated on, and never leave, the deployer host.</div>
+    <div class="empty-state" :else>No SSH keypairs yet. Private keys are generated on, and never leave, the DeployMatic host.</div>
   </div>
 </main>
 
@@ -720,7 +720,7 @@
           @input="keyName = $event.target.value"
         />
         <ul class="wizard-notes">
-          <li>Generated with <code>ssh-keygen -t ed25519</code> on the deployer host.</li>
+          <li>Generated with <code>ssh-keygen -t ed25519</code> on the DeployMatic host.</li>
           <li>The private key stays on disk there (<code>0600</code>); only the public key is shown.</li>
           <li>Next step: the <code>authorized_keys</code> line to install on the destination host.</li>
         </ul>
