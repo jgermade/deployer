@@ -2408,7 +2408,7 @@ td.empty-state {
 .dashboard-search input:focus { box-shadow: none; outline: none; }
 
 /* --- Hero -------------------------------------------------------------- */
-/* Navy banner: copy on the left, an isometric network on the right. */
+/* Light peach-to-lavender banner: copy on the left, an isometric network on the right. */
 .dashboard-hero {
   position: relative;
   display: flex;
@@ -2419,14 +2419,12 @@ td.empty-state {
   padding: var(--space-6) var(--space-5);
   isolation: isolate;
   background:
-    radial-gradient(60% 120% at 72% 60%, rgba(255, 106, 26, 0.22) 0%, transparent 60%),
-    radial-gradient(50% 120% at 100% 100%, rgba(109, 93, 252, 0.45) 0%, transparent 65%),
-    radial-gradient(40% 90% at 0% 0%, rgba(43, 58, 120, 0.55) 0%, transparent 70%),
-    linear-gradient(100deg, #0f1430 0%, #151b3d 45%, #1c1f4f 100%);
-  border: 1px solid #222a55;
+    radial-gradient(120% 140% at 4% 100%, rgba(255, 199, 160, 0.75) 0%, rgba(255, 224, 202, 0.45) 22%, transparent 42%),
+    linear-gradient(100deg, #fff1e7 0%, #fdf6f3 26%, #f6f7fc 48%, #eef1fa 72%, #e9eef9 100%);
+  border: 1px solid #e3e8f2;
   border-radius: 18px;
-  box-shadow: 0 18px 40px rgba(15, 20, 48, 0.22);
-  color: #fff;
+  box-shadow: var(--dash-card-shadow);
+  color: var(--dash-ink);
 }
 
 .hero-copy {
@@ -2437,7 +2435,7 @@ td.empty-state {
 
 .hero-copy h2 {
   margin: 0 0 var(--space-2);
-  color: #fff;
+  color: var(--dash-ink);
   font-family: var(--sans);
   font-size: clamp(1.5rem, 3vw, 2.4rem);
   font-weight: 800;
@@ -2445,8 +2443,9 @@ td.empty-state {
   letter-spacing: -0.025em;
 }
 
+/* Darker than the logo gradient: large text on the light banner stays above 3:1. */
 .hero-accent {
-  background: linear-gradient(90deg, #ff9a1f 0%, #ff5a0f 100%);
+  background: linear-gradient(90deg, #e2580a 0%, #c2410c 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -2454,7 +2453,7 @@ td.empty-state {
 
 .hero-copy p {
   margin: 0 0 var(--space-5);
-  color: #c9d1e8;
+  color: #33415f;
   font-size: 1.0625rem;
 }
 
@@ -2466,17 +2465,16 @@ td.empty-state {
   padding: 0 var(--space-5);
   border: 0;
   border-radius: 999px;
-  background: linear-gradient(135deg, #ff7a1f 0%, #e5530a 100%);
+  background: var(--btn-primary-bg);
   color: #fff;
   font-size: 1rem;
   font-weight: 600;
-  box-shadow: 0 10px 24px rgba(255, 106, 26, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  box-shadow: 0 8px 18px rgba(184, 63, 10, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
 .dashboard-primary svg { width: 18px; height: 18px; flex-shrink: 0; }
 .dashboard-primary svg:first-child { width: 20px; height: 20px; }
-.dashboard-primary:hover { background: linear-gradient(135deg, #ff8a33 0%, #d14a07 100%); }
-.dashboard-primary:focus-visible { outline: 2px solid #ffd2a8; outline-offset: 3px; }
+.dashboard-primary:hover { background: var(--btn-primary-bg-hover); }
 
 /* Phones: the network sits faintly behind the copy. */
 .hero-art {
@@ -2485,7 +2483,7 @@ td.empty-state {
   bottom: -20px;
   z-index: 0;
   width: 380px;
-  opacity: 0.35;
+  opacity: 0.3;
   pointer-events: none;
 }
 
@@ -2503,7 +2501,7 @@ td.empty-state {
 }
 
 .net-core {
-  filter: drop-shadow(0 0 14px rgba(255, 122, 26, 0.55));
+  filter: drop-shadow(0 8px 14px rgba(230, 90, 20, 0.35));
 }
 
 .net-sat {
