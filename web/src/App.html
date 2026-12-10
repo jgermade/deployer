@@ -1,6 +1,7 @@
 <script :setup>
   const [
-    { store, navigate, refreshState, dismissToast },
+    { store, navigate, refreshState, dismissToast, settleConfirm },
+    { startSheetDrag },
     SetupPage,
     LoginPage,
     DashboardPage,
@@ -13,6 +14,7 @@
     StyleguidePage,
   ] = await $importAll([
     "./lib/api.js",
+    "./lib/sheet.js",
     "./pages/SetupPage.html",
     "./pages/LoginPage.html",
     "./pages/DashboardPage.html",
@@ -51,6 +53,16 @@
 
   const go = (to) => navigate(to);
 
+  // Confirm dialog: Esc, backdrop, close button and swipe-down all cancel.
+  const onConfirmCancel = (ev) => {
+    ev.preventDefault();
+    settleConfirm(false);
+  };
+  const onConfirmClick = (ev) => {
+    if (ev.target === ev.currentTarget) settleConfirm(false);
+  };
+  const onConfirmDrag = (ev) => startSheetDrag(ev, () => settleConfirm(false));
+
   await refreshState();
 </script>
 
@@ -71,6 +83,31 @@
     </button>
   </div>
 </div>
+
+<dialog
+  id="confirm-dialog"
+  class="modal-dialog confirm-dialog"
+  aria-labelledby="confirm-title"
+  aria-describedby="confirm-body"
+  @cancel="onConfirmCancel"
+  @click="onConfirmClick"
+>
+  <div class="sheet-grab" aria-hidden="true" @pointerdown="onConfirmDrag"><span class="sheet-handle"></span></div>
+  <div class="confirm-content" @pointerdown="onConfirmDrag">
+    <h2 id="confirm-title">{{ store.confirm ? store.confirm.title : "" }}</h2>
+    <p id="confirm-body" class="muted">{{ store.confirm ? store.confirm.body : "" }}</p>
+  </div>
+  <div class="modal-foot">
+    <button type="button" class="btn secondary" autofocus @click="settleConfirm(false)">Cancel</button>
+    <button
+      type="button"
+      :class="store.confirm && store.confirm.tone === 'danger' ? 'btn danger-solid' : 'btn'"
+      @click="settleConfirm(true)"
+    >
+      {{ store.confirm ? store.confirm.confirmLabel : "Confirm" }}
+    </button>
+  </div>
+</dialog>
 
 <div :if="store.loading" class="wrap empty-state">
   Initializing deployer control…

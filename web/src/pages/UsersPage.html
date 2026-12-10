@@ -1,5 +1,5 @@
 <script :setup>
-  const [{ store, apiGet, apiPost, notify }, fmt] = await $importAll([
+  const [{ store, apiGet, apiPost, notify, confirmAction }, fmt] = await $importAll([
     "../lib/api.js",
     "../lib/format.js",
   ]);
@@ -50,6 +50,7 @@
   };
 
   const removeUser = async (email) => {
+    if (!(await confirmAction({ title: `Remove ${email}?`, body: "They lose access immediately. Their past actions stay in the audit log.", confirmLabel: "Remove user" }))) return;
     try {
       const res = await apiPost("/api/admin/users/delete", { email });
       notify("ok", res.message || `Removed ${email}.`);

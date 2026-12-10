@@ -1,5 +1,5 @@
 <script :setup>
-  const { apiGet, apiPost, notify } = await $importAll(["../lib/api.js"]).then(
+  const { apiGet, apiPost, notify, confirmAction } = await $importAll(["../lib/api.js"]).then(
     ([m]) => m,
   );
 
@@ -151,6 +151,7 @@
   };
 
   const deleteGitlabOAuthApp = async (baseUrl) => {
+    if (!(await confirmAction({ title: `Remove the OAuth app for ${baseUrl}?`, body: "New GitLab connections through this instance will need a new OAuth app.", confirmLabel: "Remove" }))) return;
     busy = true;
     try {
       const res = await apiPost("/api/admin/integrations/gitlab/oauth/delete", {
@@ -196,6 +197,7 @@
     glAuthMode === "oauth" ? connectGitlabOAuth() : saveGitlab();
 
   const deleteGitlab = async (id) => {
+    if (!(await confirmAction({ title: "Disconnect this GitLab connection?", body: "GitLab triggers that use it stop working.", confirmLabel: "Disconnect" }))) return;
     busy = true;
     try {
       const res = await apiPost(
@@ -235,6 +237,7 @@
   };
 
   const disconnectGithub = async (appId) => {
+    if (!(await confirmAction({ title: "Remove this GitHub App?", body: "GitHub triggers and repository lists that use it stop working.", confirmLabel: "Remove app" }))) return;
     busy = true;
     try {
       const res = await apiPost("/api/admin/integrations/github/disconnect", {
@@ -301,6 +304,7 @@
   };
 
   const removeNotification = async (idx) => {
+    if (!(await confirmAction({ title: "Remove this notification channel?", body: "Deploy results will no longer be sent to it.", confirmLabel: "Remove" }))) return;
     try {
       const updated = notifications.filter((_, i) => i !== idx);
       await apiPost("/api/admin/integrations/notifications", {
@@ -339,6 +343,7 @@
   };
 
   const removeRegistry = async (host) => {
+    if (!(await confirmAction({ title: `Remove credentials for ${host}?`, body: "Fetches from this private registry will fail.", confirmLabel: "Remove" }))) return;
     try {
       const updated = registries.filter((r) => r.host !== host);
       await apiPost("/api/admin/integrations/registries", {
@@ -373,6 +378,7 @@
   };
 
   const removeWebhook = async (project, env) => {
+    if (!(await confirmAction({ title: `Revoke the webhook for ${project} / ${env}?`, body: "Calls signed with its secret are rejected from now on.", confirmLabel: "Revoke webhook" }))) return;
     try {
       const res = await apiPost(
         `/api/admin/webhooks/${encodeURIComponent(project)}/${encodeURIComponent(env)}/delete`,

@@ -1,8 +1,6 @@
 <script :setup>
-  const [{ store, apiGet, apiPost, navigate, notify }, fmt] = await $importAll([
-    "../lib/api.js",
-    "../lib/format.js",
-  ]);
+  const [{ store, apiGet, apiPost, navigate, notify, confirmAction }, fmt, { startSheetDrag }] =
+    await $importAll(["../lib/api.js", "../lib/format.js", "../lib/sheet.js"]);
 
   let yamlProjects = [];
   let managedProjects = [];
@@ -46,7 +44,7 @@
   // 02 // Fetches
   let fetches = [];
   let newFetchSource = "oci";
-  let newFetchRef = "ghcr.io/org/app";
+  let newFetchRef = "";
   let newFetchPattern = "^v\\d+\\.\\d+\\.\\d+$";
   let newFetchCosignId = "";
   let newFetchCosignIssuer = "https://token.actions.githubusercontent.com";
@@ -66,19 +64,9 @@
   let newDelivEnv = "production";
   let newDelivTarget = "";
 
-  const isValidRegex = (pat) => {
-    if (!pat || !pat.trim()) return true;
-    try {
-      new RegExp(pat);
-      return true;
-    } catch {
-      return false;
-    }
-  };
+
 
   $: isOwner = store.user?.role === "owner";
-  $: trigRegexValid = isValidRegex(newTrigRefPattern);
-  $: fetchRegexValid = isValidRegex(newFetchPattern);
   $: stepIndex = activeTab === "triggers" ? 1 : activeTab === "fetches" ? 2 : activeTab === "transforms" ? 3 : 4;
 
   const loadBranches = async (fullName) => {
@@ -208,6 +196,7 @@
     ghRepoIdx = 0;
   };
   const pickGhRepo = (fullName) => {
+    markDirty("triggers");
     onGithubRepoChange(fullName);
     ghRepoOpen = false;
   };
@@ -238,6 +227,7 @@
     ghBranchIdx = 0;
   };
   const pickGhBranch = (b) => {
+    markDirty("triggers");
     newTrigBranch = b;
     ghBranchOpen = false;
   };
@@ -264,6 +254,7 @@
     glProjIdx = 0;
   };
   const pickGlProj = (path) => {
+    markDirty("triggers");
     onGitlabProjectChange(path);
     glProjOpen = false;
   };
@@ -294,6 +285,7 @@
     glBranchIdx = 0;
   };
   const pickGlBranch = (b) => {
+    markDirty("triggers");
     newTrigBranch = b;
     glBranchOpen = false;
   };
@@ -378,6 +370,7 @@
   };
 
   const selectTrigProvider = (provider) => {
+    if (provider !== newTrigProvider) markDirty("triggers");
     newTrigProvider = provider;
     if (provider === "github") {
       newTrigKind = "github_release";
@@ -434,6 +427,9 @@
   };
 
   const resetDraftFields = () => {
+    clearDrafts();
+    setPattern("trig", "ok");
+    setPattern("fetch", "ok");
     newTrigProvider = "github";
     newTrigKind = "github_release";
     newTrigIssuer = "github";
@@ -448,7 +444,7 @@
     }
 
     newFetchSource = "oci";
-    newFetchRef = "ghcr.io/org/app";
+    newFetchRef = "";
     newFetchPattern = "^v\\d+\\.\\d+\\.\\d+$";
     newFetchCosignId = "";
     newFetchCosignIssuer = "https://token.actions.githubusercontent.com";
@@ -481,17 +477,8 @@
         summary: "Manual UI dispatch (owner / admin)",
       },
     ];
-    fetches = [
-      {
-        source: "oci",
-        image: "ghcr.io/org/app",
-        version_pattern: "^v\\d+\\.\\d+\\.\\d+$",
-        cosign: {
-          identity: "",
-          issuer: "https://token.actions.githubusercontent.com",
-        },
-      },
-    ];
+    // No placeholder fetch: a deploy must point at a real artifact.
+    fetches = [];
     transforms = [];
     deliveries = targets.length > 0
       ? [{ environment: "production", target: targets[0].name }]
@@ -563,9 +550,76 @@
     if (dlg && dlg.open) dlg.close();
   };
 
-  const closeModal = () => {
-    if (!busy) forceCloseModal();
+  // --- Unsaved stage drafts ---------------------------------------------------
+  // Each step has an "add" form. What the user types there only becomes part
+  // of the deploy when they press "+ Add …". If they leave the step (Continue,
+  // Back, stepper, Save, close) with edits in that form, ask first instead of
+  // silently dropping them.
+  const STAGE_NOUN = {
+    triggers: "trigger",
+    fetches: "fetch source",
+    transforms: "transform",
+    deliveries: "delivery",
   };
+  let dirty = { triggers: false, fetches: false, transforms: false, deliveries: false };
+  let pendingAction = null;
+
+  const markDirty = (stage) => {
+    if (!dirty[stage]) dirty = { ...dirty, [stage]: true };
+  };
+  const markClean = (stage) => {
+    dirty = { ...dirty, [stage]: false };
+  };
+  const clearDrafts = () => {
+    dirty = { triggers: false, fetches: false, transforms: false, deliveries: false };
+    pendingAction = null;
+  };
+
+  $: pendingNoun = STAGE_NOUN[activeTab];
+
+  const runAction = (action) => {
+    pendingAction = null;
+    if (action === "close") forceCloseModal();
+    else if (action === "save") saveDeploy();
+    else if (action === "next") nextTab();
+    else if (action === "back") prevTab();
+    else if (action.startsWith("tab:")) activeTab = action.slice(4);
+  };
+
+  // Every way of leaving the current step goes through here.
+  const requestAction = (action) => {
+    if (busy) return;
+    if (dirty[activeTab]) {
+      pendingAction = action;
+      return;
+    }
+    runAction(action);
+  };
+
+  const addPendingAndContinue = () => {
+    const action = pendingAction;
+    const add =
+      activeTab === "triggers"
+        ? addTrigger
+        : activeTab === "fetches"
+          ? addFetch
+          : activeTab === "transforms"
+            ? addTransform
+            : addDelivery;
+    if (add()) runAction(action);
+  };
+
+  const discardPendingAndContinue = () => {
+    const action = pendingAction;
+    markClean(activeTab);
+    runAction(action);
+  };
+
+  const keepEditing = () => {
+    pendingAction = null;
+  };
+
+  const closeModal = () => requestAction("close");
 
   const onDialogClick = (ev) => {
     const dlg = ev.currentTarget;
@@ -579,12 +633,16 @@
     if (!inside) closeModal();
   };
 
+  // Esc: never let the browser close the dialog behind our back.
   const onDialogCancel = (ev) => {
-    if (busy) ev.preventDefault();
+    ev.preventDefault();
+    closeModal();
   };
 
+  const onSheetDrag = (ev) => startSheetDrag(ev, () => closeModal());
+
   const selectTab = (tab) => {
-    activeTab = tab;
+    if (tab !== activeTab) requestAction(`tab:${tab}`);
   };
 
   const prevTab = () => {
@@ -599,12 +657,76 @@
     else if (activeTab === "transforms") activeTab = "deliveries";
   };
 
+  // --- Slug & pattern validation ------------------------------------------------
+  // Mirrors the server: deploy names are 1–48 chars of lowercase letters and
+  // digits joined by '-'. Patterns are checked by the server's regex engine
+  // (the browser's accepts syntax the server rejects).
+  const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/;
+  $: slugError =
+    deployName && !SLUG_RE.test(deployName.trim())
+      ? "Use lowercase letters and digits, joined by single '-' (e.g. web-api)."
+      : "";
+
+  let patternState = {
+    trig: { status: "ok", message: "" },
+    fetch: { status: "ok", message: "" },
+  };
+  const patternTimers = {};
+  const patternSeq = { trig: 0, fetch: 0 };
+
+  const setPattern = (key, status, message = "") => {
+    patternState = { ...patternState, [key]: { status, message } };
+  };
+
+  const quickPatternCheck = (pat) => {
+    const p = (pat || "").trim();
+    if (!p) return "";
+    if (!(p.startsWith("^") && p.endsWith("$"))) return "Anchor the pattern with ^ and $.";
+    try {
+      new RegExp(p);
+    } catch {
+      return "Not a valid regular expression.";
+    }
+    return null; // syntactically plausible: ask the server
+  };
+
+  const checkPattern = (key, pat) => {
+    window.clearTimeout(patternTimers[key]);
+    const quick = quickPatternCheck(pat);
+    if (quick === "") {
+      setPattern(key, "ok");
+      return;
+    }
+    if (quick) {
+      setPattern(key, "err", quick);
+      return;
+    }
+    setPattern(key, "checking");
+    const seq = ++patternSeq[key];
+    patternTimers[key] = window.setTimeout(async () => {
+      try {
+        const res = await apiPost("/api/admin/patterns/check", { pattern: pat.trim() });
+        if (seq !== patternSeq[key]) return;
+        setPattern(key, res.valid ? "ok" : "err", res.valid ? "" : res.error || "Invalid pattern.");
+      } catch {
+        if (seq !== patternSeq[key]) return;
+        setPattern(key, "unknown", "Could not reach the server to check this pattern.");
+      }
+    }, 300);
+  };
+
   // --- Stage 01: Triggers ----------------------------------------------------
   const addTrigger = () => {
+    const usesRefPattern = newTrigKind !== "manual" && newTrigKind !== "custom_webhook" &&
+      !newTrigKind.endsWith("_oidc") && newTrigKind !== "oidc" && !newTrigKind.endsWith("_branch");
+    if (usesRefPattern && patternState.trig.status === "err") {
+      notify("err", `Fix the ref pattern first: ${patternState.trig.message}`);
+      return false;
+    }
     if (newTrigKind === "oidc" || newTrigKind === "github_oidc" || newTrigKind === "gitlab_oidc") {
       if (!newTrigSub.trim()) {
         notify("err", "OIDC subject (sub) is required.");
-        return;
+        return false;
       }
       const issuer =
         newTrigKind === "github_oidc"
@@ -630,7 +752,7 @@
     ) {
       if (!newTrigRepo.trim()) {
         notify("err", "GitHub repository (owner/repo) is required.");
-        return;
+        return false;
       }
       const creators = newTrigCreators
         .split(",")
@@ -657,7 +779,7 @@
     ) {
       if (!newTrigGitlabProject.trim()) {
         notify("err", "GitLab project path (group/repo) is required.");
-        return;
+        return false;
       }
       const entry = {
         kind: newTrigKind,
@@ -693,6 +815,8 @@
         },
       ];
     }
+    markClean("triggers");
+    return true;
   };
 
   const removeTrigger = (idx) => {
@@ -740,9 +864,13 @@
 
   // --- Stage 02: Fetches -----------------------------------------------------
   const addFetch = () => {
+    if (patternState.fetch.status === "err") {
+      notify("err", `Fix the version pattern first: ${patternState.fetch.message}`);
+      return false;
+    }
     if (!newFetchRef.trim()) {
       notify("err", "Artifact reference / URL is required.");
-      return;
+      return false;
     }
     fetches = [
       ...fetches,
@@ -759,6 +887,8 @@
             : null,
       },
     ];
+    markClean("fetches");
+    return true;
   };
 
   const removeFetch = (idx) => {
@@ -797,7 +927,7 @@
     } else if (newTransformType === "rename") {
       if (!newTransformPath.trim() || !newTransformTo.trim()) {
         notify("err", "Both source and destination paths are required for rename.");
-        return;
+        return false;
       }
       transforms = [
         ...transforms,
@@ -806,7 +936,7 @@
     } else if (newTransformType === "js") {
       if (!newTransformScript.trim()) {
         notify("err", "JS transform script is required.");
-        return;
+        return false;
       }
       transforms = [
         ...transforms,
@@ -817,6 +947,8 @@
         },
       ];
     }
+    markClean("transforms");
+    return true;
   };
 
   const removeTransform = (idx) => {
@@ -850,7 +982,7 @@
   const addDelivery = () => {
     if (!newDelivEnv.trim() || !newDelivTarget.trim()) {
       notify("err", "Environment and target destination are required.");
-      return;
+      return false;
     }
     const targetObj = targets.find((t) => t.name === newDelivTarget);
     deliveries = [
@@ -861,6 +993,8 @@
         target_kind: targetObj?.kind || "",
       },
     ];
+    markClean("deliveries");
+    return true;
   };
 
   const removeDelivery = (idx) => {
@@ -869,14 +1003,23 @@
 
   // --- Save & Delete ---------------------------------------------------------
   const saveDeploy = async () => {
-    const slug = deployName.trim().toLowerCase();
+    const slug = deployName.trim();
     if (!slug) {
       notify("err", "Deploy slug is required.");
+      return;
+    }
+    if (!SLUG_RE.test(slug)) {
+      notify("err", `Deploy slug: ${slugError}`);
       return;
     }
     if (fetches.length === 0) {
       activeTab = "fetches";
       notify("err", "Add at least one fetch source in step 2.");
+      return;
+    }
+    if (deliveries.length === 0) {
+      activeTab = "deliveries";
+      notify("err", "Add at least one delivery in step 4: without one the deploy never runs.");
       return;
     }
     busy = true;
@@ -894,6 +1037,7 @@
         },
       });
       notify("ok", res.message || `Saved deploy '${slug}'.`);
+      clearDrafts();
       forceCloseModal();
       await load();
     } catch (e) {
@@ -904,6 +1048,7 @@
   };
 
   const deleteProject = async (pName) => {
+    if (!(await confirmAction({ title: `Delete deploy ${pName}?`, body: "Its triggers stop firing and it disappears from the dashboard. Past deploys stay in the audit log.", confirmLabel: "Delete deploy" }))) return;
     try {
       const res = await apiPost(
         `/api/admin/projects/${encodeURIComponent(pName)}/delete`,
@@ -1043,7 +1188,8 @@
   @click="onDialogClick"
   @cancel="onDialogCancel"
 >
-    <div class="modal-head">
+    <div class="sheet-grab" aria-hidden="true" @pointerdown="onSheetDrag"><span class="sheet-handle"></span></div>
+    <div class="modal-head" @pointerdown="onSheetDrag">
       <div class="modal-head-title">
         <span class="modal-head-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
@@ -1125,34 +1271,39 @@
       </button>
     </div>
 
-    <div class="modal-identity">
-      <div class="form-row">
-        <div>
-          <label for="d-slug">Deploy slug</label>
-          <input
-            id="d-slug"
-            type="text"
-            required
-            placeholder="web-api"
-            :disabled="editingExisting"
-            :value="deployName"
-            @input="deployName = $event.target.value"
-          />
-        </div>
-        <div>
-          <label for="d-env">Environment</label>
-          <input
-            id="d-env"
-            type="text"
-            placeholder="production"
-            :value="defaultEnv"
-            @input="defaultEnv = $event.target.value"
-          />
+    <div class="modal-body">
+      <div class="modal-identity">
+        <div class="form-row">
+          <div>
+            <label for="d-slug">Deploy slug</label>
+            <input
+              id="d-slug"
+              type="text"
+              required
+              placeholder="web-api"
+              autocomplete="off"
+              spellcheck="false"
+              :disabled="editingExisting"
+              :aria-invalid="Boolean(slugError)"
+              aria-describedby="d-slug-hint"
+              :value="deployName"
+              @input="deployName = $event.target.value"
+            />
+            <p class="field-error-text" id="d-slug-hint" :if="slugError">{{ slugError }}</p>
+          </div>
+          <div>
+            <label for="d-env">Environment</label>
+            <input
+              id="d-env"
+              type="text"
+              placeholder="production"
+              :value="defaultEnv"
+              @input="defaultEnv = $event.target.value"
+            />
+          </div>
         </div>
       </div>
-    </div>
 
-    <div class="modal-body">
       <!-- TAB 1: TRIGGERS -->
       <div :if="activeTab === 'triggers'">
         <div class="stage-item-list" :if="triggers.length > 0">
@@ -1166,7 +1317,7 @@
         </div>
         <p class="muted" :if="triggers.length === 0">No triggers attached yet. Add at least one trigger below.</p>
 
-        <div class="stage-add-box">
+        <div class="stage-add-box" :class.has-draft="dirty.triggers" @input="markDirty('triggers')" @change="markDirty('triggers')">
           <div class="stage-box-head">
             <div class="stage-box-title">
               <span class="stage-box-icon" aria-hidden="true">
@@ -1179,7 +1330,10 @@
                 <div class="stage-box-sub">Select the event provider</div>
               </div>
             </div>
-            <span class="badge ok" :if="triggers.length > 0">✓ {{ triggers.length }} added</span>
+            <div class="stage-pills">
+              <span class="badge ok" :if="triggers.length > 0">✓ {{ triggers.length }} added</span>
+              <span class="badge queued" :if="dirty.triggers">Not added yet</span>
+            </div>
           </div>
 
           <div class="provider-cards" role="group" aria-label="Trigger provider">
@@ -1367,10 +1521,22 @@
             <div class="form-row" :else>
               <div>
                 <label for="tr-ref">{{ newTrigKind === "github_tag" ? "Tag regex" : "Ref / tag regex" }}</label>
-                <input id="tr-ref" type="text" class="mono" :value="newTrigRefPattern" @input="newTrigRefPattern = $event.target.value" />
-                <div class="field-feedback">
-                  <span class="badge ok" :if="trigRegexValid">✓ Valid regex</span>
-                  <span class="badge err" :else>✕ Invalid regex</span>
+                <input
+                  id="tr-ref"
+                  type="text"
+                  class="mono"
+                  spellcheck="false"
+                  autocomplete="off"
+                  :aria-invalid="patternState.trig.status === 'err'"
+                  aria-describedby="tr-ref-fb"
+                  :value="newTrigRefPattern"
+                  @input="newTrigRefPattern = $event.target.value; checkPattern('trig', $event.target.value)"
+                />
+                <div class="field-feedback" id="tr-ref-fb" aria-live="polite">
+                  <span class="badge muted" :if="patternState.trig.status === 'checking'">Checking…</span>
+                  <span class="badge ok" :elseif="patternState.trig.status === 'ok'">✓ Valid pattern</span>
+                  <span class="badge queued" :elseif="patternState.trig.status === 'unknown'">{{ patternState.trig.message }}</span>
+                  <span class="badge err field-error" :else>✕ {{ patternState.trig.message }}</span>
                 </div>
               </div>
               <div>
@@ -1474,10 +1640,22 @@
             <div class="form-row" :else>
               <div>
                 <label for="tr-gl-ref">{{ newTrigKind === "gitlab_tag" ? "Tag regex" : "Release tag regex" }}</label>
-                <input id="tr-gl-ref" type="text" class="mono" :value="newTrigRefPattern" @input="newTrigRefPattern = $event.target.value" />
-                <div class="field-feedback">
-                  <span class="badge ok" :if="trigRegexValid">✓ Valid regex</span>
-                  <span class="badge err" :else>✕ Invalid regex</span>
+                <input
+                  id="tr-gl-ref"
+                  type="text"
+                  class="mono"
+                  spellcheck="false"
+                  autocomplete="off"
+                  :aria-invalid="patternState.trig.status === 'err'"
+                  aria-describedby="tr-gl-ref-fb"
+                  :value="newTrigRefPattern"
+                  @input="newTrigRefPattern = $event.target.value; checkPattern('trig', $event.target.value)"
+                />
+                <div class="field-feedback" id="tr-gl-ref-fb" aria-live="polite">
+                  <span class="badge muted" :if="patternState.trig.status === 'checking'">Checking…</span>
+                  <span class="badge ok" :elseif="patternState.trig.status === 'ok'">✓ Valid pattern</span>
+                  <span class="badge queued" :elseif="patternState.trig.status === 'unknown'">{{ patternState.trig.message }}</span>
+                  <span class="badge err field-error" :else>✕ {{ patternState.trig.message }}</span>
                 </div>
               </div>
             </div>
@@ -1541,7 +1719,7 @@
         </div>
         <p class="muted" :if="fetches.length === 0">No fetch sources configured yet.</p>
 
-        <div class="stage-add-box">
+        <div class="stage-add-box" :class.has-draft="dirty.fetches" @input="markDirty('fetches')" @change="markDirty('fetches')">
           <div class="stage-box-head">
             <div class="stage-box-title">
               <span class="stage-box-icon" aria-hidden="true">
@@ -1556,7 +1734,10 @@
                 <div class="stage-box-sub">Variables available from Stage 1: <code class="mono">{{ triggerVarsHint }}</code></div>
               </div>
             </div>
-            <span class="badge ok" :if="fetches.length > 0">✓ {{ fetches.length }} added</span>
+            <div class="stage-pills">
+              <span class="badge ok" :if="fetches.length > 0">✓ {{ fetches.length }} added</span>
+              <span class="badge queued" :if="dirty.fetches">Not added yet</span>
+            </div>
           </div>
 
           <div class="form-row">
@@ -1571,14 +1752,26 @@
             </div>
             <div>
               <label for="ft-ref">Image / Repo / URL</label>
-              <input id="ft-ref" type="text" :value="newFetchRef" @input="newFetchRef = $event.target.value" />
+              <input id="ft-ref" type="text" placeholder="ghcr.io/org/app" required :value="newFetchRef" @input="newFetchRef = $event.target.value" />
             </div>
             <div>
               <label for="ft-pat">Version pattern (regex)</label>
-              <input id="ft-pat" type="text" class="mono" :value="newFetchPattern" @input="newFetchPattern = $event.target.value" />
-              <div class="field-feedback">
-                <span class="badge ok" :if="fetchRegexValid">✓ Valid regex</span>
-                <span class="badge err" :else>✕ Invalid regex</span>
+              <input
+                id="ft-pat"
+                type="text"
+                class="mono"
+                spellcheck="false"
+                autocomplete="off"
+                :aria-invalid="patternState.fetch.status === 'err'"
+                aria-describedby="ft-pat-fb"
+                :value="newFetchPattern"
+                @input="newFetchPattern = $event.target.value; checkPattern('fetch', $event.target.value)"
+              />
+              <div class="field-feedback" id="ft-pat-fb" aria-live="polite">
+                <span class="badge muted" :if="patternState.fetch.status === 'checking'">Checking…</span>
+                <span class="badge ok" :elseif="patternState.fetch.status === 'ok'">✓ Valid pattern</span>
+                <span class="badge queued" :elseif="patternState.fetch.status === 'unknown'">{{ patternState.fetch.message }}</span>
+                <span class="badge err field-error" :else>✕ {{ patternState.fetch.message }}</span>
               </div>
             </div>
           </div>
@@ -1616,7 +1809,7 @@
           No transform steps configured — artifacts pass through directly (Identity).
         </p>
 
-        <div class="stage-add-box">
+        <div class="stage-add-box" :class.has-draft="dirty.transforms" @input="markDirty('transforms')" @change="markDirty('transforms')">
           <div class="stage-box-head">
             <div class="stage-box-title">
               <span class="stage-box-icon" aria-hidden="true">
@@ -1633,7 +1826,10 @@
                 <div class="stage-box-sub">Path arguments support Stage 1 variables (<code class="mono">{{ triggerVarsHint }}</code>)</div>
               </div>
             </div>
-            <span class="badge ok" :if="transforms.length > 0">✓ {{ transforms.length }} added</span>
+            <div class="stage-pills">
+              <span class="badge ok" :if="transforms.length > 0">✓ {{ transforms.length }} added</span>
+              <span class="badge queued" :if="dirty.transforms">Not added yet</span>
+            </div>
           </div>
 
           <div class="form-row">
@@ -1693,7 +1889,7 @@
         </div>
         <p class="muted" :if="deliveries.length === 0">No delivery destinations attached yet.</p>
 
-        <div class="stage-add-box">
+        <div class="stage-add-box" :class.has-draft="dirty.deliveries" @input="markDirty('deliveries')" @change="markDirty('deliveries')">
           <div class="stage-box-head">
             <div class="stage-box-title">
               <span class="stage-box-icon" aria-hidden="true">
@@ -1707,7 +1903,10 @@
                 <div class="stage-box-sub">Map environments to digest-pinned targets</div>
               </div>
             </div>
-            <span class="badge ok" :if="deliveries.length > 0">✓ {{ deliveries.length }} added</span>
+            <div class="stage-pills">
+              <span class="badge ok" :if="deliveries.length > 0">✓ {{ deliveries.length }} added</span>
+              <span class="badge queued" :if="dirty.deliveries">Not added yet</span>
+            </div>
           </div>
 
           <div class="form-row">
@@ -1732,19 +1931,31 @@
       </div>
     </div>
 
+    <div class="pending-bar" role="alert" :if="pendingAction">
+      <p>
+        <strong>This {{ pendingNoun }} hasn't been added yet.</strong>
+        Add it to the deploy, or discard what you typed?
+      </p>
+      <div class="row-actions">
+        <button type="button" class="btn sm" @click="addPendingAndContinue">Add {{ pendingNoun }}</button>
+        <button type="button" class="btn sm danger" @click="discardPendingAndContinue">Discard</button>
+        <button type="button" class="btn sm ghost" @click="keepEditing">Keep editing</button>
+      </div>
+    </div>
+
     <div class="modal-foot">
       <div class="row-actions">
         <button type="button" class="btn ghost" :if="activeTab === 'triggers'" :disabled="busy" @click="closeModal">Cancel</button>
-        <button type="button" class="btn ghost" :else @click="prevTab">← Back</button>
+        <button type="button" class="btn ghost" :else :disabled="busy" @click="requestAction('back')">← Back</button>
       </div>
       <div class="row-actions">
-        <button type="button" class="btn secondary" :disabled="busy" :if="activeTab !== 'deliveries'" @click="saveDeploy">
+        <button type="button" class="btn secondary" :disabled="busy" :if="activeTab !== 'deliveries'" @click="requestAction('save')">
           {{ busy ? "Saving…" : (editingExisting ? "Save" : "Save now") }}
         </button>
-        <button type="button" class="btn" :if="activeTab !== 'deliveries'" @click="nextTab">
+        <button type="button" class="btn" :if="activeTab !== 'deliveries'" :disabled="busy" @click="requestAction('next')">
           Continue →
         </button>
-        <button type="button" class="btn" :else :disabled="busy" @click="saveDeploy">
+        <button type="button" class="btn" :else :disabled="busy" @click="requestAction('save')">
           {{ busy ? "Saving…" : (editingExisting ? "Save deploy" : "Create deploy") }}
         </button>
       </div>

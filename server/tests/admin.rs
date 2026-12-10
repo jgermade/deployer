@@ -2487,6 +2487,139 @@ async fn ui_generated_ssh_keypair_pins_identity_file_on_dispatched_job() {
 }
 
 #[tokio::test]
+async fn deploy_config_rejects_slugs_envs_and_patterns_the_runtime_cannot_use() {
+    let h = start_admin(0).await;
+    let (owner_cookie, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
+
+    let base_config = || {
+        json!({
+            "default_environment": "production",
+            "triggers": [{
+                "kind": "github_release",
+                "github_repo": "acme/web-api",
+                "ref_pattern": "^v\\d+\\.\\d+\\.\\d+$"
+            }],
+            "fetches": [{
+                "source": "oci",
+                "image": "ghcr.io/acme/web-api",
+                "version_pattern": "^v\\d+\\.\\d+\\.\\d+$"
+            }],
+            "deliveries": [{ "environment": "production", "target": "runner" }]
+        })
+    };
+    let upsert = |name: &'static str, config: serde_json::Value| {
+        let h = &h;
+        let cookie = owner_cookie.clone();
+        let csrf = owner_csrf.clone();
+        async move {
+            let res = h
+                .http
+                .post(format!("{}/api/admin/projects", h.base))
+                .header(reqwest::header::COOKIE, &cookie)
+                .header("x-csrf-token", &csrf)
+                .json(&json!({ "name": name, "config": config }))
+                .send()
+                .await
+                .expect("upsert project");
+            let status = res.status();
+            let body: serde_json::Value = res.json().await.expect("json");
+            (status, body)
+        }
+    };
+
+    // Valid config is accepted.
+    let (status, _) = upsert("web-api", base_config()).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Slug the runtime would skip (underscore, trailing dash).
+    for bad in ["web_api", "web-"] {
+        let (status, body) = upsert(bad, base_config()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        assert!(
+            body["error"].as_str().unwrap_or("").contains("slug"),
+            "{body}"
+        );
+    }
+
+    // Trigger ref pattern: look-around (JS-only), unanchored, unbalanced.
+    for bad in ["^v(?=1)\\d+$", "v\\d+", "^v(\\d+$"] {
+        let mut cfg = base_config();
+        cfg["triggers"][0]["ref_pattern"] = json!(bad);
+        let (status, body) = upsert("web-api", cfg).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("Trigger 1:"),
+            "{body}"
+        );
+    }
+
+    // Fetch version pattern.
+    let mut cfg = base_config();
+    cfg["fetches"][0]["version_pattern"] = json!("^v(?<!x)\\d+$");
+    let (status, body) = upsert("web-api", cfg).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"].as_str().unwrap_or("").starts_with("Fetch 1:"),
+        "{body}"
+    );
+
+    // Delivery environment name.
+    let mut cfg = base_config();
+    cfg["deliveries"][0]["environment"] = json!("Prod Env");
+    let (status, _) = upsert("web-api", cfg).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Live pattern check uses the server's regex engine.
+    let check = |pattern: &'static str, with_session: bool| {
+        let h = &h;
+        let cookie = owner_cookie.clone();
+        let csrf = owner_csrf.clone();
+        async move {
+            let mut req = h
+                .http
+                .post(format!("{}/api/admin/patterns/check", h.base))
+                .json(&json!({ "pattern": pattern }));
+            if with_session {
+                req = req
+                    .header(reqwest::header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf);
+            }
+            req.send().await.expect("pattern check")
+        }
+    };
+    let ok: serde_json::Value = check("^v\\d+\\.\\d+$", true)
+        .await
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(ok["valid"], true);
+    let bad: serde_json::Value = check("^v(?=1)\\d+$", true)
+        .await
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(bad["valid"], false);
+    assert!(
+        bad["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not a valid regex")
+    );
+    let unanchored: serde_json::Value = check("v\\d+", true).await.json().await.expect("json");
+    assert_eq!(unanchored["valid"], false);
+    assert!(
+        unanchored["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("anchored")
+    );
+    assert_eq!(check("^v$", false).await.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn spa_routes_serve_index_without_404() {
     let h = start_admin(0).await;
 

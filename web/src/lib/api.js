@@ -15,6 +15,8 @@ export const store = $reactive({
   user: null,
   path: window.location.pathname || "/",
   toasts: [],
+  // Pending confirmation shown by the app-level confirm dialog (see confirmAction).
+  confirm: null,
 });
 
 let nextToastId = 1;
@@ -27,6 +29,30 @@ export function notify(kind, text) {
 
 export function dismissToast(id) {
   store.toasts = store.toasts.filter((t) => t.id !== id);
+}
+
+/**
+ * Ask the user to confirm an action in the app-level confirm dialog.
+ * Resolves to true only when the confirm button is pressed; Esc, the close
+ * button, the backdrop or a swipe down resolve to false.
+ */
+export function confirmAction({ title, body = "", confirmLabel = "Delete", tone = "danger" }) {
+  if (store.confirm) settleConfirm(false);
+  return new Promise((resolve) => {
+    store.confirm = { title, body, confirmLabel, tone, resolve };
+    window.requestAnimationFrame(() => {
+      const dlg = document.getElementById("confirm-dialog");
+      if (dlg && !dlg.open) dlg.showModal();
+    });
+  });
+}
+
+export function settleConfirm(ok) {
+  const pending = store.confirm;
+  store.confirm = null;
+  const dlg = document.getElementById("confirm-dialog");
+  if (dlg && dlg.open) dlg.close();
+  if (pending) pending.resolve(Boolean(ok));
 }
 
 export function navigate(to, replace = false) {

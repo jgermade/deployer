@@ -1,5 +1,5 @@
 <script :setup>
-  const [{ apiGet, apiPost, registerPasskey, notify }, fmt] = await $importAll([
+  const [{ apiGet, apiPost, registerPasskey, notify, confirmAction }, fmt] = await $importAll([
     "../lib/api.js",
     "../lib/format.js",
   ]);
@@ -52,6 +52,7 @@
   };
 
   const deletePasskey = async (id) => {
+    if (!(await confirmAction({ title: "Revoke this passkey?", body: "You will no longer be able to sign in with it.", confirmLabel: "Revoke passkey" }))) return;
     try {
       const res = await apiPost(`/api/admin/passkeys/${id}/delete`);
       notify("ok", res.message || "Passkey deleted.");

@@ -54,6 +54,7 @@
   --ok-border: #a7f3d0;
   --ok-dot: #10b981;
   --err: #b91c1c;
+  --err-hover: #991b1b;
   --err-bg: #fef2f2;
   --err-border: #fecaca;
   --err-dot: #ef4444;
@@ -1080,6 +1081,18 @@ button {
   box-shadow: none;
 }
 
+.btn.danger-solid {
+  background: var(--err);
+  border-color: var(--err);
+  color: var(--surface);
+}
+
+.btn.danger-solid:hover:not(:disabled) {
+  background: var(--err-hover);
+  border-color: var(--err-hover);
+  box-shadow: var(--shadow);
+}
+
 .btn.sm {
   min-height: var(--control-h-sm);
   padding: 0 var(--space-3);
@@ -1365,6 +1378,12 @@ input[aria-invalid="true"]:focus {
   align-items: center;
   gap: var(--space-2);
   margin: calc(var(--space-3) * -1) 0 var(--space-4);
+}
+
+.field-error-text {
+  margin: calc(var(--space-3) * -1) 0 var(--space-4);
+  color: var(--err);
+  font-size: var(--text-sm);
 }
 
 .field-hint {
@@ -1858,43 +1877,51 @@ td.empty-state {
 
 /* ==========================================================================
    DIALOG
-   Mobile: full-screen sheet. sm+: centred dialog.
+   Mobile: bottom sheet that rises from the bottom edge, with a grab handle;
+   dragging the handle or header down closes it (lib/sheet.js).
+   sm+: centred dialog.
    ========================================================================== */
 
 dialog.modal-dialog {
   width: 100%;
   max-width: 100%;
-  height: 100%;
-  max-height: 100%;
-  margin: 0;
+  height: auto;
+  max-height: calc(100dvh - var(--space-6));
+  margin: auto 0 0;
   padding: 0;
   background: var(--surface);
   color: var(--fg);
   border: none;
-  border-radius: 0;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   box-shadow: var(--shadow-lg);
   overflow: hidden;
-  opacity: 0;
-  transform: translateY(16px);
+  transform: translateY(100%);
   transition:
-    opacity var(--dur) var(--ease),
-    transform var(--dur) var(--ease),
-    overlay var(--dur) var(--ease) allow-discrete,
-    display var(--dur) var(--ease) allow-discrete;
+    transform 0.28s var(--ease),
+    overlay 0.28s var(--ease) allow-discrete,
+    display 0.28s var(--ease) allow-discrete;
+}
+
+/* The deploy builder is long: give it the full sheet height. */
+dialog.modal-dialog#deploy-modal {
+  height: calc(100dvh - var(--space-6));
 }
 
 dialog.modal-dialog[open] {
   display: flex;
   flex-direction: column;
-  opacity: 1;
   transform: none;
 }
 
 @starting-style {
   dialog.modal-dialog[open] {
-    opacity: 0;
-    transform: translateY(16px);
+    transform: translateY(100%);
   }
+}
+
+/* While the finger drives the sheet, follow it without easing. */
+dialog.modal-dialog.is-dragging {
+  transition: none;
 }
 
 dialog.modal-dialog::backdrop {
@@ -1916,6 +1943,31 @@ dialog.modal-dialog[open]::backdrop {
   }
 }
 
+/* Grab handle: the visible affordance for "pull down to close". */
+.sheet-grab {
+  flex-shrink: 0;
+  display: flex;
+  justify-content: center;
+  padding: var(--space-2) 0 0;
+  touch-action: none;
+  cursor: grab;
+}
+
+.sheet-handle {
+  width: 40px;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--border-strong);
+}
+
+@media (max-width: 639.98px) {
+  /* The header is also a drag area on mobile. */
+  .modal-head,
+  .confirm-content {
+    touch-action: none;
+  }
+}
+
 @media (min-width: 640px) {
   dialog.modal-dialog {
     width: calc(100% - 2.5rem);
@@ -1925,13 +1977,74 @@ dialog.modal-dialog[open]::backdrop {
     margin: clamp(1.25rem, 5vh, 3.5rem) auto 0;
     border: 1px solid var(--border);
     border-radius: var(--radius-xl);
+    opacity: 0;
     transform: translateY(10px) scale(0.985);
+    transition:
+      opacity var(--dur) var(--ease),
+      transform var(--dur) var(--ease),
+      overlay var(--dur) var(--ease) allow-discrete,
+      display var(--dur) var(--ease) allow-discrete;
+  }
+
+  dialog.modal-dialog#deploy-modal {
+    height: min(88vh, 780px);
+  }
+
+  dialog.modal-dialog[open] {
+    opacity: 1;
+    transform: none;
   }
 
   @starting-style {
     dialog.modal-dialog[open] {
+      opacity: 0;
       transform: translateY(14px) scale(0.985);
     }
+  }
+
+  .sheet-grab {
+    display: none;
+  }
+}
+
+/* --- Confirm dialog ------------------------------------------------------ */
+dialog.modal-dialog.confirm-dialog {
+  height: auto;
+}
+
+@media (min-width: 640px) {
+  dialog.modal-dialog.confirm-dialog {
+    max-width: 440px;
+    height: auto;
+    margin-top: 18vh;
+  }
+}
+
+.confirm-content {
+  padding: var(--space-4) var(--space-4) var(--space-2);
+}
+
+.confirm-content h2 {
+  font-size: var(--text-lg);
+  margin-bottom: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 640px) {
+  .confirm-content {
+    padding: var(--space-6) var(--space-6) var(--space-3);
+  }
+}
+
+.confirm-dialog .modal-foot {
+  justify-content: flex-end;
+  background: var(--surface);
+  border-top: none;
+}
+
+@media (max-width: 639.98px) {
+  .confirm-dialog .modal-foot .btn {
+    flex: 1 1 0;
   }
 }
 
@@ -2078,9 +2191,7 @@ dialog.modal-dialog[open]::backdrop {
 }
 
 .modal-identity {
-  flex-shrink: 0;
-  padding: var(--space-4) var(--space-4) 0;
-  border-bottom: 1px solid var(--border);
+  margin-bottom: var(--space-2);
 }
 
 .modal-body {
@@ -2108,10 +2219,6 @@ dialog.modal-dialog[open]::backdrop {
 }
 
 @media (min-width: 640px) {
-  .modal-identity {
-    padding: var(--space-5) var(--space-6) var(--space-1);
-  }
-
   .modal-body {
     padding: var(--space-5) var(--space-6);
     scrollbar-gutter: stable;
@@ -2119,39 +2226,6 @@ dialog.modal-dialog[open]::backdrop {
 
   .modal-foot {
     padding: var(--space-4) var(--space-6);
-  }
-}
-
-/* Mobile: the whole sheet scrolls so the identity fields do not pin a third
-   of the viewport; the stepper sticks to the top and the actions to the
-   bottom. From sm up only .modal-body scrolls. */
-@media (max-width: 639.98px) {
-  dialog.modal-dialog[open] {
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
-
-  .modal-stepper {
-    position: sticky;
-    top: 0;
-    z-index: 2;
-    background: var(--surface);
-  }
-
-  .modal-identity {
-    border-bottom: none;
-  }
-
-  .modal-body {
-    flex: 1 0 auto;
-    overflow: visible;
-    padding-top: 0;
-  }
-
-  .modal-foot {
-    position: sticky;
-    bottom: 0;
-    z-index: 2;
   }
 }
 
@@ -2212,6 +2286,40 @@ dialog.modal-dialog[open]::backdrop {
 @media (min-width: 640px) {
   .stage-add-box {
     padding: var(--space-5);
+  }
+}
+
+.stage-add-box.has-draft {
+  border-left-color: var(--warn-dot);
+}
+
+/* Shown above the dialog actions when leaving a step would drop a draft. */
+.pending-bar {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--warn-bg);
+  border-top: 1px solid var(--warn-border);
+  color: var(--fg);
+  font-size: var(--text-sm);
+}
+
+.pending-bar p {
+  margin: 0;
+}
+
+@media (min-width: 640px) {
+  .pending-bar {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--space-3) var(--space-6);
+  }
+
+  .pending-bar .row-actions {
+    flex-shrink: 0;
   }
 }
 

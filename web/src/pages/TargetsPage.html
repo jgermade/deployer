@@ -1,5 +1,5 @@
 <script :setup>
-  const [{ store, apiGet, apiPost, notify }, fmt] = await $importAll([
+  const [{ store, apiGet, apiPost, notify, confirmAction }, fmt] = await $importAll([
     "../lib/api.js",
     "../lib/format.js",
   ]);
@@ -74,6 +74,7 @@
   };
 
   const deleteKey = async (kName) => {
+    if (!(await confirmAction({ title: `Revoke SSH key ${kName}?`, body: "The private key is deleted. Targets that use it can no longer connect.", confirmLabel: "Revoke key" }))) return;
     try {
       const res = await apiPost(`/api/admin/ssh-keys/${encodeURIComponent(kName)}/delete`);
       notify("ok", res.message || `Revoked ${kName}.`);
@@ -160,6 +161,7 @@
   };
 
   const deleteTarget = async (tName) => {
+    if (!(await confirmAction({ title: `Delete target ${tName}?`, body: "Deploys that deliver to this target will fail until they use another one.", confirmLabel: "Delete target" }))) return;
     try {
       const res = await apiPost(`/api/admin/targets/${encodeURIComponent(tName)}/delete`);
       notify("ok", res.message || `Deleted ${tName}.`);
