@@ -2523,11 +2523,13 @@ td.empty-state {
 .metric-badge.green { background: #ddf7e8; color: #067a3e; }
 .metric-badge.red { background: #ffe1e5; color: #c8102e; }
 
+/* Full card width: the series starts at the left edge (time zero). */
 .metric-line {
   position: absolute;
+  left: 0;
   right: 0;
   bottom: 0;
-  width: 70%;
+  width: 100%;
   height: 36px;
   pointer-events: none;
 }
@@ -2928,7 +2930,7 @@ select.dash-status-select {
   .dashboard-header { flex-direction: row; align-items: center; justify-content: space-between; }
   .dashboard-tools { width: min(400px, 45%); }
   .metric-card { grid-template-columns: auto minmax(0, 1fr); gap: var(--space-4); padding: var(--space-4); }
-  .metric-line { width: 58%; height: 54px; }
+  .metric-line { height: 54px; }
   .metric-icon { width: 56px; height: 56px; }
   .metric-meta { padding-right: 3.6rem; }
   .dashboard-hero { padding: var(--space-5) var(--space-8) var(--space-5) var(--space-5); }
