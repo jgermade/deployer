@@ -492,7 +492,7 @@ code {
     gap: var(--space-4);
     min-height: 52px;
     padding: 0 var(--space-4);
-    border-radius: 12px;
+    border-radius: 0 12px 12px 0;
     color: #1f2c47;
     font-size: var(--text-md);
   }
@@ -2511,6 +2511,14 @@ td.empty-state {
   display: flex;
   flex-direction: column;
   min-height: 100%;
+  container-type: inline-size;
+}
+
+/* Narrow panel (4th grid column on ~1280px screens): time goes under the text. */
+@container (max-width: 330px) {
+  .activity-item { grid-template-columns: 14px minmax(0, 1fr); gap: 0.2rem var(--space-3); }
+  .activity-item time { grid-column: 2; }
+  .activity-list { gap: 1.1rem; }
 }
 
 .activity-list {
@@ -2612,7 +2620,13 @@ td.empty-state {
 @media (min-width: 1080px) {
   .dashboard-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .dashboard-header { padding-right: 76px; }
-  .dashboard-columns { grid-template-columns: minmax(0, 1fr) minmax(300px, 340px); }
+}
+
+/* Same 4-column grid as the metric cards, so the activity panel lines up
+   with the last card; the table spans the first three columns. */
+@media (min-width: 1280px) {
+  .dashboard-columns { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .deployments-panel { grid-column: span 3; }
 }
 
 /* ==========================================================================
