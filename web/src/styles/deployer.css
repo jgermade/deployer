@@ -340,6 +340,14 @@ code {
   text-decoration-color: currentColor;
 }
 
+button.link {
+  padding: 0;
+  background: none;
+  border: 0;
+  font: inherit;
+  font-weight: var(--weight-semibold);
+}
+
 /* ==========================================================================
    APP SHELL
    ========================================================================== */
@@ -3709,4 +3717,124 @@ td.cell-time {
 .tab-btn.active:hover:not(:disabled) {
   background: transparent;
   color: #d9480f;
+}
+
+/* ==========================================================================
+   TARGET WIZARD (Targets → New / Edit target)
+   ========================================================================== */
+
+/* The wizard sizes to its content instead of taking the full sheet height. */
+/* `fit-content`, not `auto`: a modal <dialog> has inset 0, so `auto` stretches it. */
+dialog.modal-dialog#target-wizard {
+  height: fit-content;
+}
+
+.wizard-form {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.type-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
+  gap: var(--space-3);
+}
+
+.type-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: var(--space-3);
+  row-gap: 0.15rem;
+  align-items: center;
+  padding: var(--space-4);
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
+.type-card:hover {
+  border-color: #ffc9a8;
+  box-shadow: 0 6px 18px rgba(30, 41, 79, 0.08);
+  transform: translateY(-1px);
+}
+
+.type-card.active {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px rgba(255, 90, 31, 0.14);
+}
+
+.type-card-icon {
+  grid-row: span 2;
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: #fff0e6;
+  color: #ff6410;
+}
+
+.type-card-icon svg {
+  width: 24px;
+  height: 24px;
+}
+
+.type-card-name {
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+}
+
+.type-card-desc {
+  color: #5f6f8f;
+  font-size: var(--text-sm);
+  line-height: 1.35;
+}
+
+.wizard-type-chip {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.review-list {
+  display: grid;
+  gap: 0;
+  margin: 0 0 var(--space-4);
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.review-list > div {
+  display: grid;
+  grid-template-columns: 8rem minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: 0.8rem var(--space-4);
+  border-bottom: 1px solid #edf1f6;
+}
+
+.review-list > div:last-child {
+  border-bottom: 0;
+}
+
+.review-list dt {
+  color: #5f6f8f;
+  font-size: var(--text-sm);
+}
+
+.review-list dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
