@@ -257,6 +257,13 @@
     wizardStep = 2;
   };
 
+  // Empty-state grid: opens the wizard with that type already picked.
+  const TYPE_LIST = Object.entries(TARGET_TYPES).map(([id, t]) => ({ id, ...t }));
+  const startWithType = (k) => {
+    openWizard();
+    pickType(k);
+  };
+
   const goToStep = (n) => {
     // Steps after "Type" need a type; "Review" needs a valid configure form.
     if (n === 3 && wizardStep === 1) n = 2;
@@ -376,8 +383,8 @@
       New target
     </button>
   </div>
-  <div class="card">
-    <ul class="entity-list" :if="targets.length > 0">
+  <div class="card" :if="targets.length > 0">
+    <ul class="entity-list">
       <li class="entity-item" :each="t in targets">
         <EntityIcon :kind="t.kind" />
         <div class="entity-meta">
@@ -396,7 +403,20 @@
         </div>
       </li>
     </ul>
-    <div class="empty-state" :else>No destinations yet. Add one with <strong>New target</strong>.</div>
+  </div>
+  <!-- Empty: the wizard's type grid, so the first click already picks the type. -->
+  <div class="empty-types" :elseif="isOwner">
+    <p class="section-help">No destinations yet. Pick a type to create the first one.</p>
+    <div class="type-cards">
+      <button type="button" class="type-card" :each="tt in TYPE_LIST" @click="startWithType(tt.id)">
+        <EntityIcon :kind="tt.id" />
+        <span class="type-card-name">{{ tt.name }}</span>
+        <span class="type-card-desc">{{ tt.desc }}</span>
+      </button>
+    </div>
+  </div>
+  <div class="card" :else>
+    <div class="empty-state">No destinations yet. An owner can add them here.</div>
   </div>
 
   <div class="section-bar section-bar-action">
