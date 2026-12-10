@@ -755,6 +755,15 @@ async fn passkey_endpoints_enforce_auth_csrf_and_ownership() {
     let body: Value = reg_start.json().await.expect("json");
     assert!(body["challenge_id"].as_str().is_some());
     assert_eq!(body["options"]["publicKey"]["rp"]["id"], "localhost");
+    assert_eq!(body["options"]["publicKey"]["rp"]["name"], "DeployMatic");
+    assert_eq!(
+        body["options"]["publicKey"]["user"]["name"],
+        "DeployMatic:ops@example.com"
+    );
+    assert_eq!(
+        body["options"]["publicKey"]["user"]["displayName"],
+        "DeployMatic:ops@example.com"
+    );
 
     // Passkey rename/delete is scoped to the authenticated admin's own passkeys.
     let other_pk = h

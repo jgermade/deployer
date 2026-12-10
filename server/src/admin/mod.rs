@@ -102,13 +102,18 @@ struct PendingChallenge {
     ceremony: PendingCeremony,
 }
 
+/// User name and display name stored in a new passkey: `DeployMatic:<email>`.
+pub(crate) fn passkey_user_label(email: &str) -> String {
+    format!("DeployMatic:{email}")
+}
+
 impl AdminState {
     pub(crate) fn new(admin: &AdminConfig, has_owner: bool) -> Result<Self, String> {
         let origin =
             Url::parse(&admin.public_url).map_err(|e| format!("invalid admin.public_url: {e}"))?;
         let webauthn = WebauthnBuilder::new(admin.rp_id(), &origin)
             .map_err(|e| format!("cannot configure WebAuthn: {e}"))?
-            .rp_name("deployer")
+            .rp_name("DeployMatic")
             .build()
             .map_err(|e| format!("cannot build WebAuthn engine: {e}"))?;
         let token = if has_owner {
@@ -2043,10 +2048,13 @@ async fn passkey_register_start<B: Backends>(
         Some(exclude_ids)
     };
 
+    // Password managers list a passkey by its user name, so prefix the product name
+    // to tell DeployMatic passkeys apart from others saved for the same email.
+    let passkey_label = passkey_user_label(&auth.session.email);
     let (options, reg_state) = match admin_state.webauthn.start_passkey_registration(
         user_uuid,
-        &auth.session.email,
-        &auth.session.email,
+        &passkey_label,
+        &passkey_label,
         exclude,
     ) {
         Ok(pair) => pair,
