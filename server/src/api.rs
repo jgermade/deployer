@@ -50,6 +50,11 @@ pub fn router<B: Backends>(app: Arc<App<B>>) -> Router {
             post(crate::github::webhook_handler::<B>)
                 .layer(DefaultBodyLimit::max(MAX_WEBHOOK_BODY_BYTES)),
         )
+        .route(
+            "/v1/webhooks/gitlab",
+            post(crate::gitlab::webhook_handler::<B>)
+                .layer(DefaultBodyLimit::max(MAX_WEBHOOK_BODY_BYTES)),
+        )
         .with_state(app)
 }
 

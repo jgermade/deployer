@@ -33,6 +33,10 @@ use tokio::process::Command;
 use crate::github::{
     exchange_app_manifest, is_valid_github_segment, list_installation_repos, list_repo_branches,
 };
+use crate::gitlab::{
+    is_valid_gitlab_project_path, list_gitlab_branches, list_gitlab_projects,
+    register_gitlab_webhook,
+};
 use crate::{App, Backends};
 
 use super::{
@@ -85,6 +89,26 @@ pub(super) fn router<B: Backends>() -> Router<Arc<App<B>>> {
         .route(
             "/admin/github/install-callback",
             get(github_install_callback::<B>),
+        )
+        .route(
+            "/api/admin/integrations/gitlab",
+            post(integrations_gitlab_post::<B>),
+        )
+        .route(
+            "/api/admin/integrations/gitlab/{id}/delete",
+            post(integrations_gitlab_delete_post::<B>),
+        )
+        .route(
+            "/api/admin/integrations/gitlab/projects",
+            get(integrations_gitlab_projects_get::<B>),
+        )
+        .route(
+            "/api/admin/integrations/gitlab/branches",
+            get(integrations_gitlab_branches_get::<B>),
+        )
+        .route(
+            "/api/admin/integrations/gitlab/register-webhook",
+            post(integrations_gitlab_register_webhook_post::<B>),
         )
         .route(
             "/api/admin/integrations/notifications",
@@ -833,12 +857,13 @@ async fn integrations_get<B: Backends>(
         .with_store(|s| {
             Ok((
                 s.get_admin_setting("github")?,
+                s.get_admin_setting("gitlab")?,
                 s.get_admin_setting("notifications")?,
                 s.get_admin_setting("registries")?,
             ))
         })
         .await;
-    let (gh_raw, notif_raw, reg_raw) = match raw {
+    let (gh_raw, gl_raw, notif_raw, reg_raw) = match raw {
         Ok(v) => v,
         Err(e) => {
             tracing::error!(error = %e, "cannot load integrations");
@@ -849,6 +874,26 @@ async fn integrations_get<B: Backends>(
     let gh_list = parse_github_integrations(gh_raw);
     let github_apps: Vec<serde_json::Value> = gh_list.iter().map(github_integration_json).collect();
     let github = github_apps.first().cloned();
+
+    let cfg = app.config();
+    let public_url = cfg
+        .admin
+        .as_ref()
+        .map(|a| a.public_url.trim_end_matches('/').to_owned())
+        .unwrap_or_else(|| "http://localhost:8080".to_owned());
+    let gitlab_webhook_url = format!("{public_url}/v1/webhooks/gitlab");
+    let gitlab_connections: Vec<serde_json::Value> = parse_gitlab_integrations(gl_raw)
+        .iter()
+        .map(|g| {
+            json!({
+                "id": g.id,
+                "name": g.name,
+                "base_url": g.base_url,
+                "has_access_token": g.access_token.as_deref().is_some_and(|v| !v.is_empty()),
+                "has_webhook_secret": !g.webhook_secret.is_empty(),
+            })
+        })
+        .collect();
 
     let notifications: Vec<serde_json::Value> = notif_raw
         .and_then(|s| serde_json::from_str::<Vec<StoredNotification>>(&s).ok())
@@ -881,6 +926,8 @@ async fn integrations_get<B: Backends>(
     json_ok(json!({
         "github": github,
         "github_apps": github_apps,
+        "gitlab_connections": gitlab_connections,
+        "gitlab_webhook_url": gitlab_webhook_url,
         "notifications": notifications,
         "registries": registries,
     }))
@@ -1542,6 +1589,465 @@ async fn integrations_github_branches_get<B: Backends>(
         json_ok(json!({ "branches": [], "error": e }))
     } else {
         json_ok(json!({ "branches": [] }))
+    }
+}
+
+// --- GitLab Integrations (gitlab.com & self-hosted, multi-connection) -------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredGitlabIntegration {
+    id: String,
+    name: String,
+    base_url: String,
+    #[serde(default)]
+    access_token: Option<String>,
+    webhook_secret: String,
+}
+
+fn parse_gitlab_integrations(raw: Option<String>) -> Vec<StoredGitlabIntegration> {
+    let Some(s) = raw else {
+        return Vec::new();
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if let Ok(list) = serde_json::from_str::<Vec<StoredGitlabIntegration>>(trimmed) {
+        return list;
+    }
+    if let Ok(single) = serde_json::from_str::<StoredGitlabIntegration>(trimmed) {
+        return vec![single];
+    }
+    Vec::new()
+}
+
+fn slugify_gitlab_id(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else if (ch == '-' || ch == '_' || ch == ' ' || ch == '.') && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        format!("gitlab-{}", random_hex(4))
+    } else {
+        trimmed.chars().take(48).collect()
+    }
+}
+
+#[derive(Deserialize)]
+struct GitlabIntegrationBody {
+    #[serde(default)]
+    id: String,
+    name: String,
+    #[serde(default)]
+    base_url: String,
+    #[serde(default)]
+    access_token: String,
+    #[serde(default)]
+    webhook_secret: String,
+}
+
+async fn integrations_gitlab_post<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Json(body): Json<GitlabIntegrationBody>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "owner role required"),
+    };
+    if !check_csrf_header(&headers, &auth.session.csrf_token) {
+        return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
+    }
+
+    let name = body.name.trim();
+    if name.is_empty() || name.len() > 80 {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "GitLab connection name must be between 1 and 80 characters.",
+        );
+    }
+    let base_url = {
+        let trimmed = body.base_url.trim().trim_end_matches('/');
+        if trimmed.is_empty() {
+            "https://gitlab.com".to_owned()
+        } else {
+            trimmed.to_owned()
+        }
+    };
+    if !base_url.starts_with("https://") && !base_url.starts_with("http://") {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "GitLab Base URL must start with https:// or http://.",
+        );
+    }
+
+    let id = if body.id.trim().is_empty() {
+        slugify_gitlab_id(name)
+    } else {
+        slugify_gitlab_id(body.id.trim())
+    };
+
+    let mut list = parse_gitlab_integrations(
+        app.with_store(|s| s.get_admin_setting("gitlab"))
+            .await
+            .ok()
+            .flatten(),
+    );
+    let existing = list.iter().find(|g| g.id == id).cloned();
+
+    let access_token_updated = !body.access_token.trim().is_empty();
+    let access_token = if access_token_updated {
+        Some(body.access_token.trim().to_owned())
+    } else {
+        existing.as_ref().and_then(|e| e.access_token.clone())
+    };
+
+    let (webhook_secret, generated_secret) = if !body.webhook_secret.trim().is_empty() {
+        (body.webhook_secret.trim().to_owned(), false)
+    } else if let Some(prev) = existing.as_ref().filter(|e| !e.webhook_secret.is_empty()) {
+        (prev.webhook_secret.clone(), false)
+    } else {
+        (random_hex(32), true)
+    };
+
+    let revealed_secret = if generated_secret || !body.webhook_secret.trim().is_empty() {
+        Some(webhook_secret.clone())
+    } else {
+        None
+    };
+
+    let entry = StoredGitlabIntegration {
+        id: id.clone(),
+        name: name.to_owned(),
+        base_url: base_url.clone(),
+        access_token,
+        webhook_secret,
+    };
+    if let Some(pos) = list.iter().position(|g| g.id == id) {
+        list[pos] = entry;
+    } else {
+        list.push(entry);
+    }
+
+    let serialized = match serde_json::to_string(&list) {
+        Ok(s) => s,
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error."),
+    };
+    let at = db_time(now());
+    if let Err(e) = app
+        .with_store(move |s| s.set_admin_setting("gitlab", &serialized, at))
+        .await
+    {
+        tracing::error!(error = %e, "cannot save gitlab integration");
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+    }
+
+    record_audit_event(
+        &app,
+        &auth.session.email,
+        auth.role.as_str(),
+        "integration.gitlab.upsert",
+        "integration",
+        &id,
+        json!({
+            "name": name,
+            "base_url": base_url,
+            "access_token_updated": access_token_updated,
+        }),
+    )
+    .await;
+
+    app.sync_managed_overlay().await;
+
+    let cfg = app.config();
+    let public_url = cfg
+        .admin
+        .as_ref()
+        .map(|a| a.public_url.trim_end_matches('/').to_owned())
+        .unwrap_or_else(|| "http://localhost:8080".to_owned());
+
+    json_ok(json!({
+        "ok": true,
+        "id": id,
+        "webhook_url": format!("{public_url}/v1/webhooks/gitlab"),
+        "webhook_secret": revealed_secret,
+        "message": format!("GitLab connection '{name}' saved."),
+    }))
+}
+
+async fn integrations_gitlab_delete_post<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "owner role required"),
+    };
+    if !check_csrf_header(&headers, &auth.session.csrf_token) {
+        return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
+    }
+
+    let mut list = parse_gitlab_integrations(
+        app.with_store(|s| s.get_admin_setting("gitlab"))
+            .await
+            .ok()
+            .flatten(),
+    );
+    list.retain(|g| g.id != id);
+    let serialized = if list.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(&list).unwrap_or_default()
+    };
+
+    let at = db_time(now());
+    if let Err(e) = app
+        .with_store(move |s| s.set_admin_setting("gitlab", &serialized, at))
+        .await
+    {
+        tracing::error!(error = %e, "cannot delete gitlab integration");
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+    }
+
+    record_audit_event(
+        &app,
+        &auth.session.email,
+        auth.role.as_str(),
+        "integration.gitlab.delete",
+        "integration",
+        &id,
+        json!({}),
+    )
+    .await;
+
+    app.sync_managed_overlay().await;
+
+    json_ok(json!({ "ok": true, "message": "GitLab connection removed." }))
+}
+
+async fn integrations_gitlab_projects_get<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+) -> Response {
+    if is_setup_mode(&app) {
+        return json_error(StatusCode::CONFLICT, "setup required");
+    }
+    match load_session_for(&app, &headers, AdminAction::ViewDashboard).await {
+        SessionAuth::Ok(_) => {}
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "forbidden"),
+    }
+
+    let list = parse_gitlab_integrations(
+        app.with_store(|s| s.get_admin_setting("gitlab"))
+            .await
+            .ok()
+            .flatten(),
+    );
+    if list.is_empty() {
+        return json_ok(json!({
+            "connected": false,
+            "connections_count": 0,
+            "projects": [],
+        }));
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut all_projects = Vec::new();
+    let mut errors = Vec::new();
+    for g in &list {
+        let Some(token) = g.access_token.as_deref().filter(|t| !t.trim().is_empty()) else {
+            continue;
+        };
+        match list_gitlab_projects(&g.base_url, token).await {
+            Ok(projects) => {
+                for p in projects {
+                    let key = format!("{}::{}", p.base_url, p.path_with_namespace);
+                    if seen.insert(key) {
+                        all_projects.push(p);
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(gitlab_id = %g.id, error = %e, "cannot list GitLab projects");
+                errors.push(e);
+            }
+        }
+    }
+    all_projects.sort_by(|a, b| a.path_with_namespace.cmp(&b.path_with_namespace));
+
+    let mut payload = json!({
+        "connected": true,
+        "connections_count": list.len(),
+        "projects": all_projects,
+    });
+    if !errors.is_empty()
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert("error".to_owned(), json!(errors.join("; ")));
+    }
+    json_ok(payload)
+}
+
+#[derive(Deserialize)]
+struct GitlabBranchesQuery {
+    project: String,
+}
+
+async fn integrations_gitlab_branches_get<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Query(q): Query<GitlabBranchesQuery>,
+) -> Response {
+    if is_setup_mode(&app) {
+        return json_error(StatusCode::CONFLICT, "setup required");
+    }
+    match load_session_for(&app, &headers, AdminAction::ViewDashboard).await {
+        SessionAuth::Ok(_) => {}
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "forbidden"),
+    }
+    let project = q.project.trim();
+    if !is_valid_gitlab_project_path(project) {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid GitLab project path.");
+    }
+
+    let list = parse_gitlab_integrations(
+        app.with_store(|s| s.get_admin_setting("gitlab"))
+            .await
+            .ok()
+            .flatten(),
+    );
+    let mut last_err = None;
+    for g in list {
+        let Some(token) = g.access_token.as_deref().filter(|t| !t.trim().is_empty()) else {
+            continue;
+        };
+        match list_gitlab_branches(&g.base_url, token, project).await {
+            Ok(branches) => return json_ok(json!({ "branches": branches })),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    if let Some(e) = last_err {
+        json_ok(json!({ "branches": [], "error": e }))
+    } else {
+        json_ok(json!({ "branches": [] }))
+    }
+}
+
+#[derive(Deserialize)]
+struct GitlabRegisterWebhookBody {
+    project: String,
+    #[serde(default)]
+    connection_id: String,
+}
+
+async fn integrations_gitlab_register_webhook_post<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Json(body): Json<GitlabRegisterWebhookBody>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "owner role required"),
+    };
+    if !check_csrf_header(&headers, &auth.session.csrf_token) {
+        return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
+    }
+    let project = body.project.trim();
+    if !is_valid_gitlab_project_path(project) {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid GitLab project path.");
+    }
+
+    let list = parse_gitlab_integrations(
+        app.with_store(|s| s.get_admin_setting("gitlab"))
+            .await
+            .ok()
+            .flatten(),
+    );
+    let target_conn = if !body.connection_id.trim().is_empty() {
+        list.into_iter().find(|g| g.id == body.connection_id.trim())
+    } else {
+        list.into_iter().find(|g| {
+            g.access_token
+                .as_deref()
+                .is_some_and(|t| !t.trim().is_empty())
+        })
+    };
+    let Some(conn) = target_conn else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "No GitLab connection with an access token is configured.",
+        );
+    };
+    let Some(token) = conn
+        .access_token
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+    else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Selected GitLab connection has no access token.",
+        );
+    };
+
+    let cfg = app.config();
+    let public_url = cfg
+        .admin
+        .as_ref()
+        .map(|a| a.public_url.trim_end_matches('/').to_owned())
+        .unwrap_or_else(|| "http://localhost:8080".to_owned());
+    let hook_url = format!("{public_url}/v1/webhooks/gitlab");
+
+    match register_gitlab_webhook(
+        &conn.base_url,
+        token,
+        project,
+        &hook_url,
+        &conn.webhook_secret,
+    )
+    .await
+    {
+        Ok(hook_id) => {
+            record_audit_event(
+                &app,
+                &auth.session.email,
+                auth.role.as_str(),
+                "integration.gitlab.webhook_register",
+                "integration",
+                &conn.id,
+                json!({
+                    "project": project,
+                    "hook_id": hook_id,
+                }),
+            )
+            .await;
+            json_ok(json!({
+                "ok": true,
+                "hook_id": hook_id,
+                "message": format!("Registered GitLab webhook on '{project}' (hook #{hook_id})."),
+            }))
+        }
+        Err(e) => json_error(StatusCode::BAD_GATEWAY, &e),
     }
 }
 

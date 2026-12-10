@@ -17,6 +17,15 @@
   let ghHasSecret = false;
   let ghOrg = "";
 
+  // GitLab (supports gitlab.com and multiple self-hosted instances)
+  let glConnections = [];
+  let glWebhookUrl = "";
+  let glName = "GitLab.com";
+  let glBaseUrl = "https://gitlab.com";
+  let glToken = "";
+  let glSecret = "";
+  let lastSavedGitlab = null;
+
   // Notifications
   let notifications = [];
   let nName = "";
@@ -78,6 +87,8 @@
         ghHasKey = false;
         ghHasSecret = false;
       }
+      glConnections = data.gitlab_connections || [];
+      glWebhookUrl = data.gitlab_webhook_url || "";
       notifications = data.notifications || [];
       registries = data.registries || [];
       webhooks = whData.webhooks || [];
@@ -88,6 +99,49 @@
 
   const selectTab = (tab) => {
     activeTab = tab;
+  };
+
+  const saveGitlab = async () => {
+    busy = true;
+    try {
+      const res = await apiPost("/api/admin/integrations/gitlab", {
+        name: glName.trim(),
+        base_url: glBaseUrl.trim() || "https://gitlab.com",
+        access_token: glToken.trim(),
+        webhook_secret: glSecret.trim(),
+      });
+      notify("ok", res.message || "GitLab connection saved.");
+      if (res.webhook_secret) {
+        lastSavedGitlab = {
+          name: glName.trim(),
+          webhook_url: res.webhook_url || glWebhookUrl,
+          webhook_secret: res.webhook_secret,
+        };
+      }
+      glToken = "";
+      glSecret = "";
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      busy = false;
+    }
+  };
+
+  const deleteGitlab = async (id) => {
+    busy = true;
+    try {
+      const res = await apiPost(
+        `/api/admin/integrations/gitlab/${encodeURIComponent(id)}/delete`,
+        {},
+      );
+      notify("ok", res.message || "GitLab connection removed.");
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      busy = false;
+    }
   };
 
   const connectGithubManifest = async () => {
@@ -278,14 +332,17 @@
       <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'github'" @click="selectTab('github')">
         <span>01 // GitHub Apps ({{ ghApps.length }})</span>
       </button>
+      <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'gitlab'" @click="selectTab('gitlab')">
+        <span>02 // GitLab ({{ glConnections.length }})</span>
+      </button>
       <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'notifications'" @click="selectTab('notifications')">
-        <span>02 // Notifications ({{ notifications.length }})</span>
+        <span>03 // Notifications ({{ notifications.length }})</span>
       </button>
       <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'registries'" @click="selectTab('registries')">
-        <span>03 // Registries ({{ registries.length }})</span>
+        <span>04 // Registries ({{ registries.length }})</span>
       </button>
       <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'webhooks'" @click="selectTab('webhooks')">
-        <span>04 // Inbound Webhooks ({{ webhooks.length }})</span>
+        <span>05 // Inbound Webhooks ({{ webhooks.length }})</span>
       </button>
     </div>
 
@@ -373,6 +430,71 @@
           </button>
         </form>
       </details>
+    </div>
+
+    <div :elseif="activeTab === 'gitlab'">
+      <div class="stage-item-list mb-1" :if="glConnections.length > 0">
+        <div class="stage-item" :each="gl in glConnections">
+          <div class="stage-item-meta">
+            <div class="stage-item-title">
+              {{ gl.name }}
+              <span class="badge ok">Connected</span>
+              <span class="badge" :if="gl.has_access_token">API Token</span>
+            </div>
+            <div class="stage-item-sub">
+              {{ gl.base_url }} · ID: {{ gl.id }} · Webhook token: {{ gl.has_webhook_secret ? "configured" : "none" }}
+            </div>
+          </div>
+          <div class="row-actions">
+            <button type="button" class="danger sm" :disabled="busy" @click="deleteGitlab(gl.id)">
+              Disconnect
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="stage-add-box mb-1" :if="lastSavedGitlab">
+        <h3>GitLab Webhook Secret (shown once)</h3>
+        <p class="muted">
+          Saved for <strong>{{ lastSavedGitlab.name }}</strong>. If you register webhooks manually in GitLab, use:
+        </p>
+        <p class="mono">URL: <code>{{ lastSavedGitlab.webhook_url }}</code></p>
+        <p class="mono">Secret token (<code>X-Gitlab-Token</code>): <code>{{ lastSavedGitlab.webhook_secret }}</code></p>
+      </div>
+
+      <div class="stage-add-box">
+        <h3>{{ glConnections.length > 0 ? "Connect another GitLab account or self-hosted instance" : "Connect GitLab" }}</h3>
+        <p class="muted">
+          Connect <strong>gitlab.com</strong> or any self-hosted GitLab instance. Provide a Personal, Group, or Project Access Token
+          (<code>read_api</code> to list projects/branches, or <code>api</code> to auto-register webhooks in 1 click).
+          Inbound webhook endpoint: <code class="mono">{{ glWebhookUrl || "/v1/webhooks/gitlab" }}</code>.
+        </p>
+        <form @submit.prevent="saveGitlab">
+          <div class="form-row">
+            <div>
+              <label for="gl-name">Connection name</label>
+              <input id="gl-name" type="text" required placeholder="GitLab.com" :value="glName" @input="glName = $event.target.value" />
+            </div>
+            <div>
+              <label for="gl-base">GitLab Base URL</label>
+              <input id="gl-base" type="text" placeholder="https://gitlab.com" :value="glBaseUrl" @input="glBaseUrl = $event.target.value" />
+            </div>
+          </div>
+          <div class="form-row">
+            <div>
+              <label for="gl-token">Access Token (optional — enables project/branch picker &amp; 1-click webhook)</label>
+              <input id="gl-token" type="password" placeholder="glpat-..." :value="glToken" @input="glToken = $event.target.value" />
+            </div>
+            <div>
+              <label for="gl-secret">Webhook Secret Token (leave blank to auto-generate)</label>
+              <input id="gl-secret" type="password" :value="glSecret" @input="glSecret = $event.target.value" />
+            </div>
+          </div>
+          <button type="submit" :disabled="busy">
+            {{ busy ? "Saving…" : "Save GitLab Connection" }}
+          </button>
+        </form>
+      </div>
     </div>
 
     <div :elseif="activeTab === 'notifications'">
