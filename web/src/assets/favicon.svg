@@ -1,18 +1,42 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 48 48">
+  <defs> for every other copy on the page.
+  const uid = "bl" + Math.random().toString(36).slice(2, 9);
+  const ref = (name) => `url(#${uid}-${name})`;
+  const href = (name) => `#${uid}-${name}`;
+</script>
+
+
+<svg class="brand-logo" viewBox="0 0 48 48" aria-hidden="true">
   <defs>
-    <linearGradient id="g" x1="4" y1="4" x2="44" y2="44" gradientUnits="userSpaceOnUse">
+    <linearGradient id="body" x1="6" y1="6" x2="42" y2="42" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#ffb534"/>
-      <stop offset="0.55" stop-color="#ff7a1a"/>
-      <stop offset="1" stop-color="#ff520f"/>
+      <stop offset="0.5" stop-color="#ff7d1c"/>
+      <stop offset="1" stop-color="#f2470c"/>
     </linearGradient>
+    <linearGradient id="shade" x1="10" y1="10" x2="40" y2="40" gradientUnits="userSpaceOnUse">
+      <stop offset="0.45" stop-color="#8a1f00" stop-opacity="0"/>
+      <stop offset="1" stop-color="#8a1f00" stop-opacity="0.38"/>
+    </linearGradient>
+    <linearGradient id="light" x1="6" y1="6" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff3d6" stop-opacity="0.38"/>
+      <stop offset="1" stop-color="#fff3d6" stop-opacity="0"/>
+    </linearGradient>
+    <g id="shape">
+      
+      <path d="M-8 -4.6Q-12.4 -1.7-17 -2.9V2.9Q-12.4 1.7-8 4.6Z" transform="translate(24 24) rotate(45)"/>
+      <path d="M-8 -4.6Q-12.4 -1.7-17 -2.9V2.9Q-12.4 1.7-8 4.6Z" transform="translate(24 24) rotate(135)"/>
+      <path d="M-8 -4.6Q-12.4 -1.7-17 -2.9V2.9Q-12.4 1.7-8 4.6Z" transform="translate(24 24) rotate(225)"/>
+      <path d="M-8 -4.6Q-12.4 -1.7-17 -2.9V2.9Q-12.4 1.7-8 4.6Z" transform="translate(24 24) rotate(315)"/>
+      
+      <path fill-rule="evenodd" d="M24 13.2a10.8 10.8 0 1 1 0 21.6a10.8 10.8 0 1 1 0-21.6ZM24 17.9a6.1 6.1 0 1 0 0 12.2a6.1 6.1 0 1 0 0-12.2Z"/>
+      <circle cx="24" cy="24" r="3.9"/>
+      <path fill-rule="evenodd" d="M9.5 3.4a6.1 6.1 0 1 1 0 12.2a6.1 6.1 0 1 1 0-12.2ZM9.5 7a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5Z"/>
+      <path fill-rule="evenodd" d="M38.5 3.4a6.1 6.1 0 1 1 0 12.2a6.1 6.1 0 1 1 0-12.2ZM38.5 7a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5Z"/>
+      <path fill-rule="evenodd" d="M9.5 32.4a6.1 6.1 0 1 1 0 12.2a6.1 6.1 0 1 1 0-12.2ZM9.5 36a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5Z"/>
+      <path fill-rule="evenodd" d="M38.5 32.4a6.1 6.1 0 1 1 0 12.2a6.1 6.1 0 1 1 0-12.2ZM38.5 36a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5Z"/>
+    </g>
   </defs>
-  <g fill="none" stroke="url(#g)" stroke-linecap="round">
-    <path d="M17.6 17.6 12.6 12.6M30.4 17.6l5-5M17.6 30.4l-5 5M30.4 30.4l5 5" stroke-width="4.6"/>
-    <circle cx="9.2" cy="9.2" r="4.6" stroke-width="3.8"/>
-    <circle cx="38.8" cy="9.2" r="4.6" stroke-width="3.8"/>
-    <circle cx="9.2" cy="38.8" r="4.6" stroke-width="3.8"/>
-    <circle cx="38.8" cy="38.8" r="4.6" stroke-width="3.8"/>
-    <circle cx="24" cy="24" r="9.4" stroke-width="4.4"/>
-  </g>
-  <circle cx="24" cy="24" r="4.4" fill="url(#g)"/>
+  <use href="#shape" fill="url(#body)"/>
+  <use href="#shape" fill="url(#shade)"/>
+  <use href="#shape" fill="url(#light)"/>
 </svg>
