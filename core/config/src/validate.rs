@@ -33,6 +33,10 @@ static HOST_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("static regex is valid")
 });
 
+/// Telegram chat: numeric ID (groups/channels are negative) or a public `@username`.
+static TELEGRAM_CHAT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A(?:-?[0-9]{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31})\z").expect("static regex is valid")
+});
 static SSH_USER_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A[a-z_][a-z0-9_-]{0,31}\z").expect("static regex is valid"));
 
@@ -269,40 +273,68 @@ fn is_valid_notification_url(value: &str) -> bool {
     false
 }
 
-fn check_notification(
-    errors: &mut Errors,
-    path: &str,
-    notification: &Notification,
-    config: &Config,
-) {
-    let (url, secret_env, events, projects) = match notification {
-        Notification::Webhook {
-            url,
-            secret_env,
-            events,
-            projects,
-        } => (url, secret_env.as_deref(), events, projects),
-        Notification::Slack {
-            url,
-            events,
-            projects,
-        } => (url, None, events, projects),
-    };
-
+fn check_notification_url(errors: &mut Errors, path: &str, url: &str) {
     if !is_valid_notification_url(url) {
         errors.push(
             format!("{path}.url"),
             "must be an https:// URL (or http://localhost / http://127.0.0.1 for local testing)",
         );
     }
-    if let Some(env_var) = secret_env
-        && !ENV_VAR_RE.is_match(env_var)
-    {
-        errors.push(
-            format!("{path}.secret_env"),
-            "must be a valid environment variable name",
-        );
+}
+
+fn check_notification(
+    errors: &mut Errors,
+    path: &str,
+    notification: &Notification,
+    config: &Config,
+) {
+    match notification {
+        Notification::Webhook {
+            url, secret_env, ..
+        } => {
+            check_notification_url(errors, path, url);
+            if let Some(env_var) = secret_env
+                && !ENV_VAR_RE.is_match(env_var)
+            {
+                errors.push(
+                    format!("{path}.secret_env"),
+                    "must be a valid environment variable name",
+                );
+            }
+        }
+        Notification::Slack { url, .. }
+        | Notification::Teams { url, .. }
+        | Notification::Discord { url, .. }
+        | Notification::GoogleChat { url, .. } => check_notification_url(errors, path, url),
+        Notification::Telegram {
+            bot_token_env,
+            chat_id,
+            api_base,
+            ..
+        } => {
+            if !ENV_VAR_RE.is_match(bot_token_env) {
+                errors.push(
+                    format!("{path}.bot_token_env"),
+                    "must be a valid environment variable name",
+                );
+            }
+            if !TELEGRAM_CHAT_RE.is_match(chat_id) {
+                errors.push(
+                    format!("{path}.chat_id"),
+                    "must be a numeric chat ID or a public @channel username",
+                );
+            }
+            if !is_valid_notification_url(api_base) || api_base.ends_with('/') {
+                errors.push(
+                    format!("{path}.api_base"),
+                    "must be an https:// base URL without a trailing slash",
+                );
+            }
+        }
     }
+
+    let events = notification.events();
+    let projects = notification.projects();
     if events.is_empty() {
         errors.push(format!("{path}.events"), "at least one event is required");
     }

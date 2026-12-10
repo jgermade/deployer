@@ -1,4 +1,5 @@
-//! Outbound deploy notifications (signed JSON webhooks and Slack Incoming Webhooks).
+//! Outbound deploy notifications: signed JSON webhooks and messaging apps
+//! (Slack, Microsoft Teams, Discord, Google Chat and Telegram).
 //!
 //! Delivery is best-effort: timeouts and HTTP errors are logged at `warn` level
 //! and never fail a deploy.
@@ -42,6 +43,10 @@ impl Notifier for NoopNotifier {
 enum DestinationKind {
     Webhook { secret: Option<Vec<u8>> },
     Slack,
+    Teams,
+    Discord,
+    GoogleChat,
+    Telegram { chat_id: String },
 }
 
 struct Destination {
@@ -58,7 +63,7 @@ impl Destination {
     }
 }
 
-/// Production HTTP notifier supporting signed JSON webhooks and Slack Incoming Webhooks.
+/// Production HTTP notifier for signed JSON webhooks and messaging-app webhooks.
 pub struct HttpNotifier {
     client: reqwest::Client,
     destinations: Vec<Destination>,
@@ -87,47 +92,56 @@ impl HttpNotifier {
 
         let mut destinations = Vec::with_capacity(configs.len());
         for cfg in configs {
-            match cfg {
+            let (url, kind) = match cfg {
                 Notification::Webhook {
-                    url,
-                    secret_env,
-                    events,
-                    projects,
+                    url, secret_env, ..
                 } => {
                     let secret = match secret_env {
-                        Some(var) => {
-                            let val = env_lookup(var).ok_or_else(|| {
-                                format!("webhook secret environment variable {var:?} is not set")
-                            })?;
-                            if val.is_empty() {
-                                return Err(format!(
-                                    "webhook secret environment variable {var:?} is empty"
-                                ));
-                            }
-                            Some(val.into_bytes())
-                        }
+                        Some(var) => Some(read_secret_env(&mut env_lookup, var, "webhook secret")?),
                         None => None,
                     };
-                    destinations.push(Destination {
-                        url: url.clone(),
-                        kind: DestinationKind::Webhook { secret },
-                        events: events.clone(),
-                        projects: projects.iter().map(|n| n.as_str().to_owned()).collect(),
-                    });
+                    (url.clone(), DestinationKind::Webhook { secret })
                 }
-                Notification::Slack {
-                    url,
-                    events,
-                    projects,
+                Notification::Slack { url, .. } => (url.clone(), DestinationKind::Slack),
+                Notification::Teams { url, .. } => (url.clone(), DestinationKind::Teams),
+                Notification::Discord { url, .. } => (url.clone(), DestinationKind::Discord),
+                Notification::GoogleChat { url, .. } => (url.clone(), DestinationKind::GoogleChat),
+                Notification::Telegram {
+                    bot_token_env,
+                    chat_id,
+                    api_base,
+                    ..
                 } => {
-                    destinations.push(Destination {
-                        url: url.clone(),
-                        kind: DestinationKind::Slack,
-                        events: events.clone(),
-                        projects: projects.iter().map(|n| n.as_str().to_owned()).collect(),
-                    });
+                    let token =
+                        read_secret_env(&mut env_lookup, bot_token_env, "Telegram bot token")?;
+                    let token = String::from_utf8(token)
+                        .map_err(|_| "Telegram bot token is not valid UTF-8".to_owned())?;
+                    if !token
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-'))
+                    {
+                        return Err(format!(
+                            "Telegram bot token in {bot_token_env:?} has unexpected characters"
+                        ));
+                    }
+                    (
+                        format!("{api_base}/bot{token}/sendMessage"),
+                        DestinationKind::Telegram {
+                            chat_id: chat_id.clone(),
+                        },
+                    )
                 }
-            }
+            };
+            destinations.push(Destination {
+                url,
+                kind,
+                events: cfg.events().to_vec(),
+                projects: cfg
+                    .projects()
+                    .iter()
+                    .map(|n| n.as_str().to_owned())
+                    .collect(),
+            });
         }
 
         Ok(Self {
@@ -163,18 +177,43 @@ impl HttpNotifier {
                 }
                 bytes
             }
-            DestinationKind::Slack => {
-                let text = format_slack_message(event);
-                serde_json::to_vec(&json!({ "text": text }))
-                    .map_err(|e| format!("cannot serialize Slack payload: {e}"))?
+            DestinationKind::Slack | DestinationKind::GoogleChat => {
+                to_json(&json!({ "text": format_markdown_message(event) }))?
             }
+            DestinationKind::Teams => to_json(&json!({
+                "type": "message",
+                "attachments": [{
+                    "contentType": "application/vnd.microsoft.card.adaptive",
+                    "content": {
+                        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                        "type": "AdaptiveCard",
+                        "version": "1.4",
+                        "body": [{
+                            "type": "TextBlock",
+                            "text": format_plain_message(event),
+                            "wrap": true
+                        }]
+                    }
+                }]
+            }))?,
+            DestinationKind::Discord => to_json(&json!({
+                "content": truncate_chars(&format_plain_message(event), 2000),
+                "allowed_mentions": { "parse": [] }
+            }))?,
+            DestinationKind::Telegram { chat_id } => to_json(&json!({
+                "chat_id": chat_id,
+                "text": truncate_chars(&format_plain_message(event), 4096),
+                "disable_web_page_preview": true
+            }))?,
         };
 
+        // Messaging webhook URLs embed their credential (and Telegram's carries the
+        // bot token), so errors are reported without the URL.
         let res = req
             .body(body)
             .send()
             .await
-            .map_err(|e| format!("HTTP request failed: {e}"))?;
+            .map_err(|e| format!("HTTP request failed: {}", e.without_url()))?;
         if !res.status().is_success() {
             return Err(format!("endpoint returned HTTP {}", res.status()));
         }
@@ -200,9 +239,31 @@ impl Notifier for HttpNotifier {
     }
 }
 
-fn format_slack_message(event: &DeployEvent<'_>) -> String {
-    let status = event.event.as_str();
-    let digest_part = event
+fn read_secret_env<F>(env_lookup: &mut F, var: &str, what: &str) -> Result<Vec<u8>, String>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let val =
+        env_lookup(var).ok_or_else(|| format!("{what} environment variable {var:?} is not set"))?;
+    if val.is_empty() {
+        return Err(format!("{what} environment variable {var:?} is empty"));
+    }
+    Ok(val.into_bytes())
+}
+
+fn to_json(value: &serde_json::Value) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(value).map_err(|e| format!("cannot serialize notification payload: {e}"))
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((idx, _)) => text[..idx].to_owned(),
+        None => text.to_owned(),
+    }
+}
+
+fn short_digest(event: &DeployEvent<'_>) -> String {
+    event
         .digest
         .map(|d| {
             let short = d
@@ -211,7 +272,31 @@ fn format_slack_message(event: &DeployEvent<'_>) -> String {
                 .unwrap_or_else(|| d.to_owned());
             format!(" ({short})")
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// Plain-text message for apps whose markup differs (Teams, Discord, Telegram).
+fn format_plain_message(event: &DeployEvent<'_>) -> String {
+    let base = format!(
+        "deployer: {}/{} {}{} — {} (deploy #{}, by {})",
+        event.project,
+        event.environment,
+        event.version,
+        short_digest(event),
+        event.event.as_str(),
+        event.deploy_id,
+        event.actor
+    );
+    match event.error {
+        Some(err) => format!("{base}\n{err}"),
+        None => base,
+    }
+}
+
+/// Slack / Google Chat message (`*bold*`, `` `code` ``).
+fn format_markdown_message(event: &DeployEvent<'_>) -> String {
+    let status = event.event.as_str();
+    let digest_part = short_digest(event);
     let base = format!(
         "deployer: `{}/{}` `{}`{} — *{}* (deploy #{}, by `{}`)",
         event.project,
@@ -259,7 +344,14 @@ pub fn hmac_sha256_hex(key: &[u8], data: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::hmac_sha256_hex;
+    use super::{hmac_sha256_hex, truncate_chars};
+
+    #[test]
+    fn truncate_chars_respects_char_boundaries() {
+        assert_eq!(truncate_chars("héllo", 2), "hé");
+        assert_eq!(truncate_chars("hi", 10), "hi");
+        assert_eq!(truncate_chars("—x", 1), "—");
+    }
 
     #[test]
     fn hmac_sha256_matches_rfc_4231_vector() {

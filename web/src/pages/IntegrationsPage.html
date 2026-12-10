@@ -6,12 +6,24 @@
   const PROVIDERS = {
     github: { name: "GitHub", desc: "Private GitHub App: repository list and push, release and deployment triggers." },
     gitlab: { name: "GitLab", desc: "gitlab.com or self-hosted, through OAuth or an access token." },
-    slack: { name: "Slack", desc: "Post deploy results to an incoming webhook." },
+    messaging: { name: "Messaging", desc: "Post deploy results to Slack, Teams, Discord, Google Chat or Telegram." },
     webhook: { name: "Signed webhook", desc: "Send deploy events as JSON, optionally HMAC-signed." },
     registry: { name: "Container registry", desc: "Pull credentials for private OCI images." },
     inbound: { name: "Inbound webhook", desc: "HMAC-signed endpoint that triggers a deploy." },
   };
   const PROVIDER_LIST = Object.entries(PROVIDERS).map(([id, p]) => ({ id, ...p }));
+
+  // Apps grouped under "Messaging". `kind` is what the server stores.
+  const MESSAGING_APPS = {
+    slack: { name: "Slack", urlLabel: "Incoming webhook URL", placeholder: "https://hooks.slack.com/services/…", sample: "ops-slack", help: "Slack: Apps → Incoming Webhooks → Add to Slack, then pick the channel." },
+    teams: { name: "Microsoft Teams", urlLabel: "Workflows webhook URL", placeholder: "https://….logic.azure.com/workflows/…", sample: "ops-teams", help: "Teams: channel ⋯ → Workflows → \"Post to a channel when a webhook request is received\"." },
+    discord: { name: "Discord", urlLabel: "Channel webhook URL", placeholder: "https://discord.com/api/webhooks/…", sample: "ops-discord", help: "Discord: Channel settings → Integrations → Webhooks → New webhook." },
+    google_chat: { name: "Google Chat", urlLabel: "Space webhook URL", placeholder: "https://chat.googleapis.com/v1/spaces/…", sample: "ops-chat", help: "Google Chat: space name → Apps & integrations → Webhooks." },
+    telegram: { name: "Telegram", sample: "ops-telegram", help: "Create a bot with @BotFather, add it to the group or channel, and use its chat ID." },
+    whatsapp: { name: "WhatsApp", soon: true },
+  };
+  const MESSAGING_LIST = Object.entries(MESSAGING_APPS).map(([id, a]) => ({ id, ...a }));
+  const appName = (kind) => (MESSAGING_APPS[kind] ? MESSAGING_APPS[kind].name : "Webhook");
 
   let busy = false;
 
@@ -54,6 +66,8 @@
   let nName = "";
   let nUrl = "";
   let nSecret = "";
+  let nApp = "slack";
+  let nChatId = "";
 
   // Registries
   let registries = [];
@@ -288,9 +302,11 @@
         ...notifications,
         {
           name: nName.trim(),
-          kind: provider === "slack" ? "slack" : "webhook",
-          url: nUrl.trim(),
-          secret: provider === "slack" ? null : nSecret.trim() || null,
+          kind: provider === "webhook" ? "webhook" : nApp,
+          url: nApp === "telegram" && provider !== "webhook" ? "" : nUrl.trim(),
+          // HMAC secret for webhooks, bot token for Telegram.
+          secret: provider === "webhook" || nApp === "telegram" ? nSecret.trim() || null : null,
+          chat_id: provider !== "webhook" && nApp === "telegram" ? nChatId.trim() : null,
           events: ["succeeded", "failed"],
         },
       ];
@@ -301,6 +317,7 @@
       nName = "";
       nUrl = "";
       nSecret = "";
+      nChatId = "";
       await load();
       return true;
     } catch (e) {
@@ -434,6 +451,8 @@
     nName = "";
     nUrl = "";
     nSecret = "";
+    nApp = "slack";
+    nChatId = "";
     rHost = "ghcr.io";
     rUser = "";
     rPass = "";
@@ -499,7 +518,7 @@
     } else if (provider === "gitlab") {
       if (glAuthMode === "oauth") return connectGitlabOAuth();
       outcome = await saveGitlab();
-    } else if (provider === "slack" || provider === "webhook") {
+    } else if (provider === "messaging" || provider === "webhook") {
       outcome = await addNotification();
     } else if (provider === "registry") {
       outcome = await addRegistry();
@@ -539,7 +558,7 @@
     ...ghApps.map((g) => ({ key: `gh-${g.app_id}`, kind: "github", ref: g })),
     ...glConnections.map((gl) => ({ key: `gl-${gl.id}`, kind: "gitlab", ref: gl })),
     ...glOAuthApps.map((oa) => ({ key: `gloa-${oa.base_url}`, kind: "gitlab-oauth", ref: oa })),
-    ...notifications.map((n, idx) => ({ key: `n-${idx}`, kind: n.kind === "slack" ? "slack" : "webhook", ref: n, idx })),
+    ...notifications.map((n, idx) => ({ key: `n-${idx}`, kind: n.kind === "webhook" ? "webhook" : "messaging", ref: n, idx })),
     ...registries.map((r) => ({ key: `r-${r.host}`, kind: "registry", ref: r })),
     ...webhooks.map((w) => ({ key: `w-${w.endpoint}`, kind: "inbound", ref: w })),
   ];
@@ -570,7 +589,7 @@
   <div class="card">
     <ul class="entity-list" :if="connections.length > 0">
       <li class="entity-item" :each="c in connections">
-        <EntityIcon :kind="c.kind === 'gitlab-oauth' ? 'gitlab' : c.kind" />
+        <EntityIcon :kind="c.kind === 'gitlab-oauth' ? 'gitlab' : (c.kind === 'messaging' ? c.ref.kind : c.kind)" />
 
         <div class="entity-meta" :if="c.kind === 'github'">
           <div class="entity-title">
@@ -600,13 +619,14 @@
           </div>
           <div class="entity-sub">{{ c.ref.base_url }} · application {{ c.ref.client_id }} · connects more accounts in one click</div>
         </div>
-        <div class="entity-meta" :elseif="c.kind === 'slack' || c.kind === 'webhook'">
+        <div class="entity-meta" :elseif="c.kind === 'messaging' || c.kind === 'webhook'">
           <div class="entity-title">
             <strong>{{ c.ref.name }}</strong>
-            <span class="badge admin">{{ c.kind === "slack" ? "Slack" : "Webhook" }}</span>
-            <span class="badge ok" :if="c.ref.has_secret">Signed</span>
+            <span class="badge admin">{{ appName(c.ref.kind) }}</span>
+            <span class="badge ok" :if="c.kind === 'webhook' && c.ref.has_secret">Signed</span>
           </div>
-          <div class="entity-sub">Notifications · {{ c.ref.url }}</div>
+          <div class="entity-sub" :if="c.ref.kind === 'telegram'">Notifications · chat {{ c.ref.chat_id }}</div>
+          <div class="entity-sub" :else>Notifications · {{ c.ref.url }}</div>
         </div>
         <div class="entity-meta" :elseif="c.kind === 'registry'">
           <div class="entity-title">
@@ -637,7 +657,7 @@
           <button type="button" class="btn secondary sm" :disabled="busy" @click="connectGitlabOAuthQuick(c.ref.base_url)">Connect account →</button>
           <button type="button" class="btn danger sm" :disabled="busy" @click="deleteGitlabOAuthApp(c.ref.base_url)">Remove</button>
         </div>
-        <div class="row-actions" :elseif="c.kind === 'slack' || c.kind === 'webhook'">
+        <div class="row-actions" :elseif="c.kind === 'messaging' || c.kind === 'webhook'">
           <button type="button" class="btn danger sm" @click="removeNotification(c.idx)">Remove</button>
         </div>
         <div class="row-actions" :elseif="c.kind === 'registry'">
@@ -812,15 +832,46 @@
         </div>
 
         <!-- Notifications -->
-        <div :elseif="provider === 'slack' || provider === 'webhook'">
-          <label for="n-name">Channel name</label>
-          <input id="n-name" type="text" required :placeholder="provider === 'slack' ? 'ops-slack' : 'status-page'" :value="nName" @input="nName = $event.target.value" />
-          <label for="n-url">{{ provider === "slack" ? "Incoming webhook URL" : "Endpoint URL" }}</label>
-          <input id="n-url" type="url" required :placeholder="provider === 'slack' ? 'https://hooks.slack.com/services/…' : 'https://example.com/deploy-events'" :value="nUrl" @input="nUrl = $event.target.value" />
-          <div :if="provider === 'webhook'">
-            <label for="n-sec">HMAC secret (optional)</label>
-            <input id="n-sec" type="password" :value="nSecret" @input="nSecret = $event.target.value" />
+        <div :elseif="provider === 'messaging'">
+          <div class="app-picks" role="group" aria-label="Messaging app">
+            <button
+              type="button"
+              class="app-pick"
+              :each="a in MESSAGING_LIST"
+              :aria-pressed="nApp === a.id ? 'true' : 'false'"
+              :disabled="a.soon"
+              @click="nApp = a.id"
+            >
+              <EntityIcon :kind="a.id" />
+              <span class="app-pick-name">{{ a.name }}</span>
+              <span class="badge muted" :if="a.soon">Soon</span>
+            </button>
           </div>
+          <label for="n-name">Channel name</label>
+          <input id="n-name" type="text" required :placeholder="MESSAGING_APPS[nApp].sample" :value="nName" @input="nName = $event.target.value" />
+          <div :if="nApp === 'telegram'">
+            <label for="n-token">Bot token</label>
+            <input id="n-token" type="password" required autocomplete="off" placeholder="123456789:AA…" :value="nSecret" @input="nSecret = $event.target.value" />
+            <label for="n-chat">Chat ID</label>
+            <input id="n-chat" type="text" required pattern="-?[0-9]{1,20}|@[A-Za-z0-9_]{5,32}" placeholder="-1001234567890 or @channel" :value="nChatId" @input="nChatId = $event.target.value" />
+          </div>
+          <div :else>
+            <label for="n-url">{{ MESSAGING_APPS[nApp].urlLabel }}</label>
+            <input id="n-url" type="url" required :placeholder="MESSAGING_APPS[nApp].placeholder" :value="nUrl" @input="nUrl = $event.target.value" />
+          </div>
+          <ul class="wizard-notes">
+            <li>{{ MESSAGING_APPS[nApp].help }}</li>
+            <li>Sent when a deploy succeeds or fails.</li>
+          </ul>
+        </div>
+
+        <div :elseif="provider === 'webhook'">
+          <label for="n-name">Channel name</label>
+          <input id="n-name" type="text" required placeholder="status-page" :value="nName" @input="nName = $event.target.value" />
+          <label for="n-url">Endpoint URL</label>
+          <input id="n-url" type="url" required placeholder="https://example.com/deploy-events" :value="nUrl" @input="nUrl = $event.target.value" />
+          <label for="n-sec">HMAC secret (optional)</label>
+          <input id="n-sec" type="password" :value="nSecret" @input="nSecret = $event.target.value" />
           <ul class="wizard-notes">
             <li>Sent when a deploy succeeds or fails.</li>
           </ul>
@@ -887,11 +938,18 @@
           <div :if="glAuthMode === 'oauth'"><dt>Application ID</dt><dd class="mono">{{ glClientId }}</dd></div>
           <div :else><dt>Webhook secret</dt><dd>{{ glSecret ? "Provided" : "Generated on save" }}</dd></div>
         </dl>
-        <dl class="review-list" :elseif="provider === 'slack' || provider === 'webhook'">
+        <dl class="review-list" :elseif="provider === 'messaging'">
+          <div><dt>App</dt><dd>{{ MESSAGING_APPS[nApp].name }}</dd></div>
+          <div><dt>Name</dt><dd class="mono">{{ nName }}</dd></div>
+          <div :if="nApp === 'telegram'"><dt>Chat</dt><dd class="mono">{{ nChatId }}</dd></div>
+          <div :if="nApp === 'telegram'"><dt>Bot token</dt><dd>Provided</dd></div>
+          <div :if="nApp !== 'telegram'"><dt>URL</dt><dd class="mono break-all">{{ nUrl }}</dd></div>
+        </dl>
+        <dl class="review-list" :elseif="provider === 'webhook'">
           <div><dt>Provider</dt><dd>{{ PROVIDERS[provider].name }}</dd></div>
           <div><dt>Name</dt><dd class="mono">{{ nName }}</dd></div>
           <div><dt>URL</dt><dd class="mono break-all">{{ nUrl }}</dd></div>
-          <div :if="provider === 'webhook'"><dt>Signature</dt><dd>{{ nSecret ? "HMAC-signed" : "Unsigned" }}</dd></div>
+          <div><dt>Signature</dt><dd>{{ nSecret ? "HMAC-signed" : "Unsigned" }}</dd></div>
         </dl>
         <dl class="review-list" :elseif="provider === 'registry'">
           <div><dt>Host</dt><dd class="mono">{{ rHost }}</dd></div>

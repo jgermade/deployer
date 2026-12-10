@@ -2757,6 +2757,81 @@ async fn projects_list_includes_yaml_source_of_config_file() {
 }
 
 #[tokio::test]
+async fn messaging_notifications_validate_and_keep_secrets_on_resave() {
+    let h = start_admin(0).await;
+    let (cookie, csrf) = login_with_otp(&h, "ops@example.com").await;
+    let post = |body: Value| {
+        let cookie = cookie.clone();
+        let csrf = csrf.clone();
+        let http = h.http.clone();
+        let url = format!("{}/api/admin/integrations/notifications", h.base);
+        async move {
+            http.post(url)
+                .header(reqwest::header::COOKIE, cookie)
+                .header("x-csrf-token", csrf)
+                .json(&body)
+                .send()
+                .await
+                .expect("post notifications")
+                .status()
+        }
+    };
+    let list = || async {
+        h.http
+            .get(format!("{}/api/admin/integrations", h.base))
+            .header(reqwest::header::COOKIE, &cookie)
+            .send()
+            .await
+            .expect("list integrations")
+            .json::<Value>()
+            .await
+            .expect("integrations json")["notifications"]
+            .clone()
+    };
+
+    // Unknown kinds, Telegram without a token or with a bad chat are refused.
+    for bad in [
+        json!({ "name": "x", "kind": "whatsapp", "url": "https://example.com" }),
+        json!({ "name": "x", "kind": "telegram", "chat_id": "-100123" }),
+        json!({ "name": "x", "kind": "telegram", "secret": "1:abc", "chat_id": "my chat" }),
+        json!({ "name": "x", "kind": "teams", "url": "ftp://example.com" }),
+    ] {
+        assert_eq!(
+            post(json!({ "notifications": [bad] })).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    let first = json!({ "notifications": [
+        { "name": "ops-teams", "kind": "teams", "url": "https://example.logic.azure.com/wf" },
+        { "name": "ops-tg", "kind": "telegram", "secret": "123:abc", "chat_id": "-100123" },
+        { "name": "hook", "kind": "webhook", "url": "https://example.com/h", "secret": "s3cret" },
+    ]});
+    assert_eq!(post(first).await, StatusCode::OK);
+    let saved = list().await;
+    assert_eq!(saved.as_array().map(Vec::len), Some(3));
+    assert_eq!(saved[1]["chat_id"], "-100123");
+    assert_eq!(saved[1]["has_secret"], true);
+    assert!(
+        saved[1].get("secret").is_none(),
+        "secrets are never returned"
+    );
+
+    // The UI re-posts what it listed (no secrets) plus a new channel.
+    let mut again: Vec<Value> = saved.as_array().expect("array").clone();
+    again.push(json!({ "name": "ops-discord", "kind": "discord", "url": "https://discord.com/api/webhooks/1/x" }));
+    assert_eq!(
+        post(json!({ "notifications": again })).await,
+        StatusCode::OK
+    );
+    let saved = list().await;
+    assert_eq!(saved.as_array().map(Vec::len), Some(4));
+    assert_eq!(saved[1]["has_secret"], true, "Telegram token kept");
+    assert_eq!(saved[2]["has_secret"], true, "webhook secret kept");
+    assert_eq!(saved[3]["kind"], "discord");
+}
+
+#[tokio::test]
 async fn spa_favicon_is_served_and_allowed_by_csp() {
     let h = start_admin(0).await;
 

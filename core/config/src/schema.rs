@@ -31,7 +31,7 @@ pub struct Config {
     /// Optional GitHub App configuration for reporting GitHub Deployments statuses.
     #[serde(default)]
     pub github: Option<GitHubAppConfig>,
-    /// Optional outbound notification destinations (webhooks / Slack).
+    /// Optional outbound notification destinations (webhooks and messaging apps).
     #[serde(default)]
     pub notifications: Vec<Notification>,
     /// Optional credentials for private OCI registries, keyed by registry `host[:port]`.
@@ -99,6 +99,76 @@ pub enum Notification {
         #[serde(default)]
         projects: Vec<Name>,
     },
+    /// Microsoft Teams incoming webhook created with Workflows (Adaptive Card message).
+    Teams {
+        url: String,
+        #[serde(default = "default_notification_events")]
+        events: Vec<NotificationEvent>,
+        #[serde(default)]
+        projects: Vec<Name>,
+    },
+    /// Discord channel webhook (`{"content": "..."}`, mentions disabled).
+    Discord {
+        url: String,
+        #[serde(default = "default_notification_events")]
+        events: Vec<NotificationEvent>,
+        #[serde(default)]
+        projects: Vec<Name>,
+    },
+    /// Google Chat space incoming webhook (`{"text": "..."}`).
+    GoogleChat {
+        url: String,
+        #[serde(default = "default_notification_events")]
+        events: Vec<NotificationEvent>,
+        #[serde(default)]
+        projects: Vec<Name>,
+    },
+    /// Telegram Bot API `sendMessage`. The bot token is read from `bot_token_env`.
+    Telegram {
+        bot_token_env: String,
+        /// Numeric chat ID (e.g. `-1001234567890`) or public channel `@username`.
+        chat_id: String,
+        /// Bot API base URL (defaults to `https://api.telegram.org`).
+        #[serde(default = "default_telegram_api_base")]
+        api_base: String,
+        #[serde(default = "default_notification_events")]
+        events: Vec<NotificationEvent>,
+        #[serde(default)]
+        projects: Vec<Name>,
+    },
+}
+
+/// Default Telegram Bot API base URL.
+pub const DEFAULT_TELEGRAM_API_BASE: &str = "https://api.telegram.org";
+
+fn default_telegram_api_base() -> String {
+    DEFAULT_TELEGRAM_API_BASE.to_owned()
+}
+
+impl Notification {
+    /// Events this destination is subscribed to.
+    pub fn events(&self) -> &[NotificationEvent] {
+        match self {
+            Self::Webhook { events, .. }
+            | Self::Slack { events, .. }
+            | Self::Teams { events, .. }
+            | Self::Discord { events, .. }
+            | Self::GoogleChat { events, .. }
+            | Self::Telegram { events, .. } => events,
+        }
+    }
+
+    /// Projects this destination is limited to (empty means all projects).
+    pub fn projects(&self) -> &[Name] {
+        match self {
+            Self::Webhook { projects, .. }
+            | Self::Slack { projects, .. }
+            | Self::Teams { projects, .. }
+            | Self::Discord { projects, .. }
+            | Self::GoogleChat { projects, .. }
+            | Self::Telegram { projects, .. } => projects,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

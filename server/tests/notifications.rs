@@ -302,3 +302,141 @@ projects:
     }
     assert_eq!(status, Some(deployer_store::Status::Succeeded));
 }
+
+type Captured = Arc<Mutex<Vec<(String, Value)>>>;
+
+async fn capture(
+    State(seen): State<Captured>,
+    uri: axum::http::Uri,
+    Json(body): Json<Value>,
+) -> StatusCode {
+    seen.lock()
+        .expect("lock")
+        .push((uri.path().to_owned(), body));
+    StatusCode::OK
+}
+
+#[tokio::test]
+async fn messaging_apps_receive_their_own_payload_shapes() {
+    use deployer::{DeployEvent, Notifier};
+    use deployer_config::NotificationEvent;
+
+    let seen: Captured = Arc::default();
+    let app = Router::new()
+        .fallback(post(capture))
+        .with_state(Arc::clone(&seen));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let yaml = format!(
+        r#"
+server:
+  listen: 127.0.0.1:0
+  database: /unused.db
+  cosign_binary: /usr/local/bin/cosign
+notifications:
+  - type: teams
+    url: {base}/teams
+  - type: discord
+    url: {base}/discord
+  - type: google_chat
+    url: {base}/chat
+  - type: telegram
+    bot_token_env: TEST_TELEGRAM_TOKEN
+    chat_id: '-100123'
+    api_base: {base}
+    events: [failed]
+issuers:
+  github:
+    url: https://token.actions.githubusercontent.com
+projects:
+  app:
+    artifact:
+      image: ghcr.io/owner/app
+      version_pattern: '^v\d+\.\d+\.\d+$'
+      cosign:
+        identity: https://github.com/owner/app/.github/workflows/build.yml@refs/heads/main
+        issuer: https://token.actions.githubusercontent.com
+    environments:
+      production:
+        allow:
+          - issuer: github
+            audience: https://deploy.example.com
+            claims:
+              sub: repo:owner/app:environment:production
+        target:
+          type: script
+          command: [/usr/local/bin/deploy, production]
+"#
+    );
+    let config = Config::from_yaml(&yaml).expect("config");
+
+    // A missing bot token is a startup error, not a silent drop.
+    assert!(HttpNotifier::from_config_with_env(&config.notifications, |_| None).is_err());
+
+    let notifier = HttpNotifier::from_config_with_env(&config.notifications, |name| {
+        (name == "TEST_TELEGRAM_TOKEN").then(|| "123:test-token".to_owned())
+    })
+    .expect("notifier");
+
+    let event = DeployEvent {
+        deploy_id: 7,
+        project: "app",
+        environment: "production",
+        version: "v1.2.3",
+        digest: Some("sha256:0123456789abcdef0123"),
+        event: NotificationEvent::Failed,
+        actor: "@everyone",
+        error: Some("boom"),
+    };
+    notifier.notify(&event).await;
+    // Telegram only listens to `failed`; a success reaches the other three.
+    notifier
+        .notify(&DeployEvent {
+            event: NotificationEvent::Succeeded,
+            error: None,
+            ..event.clone()
+        })
+        .await;
+
+    let seen = seen.lock().expect("lock").clone();
+    let by_path = |p: &str| -> Vec<Value> {
+        seen.iter()
+            .filter(|(path, _)| path == p)
+            .map(|(_, b)| b.clone())
+            .collect()
+    };
+
+    let teams = by_path("/teams");
+    assert_eq!(teams.len(), 2);
+    let card = &teams[0]["attachments"][0];
+    assert_eq!(
+        card["contentType"],
+        "application/vnd.microsoft.card.adaptive"
+    );
+    let text = card["content"]["body"][0]["text"].as_str().expect("text");
+    assert!(text.contains("app/production v1.2.3"), "{text}");
+    assert!(text.contains("failed") && text.contains("boom"), "{text}");
+
+    let discord = by_path("/discord");
+    assert_eq!(discord.len(), 2);
+    assert!(
+        discord[0]["content"]
+            .as_str()
+            .expect("content")
+            .contains("#7")
+    );
+    assert_eq!(discord[0]["allowed_mentions"]["parse"], json!([]));
+
+    let chat = by_path("/chat");
+    assert_eq!(chat.len(), 2);
+    assert!(chat[0]["text"].as_str().expect("text").contains("*failed*"));
+
+    let telegram = by_path("/bot123:test-token/sendMessage");
+    assert_eq!(telegram.len(), 1, "only the failed event");
+    assert_eq!(telegram[0]["chat_id"], "-100123");
+    assert!(telegram[0]["text"].as_str().expect("text").contains("boom"));
+}

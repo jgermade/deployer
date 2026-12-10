@@ -3161,14 +3161,16 @@ dialog.modal-dialog[open]::backdrop {
 }
 
 /* --- Confirm dialog ------------------------------------------------------ */
+/* fit-content, not auto: with inset 0 and a fixed top margin, an auto height
+   stretches the dialog down to the bottom of the viewport. */
 dialog.modal-dialog.confirm-dialog {
-  height: auto;
+  height: fit-content;
 }
 
 @media (min-width: 640px) {
   dialog.modal-dialog.confirm-dialog {
     max-width: 440px;
-    height: auto;
+    height: fit-content;
     margin-top: 18vh;
   }
 }
@@ -3674,6 +3676,75 @@ dialog.modal-dialog.confirm-dialog {
   box-shadow: 0 0 0 1px var(--brand);
 }
 
+/* --- Messaging app picker (integration wizard) ---------------------------- */
+.app-picks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+
+@media (min-width: 640px) {
+  .app-picks {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.app-pick {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 52px;
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+
+.app-pick .entity-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+}
+
+.app-pick .entity-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.app-pick-name {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.app-pick .badge {
+  min-height: 0;
+  padding: 0.05rem 0.45rem;
+  font-size: 0.75rem;
+}
+
+.app-pick:hover:not(:disabled) {
+  border-color: #ffc9a8;
+}
+
+.app-pick[aria-pressed="true"] {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px rgba(255, 90, 31, 0.14);
+}
+
+.app-pick:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
 /* ==========================================================================
    STYLEGUIDE
    ========================================================================== */
@@ -4100,6 +4171,12 @@ c79-entity-icon {
 .entity-icon.gitlab { background: #fdeee9; color: #d93f1e; }
 .entity-icon.slack { background: #f6eef7; color: #611f69; }
 .entity-icon.registry { background: #eaf1ff; color: #2f62d9; }
+.entity-icon.messaging { background: #f3effc; color: #6d3fd1; }
+.entity-icon.teams { background: #eeefff; color: #5059c9; }
+.entity-icon.discord { background: #eef0fe; color: #4752c4; }
+.entity-icon.google_chat { background: #e8f5ec; color: #137333; }
+.entity-icon.telegram { background: #e6f4fb; color: #1b7fb3; }
+.entity-icon.whatsapp { background: #e7f7ee; color: #128c4b; }
 .entity-icon.ssh,
 .entity-icon.script,
 .entity-icon.yaml { background: #eef0f3; color: #1f2a44; }

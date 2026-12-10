@@ -495,6 +495,29 @@ fn invalid_notifications_are_rejected() {
 }
 
 #[test]
+fn messaging_notifications_parse_and_validate() {
+    let yaml = format!(
+        "{BASE}\nnotifications:\n  - type: teams\n    url: https://example.logic.azure.com/workflows/1\n  - type: discord\n    url: https://discord.com/api/webhooks/1/x\n  - type: google_chat\n    url: https://chat.googleapis.com/v1/spaces/X/messages\n  - type: telegram\n    bot_token_env: DEPLOYER_TELEGRAM_TOKEN\n    chat_id: '-1001234567890'\n  - type: telegram\n    bot_token_env: DEPLOYER_TELEGRAM_TOKEN\n    chat_id: '@deploys_channel'\n"
+    );
+    let config = Config::from_yaml(&yaml).expect("valid messaging notifications");
+    assert_eq!(config.notifications.len(), 5);
+
+    let yaml = format!(
+        "{BASE}\nnotifications:\n  - type: teams\n    url: http://example.com/x\n  - type: telegram\n    bot_token_env: 1BAD\n    chat_id: my chat\n    api_base: https://api.telegram.org/\n    events: []\n"
+    );
+    assert_eq!(
+        invalid_paths(&yaml),
+        [
+            "notifications[0].url",
+            "notifications[1].bot_token_env",
+            "notifications[1].chat_id",
+            "notifications[1].api_base",
+            "notifications[1].events",
+        ]
+    );
+}
+
+#[test]
 fn valid_registries_parse() {
     let yaml = format!(
         "{BASE}\nregistries:\n  ghcr.io:\n    username: my-bot\n    password_env: DEPLOYER_GHCR_TOKEN\n  registry.local:5000:\n    username_env: REG_USER\n    password_env: REG_PASS\n"

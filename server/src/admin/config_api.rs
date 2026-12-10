@@ -830,13 +830,30 @@ struct PendingGithubManifestState {
     api_base: String,
 }
 
+/// Notification kinds the admin UI can store.
+const NOTIFICATION_KINDS: &[&str] = &[
+    "webhook",
+    "slack",
+    "teams",
+    "discord",
+    "google_chat",
+    "telegram",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredNotification {
     name: String,
-    kind: String, // "slack" | "webhook"
+    /// One of [`NOTIFICATION_KINDS`].
+    kind: String,
+    /// Webhook URL. Empty for Telegram, which posts to the Bot API.
+    #[serde(default)]
     url: String,
+    /// HMAC secret (webhook) or bot token (Telegram).
     #[serde(default)]
     secret: Option<String>,
+    /// Telegram chat ID or `@channel`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat_id: Option<String>,
     #[serde(default)]
     events: Vec<String>,
 }
@@ -929,6 +946,7 @@ async fn integrations_get<B: Backends>(
                 "name": n.name,
                 "kind": n.kind,
                 "url": n.url,
+                "chat_id": n.chat_id,
                 "events": n.events,
                 "has_secret": n.secret.as_deref().is_some_and(|v| !v.is_empty()),
             })
@@ -2476,7 +2494,7 @@ struct NotificationsBody {
 async fn integrations_notifications_post<B: Backends>(
     State(app): State<Arc<App<B>>>,
     headers: HeaderMap,
-    Json(body): Json<NotificationsBody>,
+    Json(mut body): Json<NotificationsBody>,
 ) -> Response {
     let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
         SessionAuth::Ok(a) => a,
@@ -2489,14 +2507,55 @@ async fn integrations_notifications_post<B: Backends>(
         return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
     }
 
+    // The list endpoint never returns secrets, so the UI re-posts existing
+    // channels without them: keep the stored secret of the same name and kind.
+    let stored = match app
+        .with_store(|s| s.get_admin_setting("notifications"))
+        .await
+    {
+        Ok(raw) => raw
+            .and_then(|s| serde_json::from_str::<Vec<StoredNotification>>(&s).ok())
+            .unwrap_or_default(),
+        Err(e) => {
+            tracing::error!(error = %e, "cannot load notifications");
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+        }
+    };
+    for n in &mut body.notifications {
+        if n.secret.as_deref().is_none_or(|v| v.is_empty())
+            && let Some(old) = stored.iter().find(|o| o.name == n.name && o.kind == n.kind)
+        {
+            n.secret.clone_from(&old.secret);
+        }
+    }
+
     for n in &body.notifications {
-        if n.name.trim().is_empty() || !matches!(n.kind.as_str(), "slack" | "webhook") {
+        if n.name.trim().is_empty() || !NOTIFICATION_KINDS.contains(&n.kind.as_str()) {
             return json_error(
                 StatusCode::BAD_REQUEST,
-                "Each notification needs a name and kind ('slack' or 'webhook').",
+                "Each notification needs a name and a known kind (webhook, slack, teams, discord, google_chat or telegram).",
             );
         }
-        if !(n.url.starts_with("https://") || n.url.starts_with("http://")) {
+        if n.kind == "telegram" {
+            let chat_ok = n.chat_id.as_deref().is_some_and(|c| {
+                let digits = c.strip_prefix('-').unwrap_or(c);
+                let numeric = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+                let channel = c.strip_prefix('@').is_some_and(|u| {
+                    (5..=32).contains(&u.len())
+                        && u.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                });
+                numeric || channel
+            });
+            if !chat_ok {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "Telegram needs a numeric chat ID or a public @channel.",
+                );
+            }
+            if n.secret.as_deref().is_none_or(|t| t.trim().is_empty()) {
+                return json_error(StatusCode::BAD_REQUEST, "Telegram needs a bot token.");
+            }
+        } else if !(n.url.starts_with("https://") || n.url.starts_with("http://")) {
             return json_error(
                 StatusCode::BAD_REQUEST,
                 "Notification URL must start with http:// or https://.",
