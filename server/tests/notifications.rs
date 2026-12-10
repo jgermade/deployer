@@ -440,3 +440,106 @@ projects:
     assert_eq!(telegram[0]["chat_id"], "-100123");
     assert!(telegram[0]["text"].as_str().expect("text").contains("boom"));
 }
+
+#[tokio::test]
+async fn channels_saved_in_the_admin_panel_are_delivered_after_reload() {
+    use deployer::{DeployEvent, Notifier};
+    use deployer_config::NotificationEvent;
+
+    let seen: Captured = Arc::default();
+    let receiver = Router::new()
+        .fallback(post(capture))
+        .with_state(Arc::clone(&seen));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    tokio::spawn(async move { axum::serve(listener, receiver).await });
+
+    // No YAML notifications at all: everything comes from the admin settings.
+    let yaml = r#"
+server:
+  listen: 127.0.0.1:0
+  database: /unused.db
+  cosign_binary: /usr/local/bin/cosign
+issuers:
+  github:
+    url: https://token.actions.githubusercontent.com
+projects:
+  app:
+    artifact:
+      image: ghcr.io/owner/app
+      version_pattern: '^v\d+\.\d+\.\d+$'
+      cosign:
+        identity: https://github.com/owner/app/.github/workflows/build.yml@refs/heads/main
+        issuer: https://token.actions.githubusercontent.com
+    environments:
+      production:
+        allow:
+          - issuer: github
+            audience: https://deploy.example.com
+            claims:
+              sub: repo:owner/app:environment:production
+        target:
+          type: script
+          command: [/usr/local/bin/deploy, production]
+"#;
+    let config = Config::from_yaml(yaml).expect("config");
+    let notifier = HttpNotifier::from_config(&config.notifications).expect("notifier");
+    let app = App::<NotifyBackends>::new(
+        config,
+        Fetcher,
+        FakeResolver,
+        FakeVerifier,
+        FakeRunner,
+        NoopMailer,
+        NoopReporter,
+        notifier,
+        Store::open_in_memory().expect("store"),
+    )
+    .expect("app");
+
+    let saved = json!([
+        { "name": "ops-discord", "kind": "discord", "url": format!("{base}/discord"), "events": ["failed"] },
+        { "name": "hook", "kind": "webhook", "url": format!("{base}/hook"), "secret": WEBHOOK_SECRET, "events": [] },
+        // Broken entries are skipped, not fatal.
+        { "name": "bad", "kind": "carrier-pigeon", "url": format!("{base}/x") },
+        { "name": "no-token", "kind": "telegram", "chat_id": "-1" },
+    ]);
+    app.store
+        .set_admin_setting("notifications", &saved.to_string(), 1)
+        .expect("save setting");
+
+    let event = DeployEvent {
+        deploy_id: 9,
+        project: "app",
+        environment: "production",
+        version: "v2.0.0",
+        digest: None,
+        event: NotificationEvent::Failed,
+        actor: "ops",
+        error: Some("boom"),
+    };
+
+    // Before loading, nothing is delivered.
+    app.notifier.notify(&event).await;
+    assert!(seen.lock().expect("lock").is_empty());
+
+    app.load_ui_notifications().await;
+    assert_eq!(app.notifier.ui_channel_count(), 2);
+    app.notifier.notify(&event).await;
+    app.notifier
+        .notify(&DeployEvent {
+            event: NotificationEvent::Succeeded,
+            error: None,
+            ..event.clone()
+        })
+        .await;
+
+    let seen = seen.lock().expect("lock").clone();
+    let discord: Vec<_> = seen.iter().filter(|(p, _)| p == "/discord").collect();
+    assert_eq!(discord.len(), 1, "discord only listens to failed");
+    let hooks: Vec<_> = seen.iter().filter(|(p, _)| p == "/hook").collect();
+    assert_eq!(hooks.len(), 2, "empty events default to succeeded + failed");
+    assert_eq!(hooks[0].1["deploy_id"], 9);
+}

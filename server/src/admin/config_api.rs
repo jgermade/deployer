@@ -840,6 +840,41 @@ const NOTIFICATION_KINDS: &[&str] = &[
     "telegram",
 ];
 
+/// Admin-panel channels as the notifier takes them. Empty `events` means the
+/// default (succeeded and failed); unknown event names are ignored.
+pub(crate) fn ui_channels_from_setting(raw: Option<&str>) -> Vec<crate::UiChannel> {
+    use deployer_config::NotificationEvent;
+    let stored: Vec<StoredNotification> = raw
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+    stored
+        .into_iter()
+        .map(|n| {
+            let mut events: Vec<NotificationEvent> = n
+                .events
+                .iter()
+                .filter_map(|e| match e.as_str() {
+                    "succeeded" => Some(NotificationEvent::Succeeded),
+                    "failed" => Some(NotificationEvent::Failed),
+                    "canceled" => Some(NotificationEvent::Canceled),
+                    _ => None,
+                })
+                .collect();
+            if events.is_empty() {
+                events = vec![NotificationEvent::Succeeded, NotificationEvent::Failed];
+            }
+            crate::UiChannel {
+                name: n.name,
+                kind: n.kind,
+                url: n.url,
+                secret: n.secret,
+                chat_id: n.chat_id,
+                events,
+            }
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredNotification {
     name: String,
@@ -2592,6 +2627,8 @@ async fn integrations_notifications_post<B: Backends>(
     )
     .await;
 
+    // Deliver to the new list right away, no restart needed.
+    app.load_ui_notifications().await;
     json_ok(json!({ "ok": true, "message": "Notification channels saved." }))
 }
 

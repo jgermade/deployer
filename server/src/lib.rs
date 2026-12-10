@@ -28,7 +28,7 @@ pub use github::{
     OptionalGitHubReporter,
 };
 pub use mailer::{Mailer, NoopMailer, OptionalSmtpMailer, SmtpMailer, SmtpSettings};
-pub use notify::{DeployEvent, HttpNotifier, NoopNotifier, Notifier, hmac_sha256_hex};
+pub use notify::{DeployEvent, HttpNotifier, NoopNotifier, Notifier, UiChannel, hmac_sha256_hex};
 pub use ratelimit::{RateLimiter, RateLimits};
 
 /// Serializes deploys to one project/environment.
@@ -302,6 +302,21 @@ impl<B: Backends> App<B> {
     pub fn with_github_webhook_secret(mut self, secret: Vec<u8>) -> Self {
         self.github_webhook_secret = Some(secret);
         self
+    }
+
+    /// Hands the notification channels saved in the admin panel to the notifier.
+    /// Called at startup and after every save; a read error keeps the current set.
+    pub async fn load_ui_notifications(&self) {
+        match self
+            .with_store(|s| s.get_admin_setting("notifications"))
+            .await
+        {
+            Ok(raw) => {
+                let channels = admin::ui_channels_from_setting(raw.as_deref());
+                self.notifier.set_ui_channels(&channels);
+            }
+            Err(e) => tracing::error!(error = %e, "cannot load notification channels"),
+        }
     }
 
     /// Records the configuration file and the YAML text of its projects. Call it after

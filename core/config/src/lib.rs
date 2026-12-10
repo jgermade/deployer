@@ -16,9 +16,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub use schema::{
-    AdminConfig, AdminRole, AllowRule, Artifact, Config, CosignIdentity, Environment,
-    GitHubAppConfig, GitHubDeploymentRule, Issuer, Notification, NotificationEvent, Project,
-    RegistryAuthConfig, ServerConfig, SmtpConfig, SmtpTls, Target,
+    AdminConfig, AdminRole, AllowRule, Artifact, Config, CosignIdentity, DEFAULT_TELEGRAM_API_BASE,
+    Environment, GitHubAppConfig, GitHubDeploymentRule, Issuer, Notification, NotificationEvent,
+    Project, RegistryAuthConfig, ServerConfig, SmtpConfig, SmtpTls, Target,
 };
 pub use source::project_sources;
 pub use types::{Name, VersionPattern};

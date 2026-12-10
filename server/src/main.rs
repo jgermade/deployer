@@ -195,6 +195,7 @@ async fn run(path: &Path) -> Result<(), String> {
         app = app.with_github_webhook_secret(secret);
     }
     app.load_config_source(path);
+    app.load_ui_notifications().await;
     let setup_token = app.setup_token();
     let app = Arc::new(app);
 

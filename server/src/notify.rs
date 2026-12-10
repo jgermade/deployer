@@ -5,9 +5,10 @@
 //! and never fail a deploy.
 
 use std::future::Future;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use deployer_config::{Notification, NotificationEvent};
+use deployer_config::{DEFAULT_TELEGRAM_API_BASE, Notification, NotificationEvent};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
@@ -30,6 +31,24 @@ pub struct DeployEvent<'a> {
 /// Sends deploy lifecycle notifications. Replaced with a fake in tests.
 pub trait Notifier: Send + Sync {
     fn notify(&self, event: &DeployEvent<'_>) -> impl Future<Output = ()> + Send;
+
+    /// Replaces the channels saved in the admin panel (delivered next to the YAML ones).
+    fn set_ui_channels(&self, _channels: &[UiChannel]) {}
+}
+
+/// A notification channel saved in the admin panel.
+#[derive(Debug, Clone)]
+pub struct UiChannel {
+    pub name: String,
+    /// `webhook`, `slack`, `teams`, `discord`, `google_chat` or `telegram`.
+    pub kind: String,
+    /// Webhook URL (unused for Telegram).
+    pub url: String,
+    /// HMAC secret (webhook) or bot token (Telegram).
+    pub secret: Option<String>,
+    /// Telegram chat ID or `@channel`.
+    pub chat_id: Option<String>,
+    pub events: Vec<NotificationEvent>,
 }
 
 /// No-op notifier for tests that do not exercise notifications.
@@ -67,6 +86,8 @@ impl Destination {
 pub struct HttpNotifier {
     client: reqwest::Client,
     destinations: Vec<Destination>,
+    /// Channels saved in the admin panel; swapped whole on every save.
+    ui: RwLock<Arc<Vec<Destination>>>,
 }
 
 impl HttpNotifier {
@@ -116,16 +137,9 @@ impl HttpNotifier {
                         read_secret_env(&mut env_lookup, bot_token_env, "Telegram bot token")?;
                     let token = String::from_utf8(token)
                         .map_err(|_| "Telegram bot token is not valid UTF-8".to_owned())?;
-                    if !token
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-'))
-                    {
-                        return Err(format!(
-                            "Telegram bot token in {bot_token_env:?} has unexpected characters"
-                        ));
-                    }
                     (
-                        format!("{api_base}/bot{token}/sendMessage"),
+                        telegram_url(api_base, &token)
+                            .map_err(|e| format!("{e} (from {bot_token_env:?})"))?,
                         DestinationKind::Telegram {
                             chat_id: chat_id.clone(),
                         },
@@ -147,6 +161,7 @@ impl HttpNotifier {
         Ok(Self {
             client,
             destinations,
+            ui: RwLock::default(),
         })
     }
 
@@ -223,7 +238,8 @@ impl HttpNotifier {
 
 impl Notifier for HttpNotifier {
     async fn notify(&self, event: &DeployEvent<'_>) {
-        for dest in &self.destinations {
+        let ui = Arc::clone(&self.ui.read().unwrap_or_else(|e| e.into_inner()));
+        for dest in self.destinations.iter().chain(ui.iter()) {
             if !dest.matches(event) {
                 continue;
             }
@@ -237,6 +253,75 @@ impl Notifier for HttpNotifier {
             }
         }
     }
+
+    fn set_ui_channels(&self, channels: &[UiChannel]) {
+        let mut next = Vec::with_capacity(channels.len());
+        for ch in channels {
+            match ui_destination(ch) {
+                Ok(d) => next.push(d),
+                // Only the channel name: never its URL or token.
+                Err(e) => {
+                    tracing::warn!(channel = %ch.name, error = %e, "skipping notification channel")
+                }
+            }
+        }
+        *self.ui.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(next);
+    }
+}
+
+impl HttpNotifier {
+    /// Number of admin-panel channels currently delivered to.
+    pub fn ui_channel_count(&self) -> usize {
+        self.ui.read().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
+/// Turns an admin-panel channel into a destination; `Err` says what is wrong.
+fn ui_destination(ch: &UiChannel) -> Result<Destination, String> {
+    let secret = ch.secret.as_deref().filter(|v| !v.is_empty());
+    let (url, kind) = match ch.kind.as_str() {
+        "webhook" => (
+            ch.url.clone(),
+            DestinationKind::Webhook {
+                secret: secret.map(|v| v.as_bytes().to_vec()),
+            },
+        ),
+        "slack" => (ch.url.clone(), DestinationKind::Slack),
+        "teams" => (ch.url.clone(), DestinationKind::Teams),
+        "discord" => (ch.url.clone(), DestinationKind::Discord),
+        "google_chat" => (ch.url.clone(), DestinationKind::GoogleChat),
+        "telegram" => {
+            let token = secret.ok_or("missing bot token")?;
+            let chat_id = ch.chat_id.clone().ok_or("missing chat ID")?;
+            (
+                telegram_url(DEFAULT_TELEGRAM_API_BASE, token)?,
+                DestinationKind::Telegram { chat_id },
+            )
+        }
+        other => return Err(format!("unknown kind {other:?}")),
+    };
+    if !matches!(kind, DestinationKind::Telegram { .. })
+        && !(url.starts_with("https://") || url.starts_with("http://"))
+    {
+        return Err("URL must start with http:// or https://".to_owned());
+    }
+    Ok(Destination {
+        url,
+        kind,
+        events: ch.events.clone(),
+        projects: Vec::new(),
+    })
+}
+
+fn telegram_url(api_base: &str, token: &str) -> Result<String, String> {
+    if token.is_empty()
+        || !token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-'))
+    {
+        return Err("Telegram bot token has unexpected characters".to_owned());
+    }
+    Ok(format!("{api_base}/bot{token}/sendMessage"))
 }
 
 fn read_secret_env<F>(env_lookup: &mut F, var: &str, what: &str) -> Result<Vec<u8>, String>
