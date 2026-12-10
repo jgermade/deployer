@@ -3984,22 +3984,6 @@ dialog.modal-dialog.wizard-dialog {
   box-shadow: 0 0 0 3px rgba(255, 90, 31, 0.14);
 }
 
-.type-card-icon {
-  grid-row: span 2;
-  display: inline-grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  background: #fff0e6;
-  color: #ff6410;
-}
-
-.type-card-icon svg {
-  width: 24px;
-  height: 24px;
-}
-
 .type-card-name {
   font-size: var(--text-base);
   font-weight: var(--weight-semibold);
@@ -4122,6 +4106,17 @@ c79-entity-icon {
 
 .type-card .entity-icon {
   grid-row: span 2;
+}
+
+/* Empty Destinations: the wizard's type grid inside the usual card. */
+.empty-types {
+  padding: var(--space-5);
+}
+
+.empty-types-hint {
+  margin: 0 0 var(--space-4);
+  color: #5f6f8f;
+  font-size: var(--text-sm);
 }
 
 /* Wizard header: same size and visibility as .modal-head-icon. */
