@@ -120,11 +120,12 @@
 <div :else class="app-shell">
   <a class="skip-link" href="#main">Skip to content</a>
 
-  <!-- Primary navigation: bottom tab bar on mobile, icon rail from md up.
+  <!-- Primary navigation: bottom tab bar on mobile, expanded side navigation from md up.
        No dropdown menus: every destination, Admin and Account included, is a view. -->
   <aside class="rail">
     <a class="rail-brand" href="/" aria-label="deployer home" @click.prevent="go('/')">
       <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg></span>
+      <span class="rail-brand-name">deployer</span>
     </a>
     <nav class="rail-nav" aria-label="Primary">
       <a
@@ -135,7 +136,7 @@
         @click.prevent="go('/')"
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
-        <span class="rail-label">Dashboard</span>
+        <span class="rail-label">Deployments</span>
       </a>
       <a
         class="rail-item"
@@ -145,7 +146,7 @@
         @click.prevent="go('/deploys')"
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg>
-        <span class="rail-label">Deploys</span>
+        <span class="rail-label">Projects</span>
       </a>
       <a
         class="rail-item"
@@ -155,7 +156,7 @@
         @click.prevent="go('/targets')"
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01"/><path d="M6 18h.01"/></svg>
-        <span class="rail-label">Targets</span>
+        <span class="rail-label">Environments</span>
       </a>
       <a
         :if="canManageSettings"
