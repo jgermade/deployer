@@ -6,7 +6,8 @@
   let activeTab = "github";
   let busy = false;
 
-  // GitHub App
+  // GitHub Apps (supports multiple personal accounts / organizations)
+  let ghApps = [];
   let ghAppId = "";
   let ghInstId = "";
   let ghApiBase = "";
@@ -14,10 +15,6 @@
   let ghWebhookSecret = "";
   let ghHasKey = false;
   let ghHasSecret = false;
-  let ghConnected = false;
-  let ghAppSlug = "";
-  let ghAppName = "";
-  let ghInstallUrl = "";
   let ghOrg = "";
 
   // Notifications
@@ -62,26 +59,24 @@
         apiGet("/api/admin/integrations"),
         apiGet("/api/admin/webhooks"),
       ]);
-      if (data.github) {
-        ghAppId = String(data.github.app_id || "");
-        ghInstId = String(data.github.installation_id || "");
-        ghApiBase = data.github.api_base || "";
-        ghHasKey = Boolean(data.github.has_private_key);
-        ghHasSecret = Boolean(data.github.has_webhook_secret);
-        ghConnected = Boolean(data.github.connected);
-        ghAppSlug = data.github.app_slug || "";
-        ghAppName = data.github.app_name || "";
-        ghInstallUrl = data.github.install_url || "";
+      ghApps = Array.isArray(data.github_apps)
+        ? data.github_apps
+        : data.github
+          ? [data.github]
+          : [];
+      const primary = ghApps[0] || null;
+      if (primary) {
+        ghAppId = String(primary.app_id || "");
+        ghInstId = String(primary.installation_id || "");
+        ghApiBase = primary.api_base || "";
+        ghHasKey = Boolean(primary.has_private_key);
+        ghHasSecret = Boolean(primary.has_webhook_secret);
       } else {
         ghAppId = "";
         ghInstId = "";
         ghApiBase = "";
         ghHasKey = false;
         ghHasSecret = false;
-        ghConnected = false;
-        ghAppSlug = "";
-        ghAppName = "";
-        ghInstallUrl = "";
       }
       notifications = data.notifications || [];
       registries = data.registries || [];
@@ -118,10 +113,12 @@
     }
   };
 
-  const disconnectGithub = async () => {
+  const disconnectGithub = async (appId) => {
     busy = true;
     try {
-      const res = await apiPost("/api/admin/integrations/github/disconnect", {});
+      const res = await apiPost("/api/admin/integrations/github/disconnect", {
+        app_id: Number(appId) || 0,
+      });
       notify("ok", res.message || "GitHub App disconnected.");
       await load();
     } catch (e) {
@@ -279,7 +276,7 @@
   <div class="card">
     <div class="tabs" role="tablist">
       <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'github'" @click="selectTab('github')">
-        <span>01 // GitHub App</span>
+        <span>01 // GitHub Apps ({{ ghApps.length }})</span>
       </button>
       <button type="button" role="tab" class="tab-btn" :class.active="activeTab === 'notifications'" @click="selectTab('notifications')">
         <span>02 // Notifications ({{ notifications.length }})</span>
@@ -293,63 +290,51 @@
     </div>
 
     <div :if="activeTab === 'github'">
-      <div class="stage-add-box mb-1">
-        <div class="page-header-row">
-          <div>
-            <h3>1-Click GitHub App Connection</h3>
-            <p class="muted">
-              Automatically creates a private GitHub App, registers webhooks (<code>push</code>, <code>release</code>, <code>deployment</code>),
-              and syncs your signing secret and repository list — zero manual secret copying.
-            </p>
-          </div>
-          <div>
-            <span class="badge ok" :if="ghConnected">Connected</span>
-            <span class="badge accent" :elseif="ghAppId && !ghInstId">Pending install</span>
-            <span class="badge" :else>Not connected</span>
-          </div>
-        </div>
-
-        <div :if="ghConnected" class="mb-1">
-          <p class="mono">
-            App: <strong>{{ ghAppName || ghAppSlug || ("#" + ghAppId) }}</strong>
-            · App ID: <code>{{ ghAppId }}</code>
-            · Installation: <code>{{ ghInstId }}</code>
-          </p>
-          <div class="row-actions">
-            <a class="btn secondary sm" :if="ghInstallUrl" :href="ghInstallUrl" target="_blank" rel="noopener">
-              Manage repositories on GitHub ↗
-            </a>
-            <button type="button" class="danger sm" :disabled="busy" @click="disconnectGithub">
-              Disconnect GitHub App
-            </button>
-          </div>
-        </div>
-
-        <div :elseif="ghAppId && !ghInstId" class="mb-1">
-          <p class="muted">
-            App <strong>{{ ghAppName || ghAppSlug || ("#" + ghAppId) }}</strong> is registered, but not yet installed on any repositories.
-          </p>
-          <div class="row-actions">
-            <a class="btn sm" :if="ghInstallUrl" :href="ghInstallUrl">
-              Finish installation on GitHub →
-            </a>
-            <button type="button" class="danger sm" :disabled="busy" @click="disconnectGithub">
-              Reset
-            </button>
-          </div>
-        </div>
-
-        <div :else>
-          <div class="form-row">
-            <div>
-              <label for="gh-org">GitHub Organization (optional — leave blank for personal account)</label>
-              <input id="gh-org" type="text" placeholder="my-org" :value="ghOrg" @input="ghOrg = $event.target.value" />
+      <div class="stage-item-list mb-1" :if="ghApps.length > 0">
+        <div class="stage-item" :each="g in ghApps">
+          <div class="stage-item-meta">
+            <div class="stage-item-title">
+              {{ g.owner_login || g.app_name || g.app_slug || ("App #" + g.app_id) }}
+              <span class="badge ok" :if="g.connected">Connected</span>
+              <span class="badge accent" :else>Pending install</span>
+            </div>
+            <div class="stage-item-sub">
+              {{ g.app_name || g.app_slug || "GitHub App" }}
+              · App ID: {{ g.app_id }}
+              · Installation: {{ g.installation_id || "pending" }}
             </div>
           </div>
-          <button type="button" :disabled="busy" @click="connectGithubManifest">
-            {{ busy ? "Redirecting to GitHub…" : "Connect with GitHub →" }}
-          </button>
+          <div class="row-actions">
+            <a class="btn secondary sm" :if="g.connected && g.install_url" :href="g.install_url" target="_blank" rel="noopener">
+              Manage repos ↗
+            </a>
+            <a class="btn sm" :elseif="!g.connected && g.install_url" :href="g.install_url">
+              Finish install →
+            </a>
+            <button type="button" class="danger sm" :disabled="busy" @click="disconnectGithub(g.app_id)">
+              Disconnect
+            </button>
+          </div>
         </div>
+      </div>
+
+      <div class="stage-add-box mb-1">
+        <h3>{{ ghApps.length > 0 ? "Connect another GitHub account or organization" : "1-Click GitHub App Connection" }}</h3>
+        <p class="muted">
+          Automatically creates a private GitHub App, registers webhooks (<code>push</code>, <code>release</code>, <code>deployment</code>),
+          and syncs your signing secret and repository list — zero manual secret copying.
+          Connect your personal account and as many GitHub organizations as you need.
+        </p>
+
+        <div class="form-row">
+          <div>
+            <label for="gh-org">GitHub Organization (optional — leave blank for personal account)</label>
+            <input id="gh-org" type="text" placeholder="my-org" :value="ghOrg" @input="ghOrg = $event.target.value" />
+          </div>
+        </div>
+        <button type="button" :disabled="busy" @click="connectGithubManifest">
+          {{ busy ? "Redirecting to GitHub…" : "Connect with GitHub →" }}
+        </button>
       </div>
 
       <details>

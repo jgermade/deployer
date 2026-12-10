@@ -57,7 +57,7 @@ pub struct App<B: Backends> {
     pub store: Arc<Store>,
     pub(crate) admin: Option<admin::AdminState>,
     pub(crate) github_webhook_secret: Option<Vec<u8>>,
-    ui_github_webhook_secret: RwLock<Option<Vec<u8>>>,
+    ui_github_webhook_secrets: RwLock<Vec<Vec<u8>>>,
     managed_transforms: RwLock<HashMap<String, Vec<TransformStep>>>,
     managed_ssh_identities: RwLock<HashMap<(String, String), std::path::PathBuf>>,
     managed_fetches: RwLock<HashMap<String, FetchSource>>,
@@ -102,7 +102,7 @@ impl<B: Backends> App<B> {
             store: Arc::new(store),
             admin,
             github_webhook_secret: None,
-            ui_github_webhook_secret: RwLock::new(effective.github_webhook_secret),
+            ui_github_webhook_secrets: RwLock::new(effective.github_webhook_secrets),
             managed_transforms: RwLock::new(effective.transforms),
             managed_ssh_identities: RwLock::new(effective.ssh_identities),
             managed_fetches: RwLock::new(effective.fetches),
@@ -168,9 +168,9 @@ impl<B: Backends> App<B> {
         self.tokens.reload(&effective.config);
         *self.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(effective.config);
         *self
-            .ui_github_webhook_secret
+            .ui_github_webhook_secrets
             .write()
-            .unwrap_or_else(|e| e.into_inner()) = effective.github_webhook_secret;
+            .unwrap_or_else(|e| e.into_inner()) = effective.github_webhook_secrets;
         *self
             .managed_transforms
             .write()
@@ -185,18 +185,18 @@ impl<B: Backends> App<B> {
             .unwrap_or_else(|e| e.into_inner()) = effective.fetches;
     }
 
-    /// Returns the active GitHub webhook HMAC secret, preferring a secret saved
-    /// via the Admin UI over the static environment-variable secret.
-    pub(crate) fn effective_github_webhook_secret(&self) -> Option<Vec<u8>> {
-        if let Some(secret) = self
-            .ui_github_webhook_secret
+    /// Returns all active GitHub webhook HMAC secrets (across all UI-connected
+    /// GitHub Apps plus the static environment-variable secret, if configured).
+    pub(crate) fn effective_github_webhook_secrets(&self) -> Vec<Vec<u8>> {
+        let mut out = self
+            .ui_github_webhook_secrets
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
-            return Some(secret);
+            .clone();
+        if let Some(env_secret) = &self.github_webhook_secret {
+            out.push(env_secret.clone());
         }
-        self.github_webhook_secret.clone()
+        out
     }
 
     /// Hot-reloads projects, environments, allow rules, and OIDC issuers from a
@@ -225,9 +225,9 @@ impl<B: Backends> App<B> {
         *base_guard = Arc::new(next);
         *self.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(effective.config);
         *self
-            .ui_github_webhook_secret
+            .ui_github_webhook_secrets
             .write()
-            .unwrap_or_else(|e| e.into_inner()) = effective.github_webhook_secret;
+            .unwrap_or_else(|e| e.into_inner()) = effective.github_webhook_secrets;
         *self
             .managed_transforms
             .write()

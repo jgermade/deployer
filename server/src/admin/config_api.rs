@@ -744,6 +744,50 @@ impl StoredGithubIntegration {
     }
 }
 
+fn parse_github_integrations(raw: Option<String>) -> Vec<StoredGithubIntegration> {
+    let Some(s) = raw else {
+        return Vec::new();
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if let Ok(list) = serde_json::from_str::<Vec<StoredGithubIntegration>>(trimmed) {
+        return list;
+    }
+    if let Ok(single) = serde_json::from_str::<StoredGithubIntegration>(trimmed) {
+        return vec![single];
+    }
+    Vec::new()
+}
+
+fn github_integration_json(g: &StoredGithubIntegration) -> serde_json::Value {
+    json!({
+        "app_id": g.app_id,
+        "installation_id": g.installation_id,
+        "api_base": g.api_base.as_deref().unwrap_or(""),
+        "app_slug": g.app_slug.as_deref().unwrap_or(""),
+        "app_name": g.app_name.as_deref().unwrap_or(""),
+        "html_url": g.html_url.as_deref().unwrap_or(""),
+        "owner_login": g.owner_login.as_deref().unwrap_or(""),
+        "install_url": g.install_url().unwrap_or_default(),
+        "connected": g.is_connected(),
+        "has_private_key": g.private_key_pem.as_deref().is_some_and(|v| !v.is_empty()),
+        "has_webhook_secret": g.webhook_secret.as_deref().is_some_and(|v| !v.is_empty()),
+    })
+}
+
+fn upsert_github_integration(
+    list: &mut Vec<StoredGithubIntegration>,
+    entry: StoredGithubIntegration,
+) {
+    if let Some(pos) = list.iter().position(|g| g.app_id == entry.app_id) {
+        list[pos] = entry;
+    } else {
+        list.push(entry);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PendingGithubManifestState {
     state: String,
@@ -802,25 +846,9 @@ async fn integrations_get<B: Backends>(
         }
     };
 
-    let github = gh_raw
-        .and_then(|s| serde_json::from_str::<StoredGithubIntegration>(&s).ok())
-        .map(|g| {
-            let install_url = g.install_url();
-            let connected = g.is_connected();
-            json!({
-                "app_id": g.app_id,
-                "installation_id": g.installation_id,
-                "api_base": g.api_base.unwrap_or_default(),
-                "app_slug": g.app_slug.unwrap_or_default(),
-                "app_name": g.app_name.unwrap_or_default(),
-                "html_url": g.html_url.unwrap_or_default(),
-                "owner_login": g.owner_login.unwrap_or_default(),
-                "install_url": install_url.unwrap_or_default(),
-                "connected": connected,
-                "has_private_key": g.private_key_pem.as_deref().is_some_and(|v| !v.is_empty()),
-                "has_webhook_secret": g.webhook_secret.as_deref().is_some_and(|v| !v.is_empty()),
-            })
-        });
+    let gh_list = parse_github_integrations(gh_raw);
+    let github_apps: Vec<serde_json::Value> = gh_list.iter().map(github_integration_json).collect();
+    let github = github_apps.first().cloned();
 
     let notifications: Vec<serde_json::Value> = notif_raw
         .and_then(|s| serde_json::from_str::<Vec<StoredNotification>>(&s).ok())
@@ -852,6 +880,7 @@ async fn integrations_get<B: Backends>(
 
     json_ok(json!({
         "github": github,
+        "github_apps": github_apps,
         "notifications": notifications,
         "registries": registries,
     }))
@@ -891,12 +920,13 @@ async fn integrations_github_post<B: Backends>(
         );
     }
 
-    let existing = app
-        .with_store(|s| s.get_admin_setting("github"))
-        .await
-        .ok()
-        .flatten()
-        .and_then(|s| serde_json::from_str::<StoredGithubIntegration>(&s).ok());
+    let mut list = parse_github_integrations(
+        app.with_store(|s| s.get_admin_setting("github"))
+            .await
+            .ok()
+            .flatten(),
+    );
+    let existing = list.iter().find(|e| e.app_id == body.app_id).cloned();
 
     let private_key_updated = !body.private_key_pem.trim().is_empty();
     let webhook_secret_updated = !body.webhook_secret.trim().is_empty();
@@ -927,7 +957,11 @@ async fn integrations_github_post<B: Backends>(
         owner_login: existing.as_ref().and_then(|e| e.owner_login.clone()),
     };
 
-    let serialized = match serde_json::to_string(&stored) {
+    let audit_app_id = stored.app_id;
+    let audit_installation_id = stored.installation_id;
+    upsert_github_integration(&mut list, stored);
+
+    let serialized = match serde_json::to_string(&list) {
         Ok(s) => s,
         Err(e) => {
             tracing::error!(error = %e, "cannot serialize github integration");
@@ -951,8 +985,8 @@ async fn integrations_github_post<B: Backends>(
         "integration",
         "github",
         json!({
-            "app_id": stored.app_id,
-            "installation_id": stored.installation_id,
+            "app_id": audit_app_id,
+            "installation_id": audit_installation_id,
             "private_key_updated": private_key_updated,
             "webhook_secret_updated": webhook_secret_updated,
         }),
@@ -1004,10 +1038,14 @@ async fn integrations_github_manifest_post<B: Backends>(
         .ok()
         .and_then(|u| u.host_str().map(str::to_owned))
         .unwrap_or_else(|| "local".to_owned());
-    let app_display_name = format!("Deployer ({host_label})")
-        .chars()
-        .take(34)
-        .collect::<String>();
+    let app_display_name = if org.is_empty() {
+        format!("Deployer ({host_label})")
+    } else {
+        format!("Deployer {org}")
+    }
+    .chars()
+    .take(34)
+    .collect::<String>();
 
     let state_token = random_hex(24);
     let api_base = {
@@ -1140,6 +1178,13 @@ async fn github_manifest_callback<B: Backends>(
         }
     };
 
+    let mut list = parse_github_integrations(
+        app.with_store(|s| s.get_admin_setting("github"))
+            .await
+            .ok()
+            .flatten(),
+    );
+
     let stored = StoredGithubIntegration {
         app_id: converted.id,
         installation_id: 0,
@@ -1156,7 +1201,12 @@ async fn github_manifest_callback<B: Backends>(
         owner_login: converted.owner_login.clone(),
     };
     let install_url = stored.install_url();
-    let serialized = match serde_json::to_string(&stored) {
+    let audit_app_id = stored.app_id;
+    let audit_app_slug = stored.app_slug.clone();
+    let audit_has_secret = stored.webhook_secret.is_some();
+    upsert_github_integration(&mut list, stored);
+
+    let serialized = match serde_json::to_string(&list) {
         Ok(s) => s,
         Err(_) => {
             return with_security_headers(
@@ -1183,9 +1233,9 @@ async fn github_manifest_callback<B: Backends>(
         "integration",
         "github",
         json!({
-            "app_id": stored.app_id,
-            "app_slug": stored.app_slug,
-            "has_webhook_secret": stored.webhook_secret.is_some(),
+            "app_id": audit_app_id,
+            "app_slug": audit_app_slug,
+            "has_webhook_secret": audit_has_secret,
         }),
     )
     .await;
@@ -1225,20 +1275,33 @@ async fn github_install_callback<B: Backends>(
         );
     }
 
-    let existing = app
-        .with_store(|s| s.get_admin_setting("github"))
-        .await
-        .ok()
-        .flatten()
-        .and_then(|s| serde_json::from_str::<StoredGithubIntegration>(&s).ok());
-    let Some(mut stored) = existing else {
+    let mut list = parse_github_integrations(
+        app.with_store(|s| s.get_admin_setting("github"))
+            .await
+            .ok()
+            .flatten(),
+    );
+    if list.is_empty() {
         return with_security_headers(
             Redirect::to("/integrations?github_error=not_configured").into_response(),
         );
-    };
+    }
 
-    stored.installation_id = q.installation_id;
-    let serialized = match serde_json::to_string(&stored) {
+    // Attach installation_id to the most recently added pending app (installation_id == 0),
+    // or if already installed (e.g. "Manage repositories" update), keep the existing entry
+    // or update the last app.
+    let target_idx = list
+        .iter()
+        .rposition(|g| g.installation_id == 0)
+        .or_else(|| {
+            list.iter()
+                .position(|g| g.installation_id == q.installation_id)
+        })
+        .unwrap_or(list.len() - 1);
+    list[target_idx].installation_id = q.installation_id;
+    let updated_app_id = list[target_idx].app_id;
+
+    let serialized = match serde_json::to_string(&list) {
         Ok(s) => s,
         Err(_) => {
             return with_security_headers(
@@ -1265,8 +1328,8 @@ async fn github_install_callback<B: Backends>(
         "integration",
         "github",
         json!({
-            "app_id": stored.app_id,
-            "installation_id": stored.installation_id,
+            "app_id": updated_app_id,
+            "installation_id": q.installation_id,
             "setup_action": q.setup_action,
         }),
     )
@@ -1277,9 +1340,16 @@ async fn github_install_callback<B: Backends>(
     with_security_headers(Redirect::to("/integrations?github=connected").into_response())
 }
 
+#[derive(Deserialize, Default)]
+struct GithubDisconnectBody {
+    #[serde(default)]
+    app_id: u64,
+}
+
 async fn integrations_github_disconnect_post<B: Backends>(
     State(app): State<Arc<App<B>>>,
     headers: HeaderMap,
+    body: Option<Json<GithubDisconnectBody>>,
 ) -> Response {
     let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
         SessionAuth::Ok(a) => a,
@@ -1292,9 +1362,27 @@ async fn integrations_github_disconnect_post<B: Backends>(
         return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
     }
 
+    let target_app_id = body.map(|b| b.app_id).unwrap_or(0);
+    let serialized = if target_app_id > 0 {
+        let mut list = parse_github_integrations(
+            app.with_store(|s| s.get_admin_setting("github"))
+                .await
+                .ok()
+                .flatten(),
+        );
+        list.retain(|g| g.app_id != target_app_id);
+        if list.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(&list).unwrap_or_default()
+        }
+    } else {
+        String::new()
+    };
+
     let at = db_time(now());
     if let Err(e) = app
-        .with_store(move |s| s.set_admin_setting("github", "", at))
+        .with_store(move |s| s.set_admin_setting("github", &serialized, at))
         .await
     {
         tracing::error!(error = %e, "cannot clear github integration");
@@ -1308,7 +1396,7 @@ async fn integrations_github_disconnect_post<B: Backends>(
         "integration.github.disconnect",
         "integration",
         "github",
-        json!({}),
+        json!({ "app_id": target_app_id }),
     )
     .await;
 
@@ -1332,55 +1420,64 @@ async fn integrations_github_repos_get<B: Backends>(
         SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "forbidden"),
     }
 
-    let stored = app
-        .with_store(|s| s.get_admin_setting("github"))
-        .await
-        .ok()
-        .flatten()
-        .and_then(|s| serde_json::from_str::<StoredGithubIntegration>(&s).ok());
-
-    let Some(g) = stored else {
+    let list = parse_github_integrations(
+        app.with_store(|s| s.get_admin_setting("github"))
+            .await
+            .ok()
+            .flatten(),
+    );
+    let connected_apps: Vec<&StoredGithubIntegration> =
+        list.iter().filter(|g| g.is_connected()).collect();
+    if connected_apps.is_empty() {
+        let first = list.first();
         return json_ok(json!({
             "connected": false,
-            "app_slug": "",
-            "app_name": "",
-            "install_url": "",
-            "repos": [],
-        }));
-    };
-
-    let install_url = g.install_url().unwrap_or_default();
-    if !g.is_connected() {
-        return json_ok(json!({
-            "connected": false,
-            "app_slug": g.app_slug.unwrap_or_default(),
-            "app_name": g.app_name.unwrap_or_default(),
-            "install_url": install_url,
+            "apps_count": 0,
+            "app_slug": first.and_then(|g| g.app_slug.as_deref()).unwrap_or(""),
+            "app_name": first.and_then(|g| g.app_name.as_deref()).unwrap_or(""),
+            "install_url": first.and_then(StoredGithubIntegration::install_url).unwrap_or_default(),
             "repos": [],
         }));
     }
 
-    let pem = g.private_key_pem.as_deref().unwrap_or("");
-    match list_installation_repos(g.app_id, g.installation_id, pem, g.effective_api_base()).await {
-        Ok(repos) => json_ok(json!({
-            "connected": true,
-            "app_slug": g.app_slug.unwrap_or_default(),
-            "app_name": g.app_name.unwrap_or_default(),
-            "install_url": install_url,
-            "repos": repos,
-        })),
-        Err(e) => {
-            tracing::warn!(error = %e, "cannot list GitHub installation repositories");
-            json_ok(json!({
-                "connected": true,
-                "app_slug": g.app_slug.unwrap_or_default(),
-                "app_name": g.app_name.unwrap_or_default(),
-                "install_url": install_url,
-                "repos": [],
-                "error": e,
-            }))
+    let mut seen = std::collections::HashSet::new();
+    let mut all_repos = Vec::new();
+    let mut errors = Vec::new();
+    for g in &connected_apps {
+        let pem = g.private_key_pem.as_deref().unwrap_or("");
+        match list_installation_repos(g.app_id, g.installation_id, pem, g.effective_api_base())
+            .await
+        {
+            Ok(repos) => {
+                for r in repos {
+                    if seen.insert(r.full_name.clone()) {
+                        all_repos.push(r);
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(app_id = g.app_id, error = %e, "cannot list GitHub installation repositories");
+                errors.push(e);
+            }
         }
     }
+    all_repos.sort_by(|a, b| a.full_name.cmp(&b.full_name));
+
+    let first = connected_apps[0];
+    let mut payload = json!({
+        "connected": true,
+        "apps_count": connected_apps.len(),
+        "app_slug": first.app_slug.as_deref().unwrap_or(""),
+        "app_name": first.app_name.as_deref().unwrap_or(""),
+        "install_url": first.install_url().unwrap_or_default(),
+        "repos": all_repos,
+    });
+    if !errors.is_empty()
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert("error".to_owned(), json!(errors.join("; ")));
+    }
+    json_ok(payload)
 }
 
 async fn integrations_github_branches_get<B: Backends>(
@@ -1402,32 +1499,49 @@ async fn integrations_github_branches_get<B: Backends>(
         return json_error(StatusCode::BAD_REQUEST, "Invalid repository name.");
     }
 
-    let stored = app
-        .with_store(|s| s.get_admin_setting("github"))
-        .await
-        .ok()
-        .flatten()
-        .and_then(|s| serde_json::from_str::<StoredGithubIntegration>(&s).ok());
-    let Some(g) = stored.filter(StoredGithubIntegration::is_connected) else {
+    let list = parse_github_integrations(
+        app.with_store(|s| s.get_admin_setting("github"))
+            .await
+            .ok()
+            .flatten(),
+    );
+    let mut connected_apps: Vec<&StoredGithubIntegration> =
+        list.iter().filter(|g| g.is_connected()).collect();
+    if connected_apps.is_empty() {
         return json_ok(json!({ "branches": [] }));
-    };
+    }
 
-    let pem = g.private_key_pem.as_deref().unwrap_or("");
-    match list_repo_branches(
-        g.app_id,
-        g.installation_id,
-        pem,
-        g.effective_api_base(),
-        &owner,
-        &repo,
-    )
-    .await
-    {
-        Ok(branches) => json_ok(json!({ "branches": branches })),
-        Err(e) => {
-            tracing::warn!(error = %e, owner = %owner, repo = %repo, "cannot list GitHub branches");
-            json_ok(json!({ "branches": [], "error": e }))
+    // Try matching owner_login first so we avoid extra API calls when multiple orgs are connected.
+    connected_apps.sort_by_key(|g| {
+        !g.owner_login
+            .as_deref()
+            .is_some_and(|login| login.eq_ignore_ascii_case(&owner))
+    });
+
+    let mut last_err = None;
+    for g in connected_apps {
+        let pem = g.private_key_pem.as_deref().unwrap_or("");
+        match list_repo_branches(
+            g.app_id,
+            g.installation_id,
+            pem,
+            g.effective_api_base(),
+            &owner,
+            &repo,
+        )
+        .await
+        {
+            Ok(branches) => return json_ok(json!({ "branches": branches })),
+            Err(e) => {
+                last_err = Some(e);
+            }
         }
+    }
+    if let Some(e) = last_err {
+        tracing::warn!(error = %e, owner = %owner, repo = %repo, "cannot list GitHub branches");
+        json_ok(json!({ "branches": [], "error": e }))
+    } else {
+        json_ok(json!({ "branches": [] }))
     }
 }
 

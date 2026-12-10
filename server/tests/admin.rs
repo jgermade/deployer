@@ -2533,22 +2533,35 @@ async fn spa_routes_serve_index_without_404() {
 
 #[tokio::test]
 async fn github_app_manifest_connect_install_and_disconnect_lifecycle() {
+    use axum::extract::Path as AxumPath;
     use axum::routing::post;
     use axum::{Json, Router};
 
     // Local mock GitHub API server for manifest conversion.
     let mock_gh = Router::new().route(
         "/app-manifests/{code}/conversions",
-        post(|| async {
-            Json(json!({
-                "id": 99123,
-                "slug": "deployer-demo",
-                "name": "Deployer (demo)",
-                "html_url": "https://github.com/apps/deployer-demo",
-                "pem": "-----BEGIN RSA PRIVATE KEY-----\nMIIBAg==\n-----END RSA PRIVATE KEY-----\n",
-                "webhook_secret": "whsec_manifest_secret_123",
-                "owner": { "login": "octocat" }
-            }))
+        post(|AxumPath(code): AxumPath<String>| async move {
+            if code == "secondcode456" {
+                Json(json!({
+                    "id": 99456,
+                    "slug": "deployer-second-org",
+                    "name": "Deployer second-org",
+                    "html_url": "https://github.com/apps/deployer-second-org",
+                    "pem": "-----BEGIN RSA PRIVATE KEY-----\nMIIBAg==\n-----END RSA PRIVATE KEY-----\n",
+                    "webhook_secret": "whsec_manifest_secret_456",
+                    "owner": { "login": "second-org" }
+                }))
+            } else {
+                Json(json!({
+                    "id": 99123,
+                    "slug": "deployer-demo",
+                    "name": "Deployer (demo)",
+                    "html_url": "https://github.com/apps/deployer-demo",
+                    "pem": "-----BEGIN RSA PRIVATE KEY-----\nMIIBAg==\n-----END RSA PRIVATE KEY-----\n",
+                    "webhook_secret": "whsec_manifest_secret_123",
+                    "owner": { "login": "octocat" }
+                }))
+            }
         }),
     );
     let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -2649,7 +2662,43 @@ async fn github_app_manifest_connect_install_and_disconnect_lifecycle() {
         "/integrations?github=connected"
     );
 
-    // 5. Integrations GET reports connected GitHub App with redacted secrets.
+    // 5. Connect a second organization App alongside the first.
+    let manifest2_res = h
+        .http
+        .post(format!("{}/api/admin/integrations/github/manifest", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({ "org": "second-org", "api_base": mock_api_base }))
+        .send()
+        .await
+        .expect("manifest2 post");
+    assert_eq!(manifest2_res.status(), StatusCode::OK);
+    let manifest2_body: Value = manifest2_res.json().await.expect("manifest2 json");
+    let state2 = manifest2_body["state"].as_str().expect("state2");
+    let ok_cb2 = h
+        .http
+        .get(format!(
+            "{}/admin/github/callback?code=secondcode456&state={state2}",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("ok callback 2");
+    assert_eq!(ok_cb2.status(), StatusCode::SEE_OTHER);
+    let inst_cb2 = h
+        .http
+        .get(format!(
+            "{}/admin/github/install-callback?installation_id=5353&setup_action=install",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("install callback 2");
+    assert_eq!(inst_cb2.status(), StatusCode::SEE_OTHER);
+
+    // 6. Integrations GET reports both connected GitHub Apps with redacted secrets.
     let integ: Value = h
         .http
         .get(format!("{}/api/admin/integrations", h.base))
@@ -2666,8 +2715,44 @@ async fn github_app_manifest_connect_install_and_disconnect_lifecycle() {
     assert_eq!(integ["github"]["app_slug"], "deployer-demo");
     assert_eq!(integ["github"]["has_private_key"], true);
     assert_eq!(integ["github"]["has_webhook_secret"], true);
+    let apps = integ["github_apps"].as_array().expect("github_apps array");
+    assert_eq!(apps.len(), 2);
+    assert_eq!(apps[1]["app_id"], 99456);
+    assert_eq!(apps[1]["installation_id"], 5353);
+    assert_eq!(apps[1]["connected"], true);
 
-    // 6. Disconnect clears GitHub App integration cleanly.
+    // 7. Disconnect only the first App; the second remains connected.
+    let disc1 = h
+        .http
+        .post(format!(
+            "{}/api/admin/integrations/github/disconnect",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({ "app_id": 99123 }))
+        .send()
+        .await
+        .expect("disconnect first");
+    assert_eq!(disc1.status(), StatusCode::OK);
+
+    let integ_mid: Value = h
+        .http
+        .get(format!("{}/api/admin/integrations", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("get integrations mid")
+        .json()
+        .await
+        .expect("integrations mid json");
+    let mid_apps = integ_mid["github_apps"]
+        .as_array()
+        .expect("github_apps mid");
+    assert_eq!(mid_apps.len(), 1);
+    assert_eq!(mid_apps[0]["app_id"], 99456);
+
+    // 8. Disconnect all clears GitHub App integration cleanly.
     let disc = h
         .http
         .post(format!(
