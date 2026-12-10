@@ -404,14 +404,43 @@ button.link {
 /* DeployMatic mark (components/BrandLogo.html). */
 .brand-logo {
   display: block;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   flex-shrink: 0;
 }
 
 .auth-brand .brand-logo {
-  width: 38px;
-  height: 38px;
+  width: 42px;
+  height: 42px;
+}
+
+/* The halos turn in opposite directions, so the orange end of their gradient
+   stroke drifts around the mark, and breathe out of step with each other. */
+.brand-logo-halo circle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: brand-halo-spin 14s linear infinite, brand-halo-breathe 4.8s ease-in-out infinite;
+}
+
+.brand-logo-halo circle:last-child {
+  animation-duration: 20s, 4.8s;
+  animation-direction: reverse, normal;
+  animation-delay: 0s, -2.4s;
+}
+
+@keyframes brand-halo-spin {
+  to { rotate: 360deg; }
+}
+
+@keyframes brand-halo-breathe {
+  0%, 100% { opacity: 0.55; scale: 0.97; }
+  50% { opacity: 1; scale: 1.03; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .brand-logo-halo circle {
+    animation: none;
+  }
 }
 
 /* "Matic" in the wordmark: the mark's amber-to-orange gradient. */
@@ -529,8 +558,8 @@ button.link {
   }
 
   .rail-brand .brand-logo {
-    width: 38px;
-    height: 38px;
+    width: 42px;
+    height: 42px;
     filter: drop-shadow(0 0 10px rgba(255, 106, 26, 0.35));
   }
 
