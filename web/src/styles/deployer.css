@@ -2031,6 +2031,11 @@ tbody tr:hover {
   border-left-color: var(--err);
 }
 
+/* Form feedback goes after the controls so showing it never pushes them down. */
+.flash-below {
+  margin: var(--space-4) 0 0;
+}
+
 /* Toasts: bottom, full width on mobile; top-right stack from sm. */
 .toast-stack {
   position: fixed;

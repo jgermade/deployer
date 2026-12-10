@@ -100,8 +100,6 @@
       </button>
     </div>
 
-    <div class="flash err" :if="errorMsg">{{ errorMsg }}</div>
-
     <div :if="activeTab === 'config'">
       <div class="kicker">Setup · Step 1 of 2</div>
       <h1>Initial setup</h1>
@@ -254,5 +252,7 @@
         </div>
       </form>
     </div>
+
+    <div class="flash err flash-below" role="alert" :if="errorMsg">{{ errorMsg }}</div>
   </div>
 </main>

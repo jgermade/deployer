@@ -135,8 +135,6 @@
         </button>
       </div>
 
-      <div class="flash err" :if="errorMsg">{{ errorMsg }}</div>
-
       <form :if="method === 'email'" @submit.prevent="requestOtp">
         <p class="muted auth-hint">We email you a {{ CODE_LEN }}-digit one-time code.</p>
         <label for="login-email">Email</label>
@@ -175,6 +173,8 @@
           </button>
         </div>
       </form>
+
+      <div class="flash err flash-below" role="alert" :if="errorMsg">{{ errorMsg }}</div>
     </div>
 
     <div :else>
@@ -183,9 +183,6 @@
       <p class="muted">
         We sent a {{ CODE_LEN }}-digit code to <strong>{{ email }}</strong>.
       </p>
-
-      <div class="flash err" :if="errorMsg">{{ errorMsg }}</div>
-      <div class="flash ok" :if="infoMsg && !errorMsg">{{ infoMsg }}</div>
 
       <form @submit.prevent="verifyOtp">
         <label for="otp-code" class="visually-hidden">{{ CODE_LEN }}-digit code</label>
@@ -222,6 +219,9 @@
           <button type="button" class="link" :disabled="busy" @click="resetEmail">Use a different email</button>
         </div>
       </form>
+
+      <div class="flash err flash-below" role="alert" :if="errorMsg">{{ errorMsg }}</div>
+      <div class="flash ok flash-below" role="status" :if="infoMsg && !errorMsg">{{ infoMsg }}</div>
     </div>
   </div>
 </main>
