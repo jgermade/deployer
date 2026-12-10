@@ -58,7 +58,7 @@
         <h1>Heading 1 · display</h1>
         <h2>Heading 2 · display</h2>
         <h3>Heading 3 · display</h3>
-        <p>Body copy uses the system sans at 14px. Long copy is capped at 68 characters per line.</p>
+        <p>Body copy and table cells use the system sans at <code>--text-base</code>; labels are sentence-case sans, not uppercase. Long copy is capped at 68 characters per line.</p>
         <p class="muted">Muted copy for secondary information.</p>
         <p class="mono">Digests, IDs and timestamps: sha256:4b825dc642cb… · #0042 · 2026-12-10 17:38:54Z</p>
         <label>Form label · display caps</label>
@@ -72,7 +72,7 @@
         <li><span>--space-4 · 16px</span><span class="sg-space sg-space-4"></span></li>
         <li><span>--space-6 · 24px</span><span class="sg-space sg-space-6"></span></li>
         <li><span>--space-8 · 32px</span><span class="sg-space sg-space-8"></span></li>
-        <li><span>--radius · 8px (controls)</span><span>--radius-lg · 14px (cards)</span></li>
+        <li><span>--radius-md · 10px (buttons, inputs)</span><span>--radius-card · 16px (cards, tables, panels)</span></li>
         <li><span>--control-h · 44px touch</span><span>40px with a fine pointer</span></li>
         <li><span>Breakpoints</span><span>sm 640 · md 960</span></li>
       </ul>
@@ -238,7 +238,7 @@
           <td class="mono"><strong>web-api</strong></td>
           <td><span class="badge ok"><span class="beacon"></span>succeeded</span></td>
           <td class="mono">v1.4.2</td>
-          <td class="mono muted">2026-12-10 17:38:54Z</td>
+          <td class="cell-time" title="2026-12-10 17:38:54Z">2 min ago</td>
         </tr>
         <tr>
           <td colspan="4" class="empty-state">Empty state copy sits centred in the table.</td>

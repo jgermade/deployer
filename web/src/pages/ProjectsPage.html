@@ -1155,7 +1155,7 @@
           <td class="mono muted">{{ summarizeFetches(p) }}</td>
           <td class="mono muted">{{ summarizeTransforms(p) }}</td>
           <td class="mono">{{ summarizeDeliveries(p) }}</td>
-          <td class="mono muted">{{ fmt.fmtTime(p.updated_at) }}</td>
+          <td class="cell-time" :title="fmt.fmtTime(p.updated_at)">{{ fmt.relTime(p.updated_at) }}</td>
           <td :if="isOwner">
             <div class="row-actions">
               <button type="button" class="btn secondary sm" @click="openEditModal(p)">Edit</button>

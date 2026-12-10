@@ -36,3 +36,14 @@ export function roleBadgeClass(role) {
       return "badge member";
   }
 }
+
+// "2 min ago" style label used in tables; pair it with fmtTime() as a title.
+export function relTime(secs) {
+  if (!secs) return "—";
+  const elapsed = Math.max(0, Math.floor(Date.now() / 1000) - secs);
+  if (elapsed < 60) return "just now";
+  if (elapsed < 3600) return `${Math.floor(elapsed / 60)} min ago`;
+  if (elapsed < 86400) return `${Math.floor(elapsed / 3600)} h ago`;
+  if (elapsed < 30 * 86400) return `${Math.floor(elapsed / 86400)} d ago`;
+  return fmtTime(secs).slice(0, 10);
+}

@@ -120,8 +120,8 @@
             </div>
             <strong :else>{{ pk.name }}</strong>
           </td>
-          <td class="mono muted">{{ fmt.fmtTime(pk.created_at) }}</td>
-          <td class="mono muted">{{ fmt.fmtTime(pk.last_used_at) }}</td>
+          <td class="cell-time" :title="fmt.fmtTime(pk.created_at)">{{ fmt.relTime(pk.created_at) }}</td>
+          <td class="cell-time" :title="fmt.fmtTime(pk.last_used_at)">{{ fmt.relTime(pk.last_used_at) }}</td>
           <td>
             <div class="row-actions">
               <button

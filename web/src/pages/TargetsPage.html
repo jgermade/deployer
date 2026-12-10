@@ -373,7 +373,7 @@
               <td><span class="badge admin">{{ t.kind }}</span></td>
               <td class="mono">{{ summarize(t) }}</td>
               <td class="mono muted">{{ t.ssh_key_name || "—" }}</td>
-              <td class="mono muted">{{ fmt.fmtTime(t.updated_at) }}</td>
+              <td class="cell-time" :title="fmt.fmtTime(t.updated_at)">{{ fmt.relTime(t.updated_at) }}</td>
               <td :if="isOwner">
                 <button type="button" class="btn danger sm" @click="deleteTarget(t.name)">Delete</button>
               </td>
@@ -431,7 +431,7 @@
               <td class="mono"><strong>{{ k.name }}</strong></td>
               <td class="mono muted">{{ k.fingerprint }}</td>
               <td class="mono">{{ k.public_key.slice(0, 44) }}…</td>
-              <td class="mono muted">{{ fmt.fmtTime(k.created_at) }}</td>
+              <td class="cell-time" :title="fmt.fmtTime(k.created_at)">{{ fmt.relTime(k.created_at) }}</td>
               <td>
                 <div class="row-actions">
                   <button

@@ -130,7 +130,7 @@
           <td>
             <span :class="fmt.roleBadgeClass(u.role)">{{ u.role }}</span>
           </td>
-          <td class="mono muted">{{ fmt.fmtTime(u.created_at) }}</td>
+          <td class="cell-time" :title="fmt.fmtTime(u.created_at)">{{ fmt.relTime(u.created_at) }}</td>
           <td>
             <div class="row-actions" :if="isOwner || u.role !== 'owner'">
               <select
