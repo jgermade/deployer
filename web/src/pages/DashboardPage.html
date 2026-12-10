@@ -9,28 +9,70 @@
   let projects = [];
   let envNames = [];
   let search = "";
+  let envFilter = "all";
   let statusFilter = "all";
   let dispatchProject = "";
   let dispatchEnv = "";
   let dispatchVersion = "";
   let dispatching = false;
 
+  const averageDurationText = (items) => {
+    const durations = items
+      .filter((item) => item.finished_at && item.requested_at && item.finished_at >= item.requested_at)
+      .map((item) => item.finished_at - item.requested_at);
+    if (!durations.length) return "—";
+    const seconds = Math.round(durations.reduce((sum, duration) => sum + duration, 0) / durations.length);
+    if (seconds < 60) return `${seconds}s`;
+    return `${Math.round(seconds / 60)}m`;
+  };
+
+  const filterDeploys = (items, envF, statusF, q) => {
+    const term = (q || "").trim().toLowerCase();
+    return items.filter((deploy) => {
+      const matchesEnv = envF === "all" || (deploy.environment || "").toLowerCase() === envF;
+      const matchesStatus =
+        statusF === "all" ||
+        (statusF === "active" && (deploy.status === "running" || deploy.status === "queued")) ||
+        deploy.status === statusF;
+      const matchesSearch =
+        !term ||
+        [deploy.project, deploy.environment, deploy.version, deploy.subject, deploy.issuer]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase()
+          .includes(term);
+      return matchesEnv && matchesStatus && matchesSearch;
+    });
+  };
+
+  const collectEnvTabs = (names) => {
+    const seen = new Set();
+    const out = [];
+    for (const n of names) {
+      const key = String(n || "").toLowerCase();
+      if (key && !seen.has(key)) {
+        seen.add(key);
+        out.push({ key, label: n.charAt(0).toUpperCase() + n.slice(1) });
+      }
+    }
+    if (out.length === 0) {
+      return [
+        { key: "production", label: "Production" },
+        { key: "staging", label: "Staging" },
+        { key: "development", label: "Development" },
+      ];
+    }
+    return out.slice(0, 4);
+  };
+
   $: canOperate = store.user && (store.user.role === "owner" || store.user.role === "admin");
-  $: visibleDeploys = deploys.filter((deploy) => {
-    const matchesStatus = statusFilter === "all"
-      || (statusFilter === "active" && (deploy.status === "running" || deploy.status === "queued"))
-      || deploy.status === statusFilter;
-    const term = search.trim().toLowerCase();
-    const matchesSearch = !term || [deploy.project, deploy.environment, deploy.version, deploy.subject, deploy.issuer]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase()
-      .includes(term);
-    return matchesStatus && matchesSearch;
-  });
+  $: visibleDeploys = filterDeploys(deploys, envFilter, statusFilter, search);
+  $: envTabs = collectEnvTabs(envNames);
   $: succeeded = deploys.filter((deploy) => deploy.status === "succeeded").length;
   $: failed = deploys.filter((deploy) => deploy.status === "failed").length;
   $: active = deploys.filter((deploy) => deploy.status === "running" || deploy.status === "queued").length;
+  $: successRate = deploys.length > 0 ? Math.round((succeeded / deploys.length) * 100) : 0;
+  $: failureRate = deploys.length > 0 ? Math.round((failed / deploys.length) * 100) : 0;
   $: averageDuration = averageDurationText(deploys);
 
   const load = async () => {
@@ -50,16 +92,6 @@
     }
   };
 
-  const averageDurationText = (items) => {
-    const durations = items
-      .filter((item) => item.finished_at && item.requested_at && item.finished_at >= item.requested_at)
-      .map((item) => item.finished_at - item.requested_at);
-    if (!durations.length) return "—";
-    const seconds = Math.round(durations.reduce((sum, duration) => sum + duration, 0) / durations.length);
-    if (seconds < 60) return `${seconds}s`;
-    return `${Math.round(seconds / 60)}m`;
-  };
-
   const relativeTime = (seconds) => {
     if (!seconds) return "—";
     const elapsed = Math.max(0, Math.floor(Date.now() / 1000) - seconds);
@@ -69,16 +101,29 @@
     return `${Math.floor(elapsed / 86400)} d ago`;
   };
 
-  const statusLabel = (status) => ({
-    succeeded: "Successful",
-    failed: "Failed",
-    running: "In progress",
-    queued: "Queued",
-    canceled: "Canceled",
-  }[status] || status);
+  const statusLabel = (status) =>
+    ({
+      succeeded: "Successful",
+      failed: "Failed",
+      running: "In progress",
+      queued: "Queued",
+      canceled: "Canceled",
+    })[status] || status;
+
+  const providerOf = (deploy) => {
+    const src = `${deploy.issuer || ""} ${deploy.subject || ""}`.toLowerCase();
+    if (src.includes("github")) return "github";
+    if (src.includes("gitlab")) return "gitlab";
+    return "other";
+  };
 
   const statusClass = (status) => `dash-status ${status}`;
   const goToDeploys = () => navigate("/deploys");
+  const startNewDeploy = () => {
+    store.openNewDeployModal = true;
+    navigate("/deploys");
+  };
+  const goToAudit = () => navigate("/audit");
   const openDeploy = (id) => navigate(`/deploys/${id}`);
 
   const dispatchDeploy = async () => {
@@ -100,7 +145,15 @@
   };
 
   const cancelDeploy = async (id) => {
-    if (!(await confirmAction({ title: `Cancel deploy #${id}?`, body: "The queued deploy will not run.", confirmLabel: "Cancel deploy" }))) return;
+    if (
+      !(await confirmAction({
+        title: `Cancel deploy #${id}?`,
+        body: "The queued deploy will not run.",
+        confirmLabel: "Cancel deploy",
+      }))
+    ) {
+      return;
+    }
     try {
       const res = await apiPost(`/api/admin/deploys/${id}/cancel`);
       notify("ok", res.message || `Deploy #${id} canceled.`);
@@ -134,13 +187,30 @@
 
   <section class="dashboard-hero" aria-labelledby="dashboard-hero-title">
     <div class="hero-rocket" aria-hidden="true">
-      <svg viewBox="0 0 120 120" fill="none"><path d="M65 17c17 2 29 14 31 31-7 24-28 43-53 53l-17-17c10-25 29-46 53-53Z" fill="#ff6a1a"/><path d="M80 28c10 3 17 10 20 20-9 19-24 34-43 43l-8-8c11-18 25-35 31-55Z" fill="#f04400"/><circle cx="76" cy="43" r="9" fill="#293b5c"/><circle cx="73" cy="40" r="4" fill="#8eb0d8"/><path d="m42 78-14 3 11 11 3-14ZM37 54 20 57l9 9 8-12Z" fill="#ff9a42"/><path d="M30 91c-9 4-14 11-15 20 9-1 16-6 20-15l-5-5Z" fill="#ff5a1f"/></svg>
+      <svg viewBox="0 0 140 120" fill="none">
+        <ellipse cx="42" cy="100" rx="34" ry="12" fill="rgba(255,255,255,0.85)"/>
+        <ellipse cx="24" cy="104" rx="18" ry="8" fill="rgba(255,255,255,0.75)"/>
+        <path d="M40 82c-12 4-20 12-24 23 11-2 20-8 26-18l-2-5Z" fill="#ffb838"/>
+        <path d="M46 78c-9 5-15 11-18 19 9-2 16-7 21-15l-3-4Z" fill="#ff5a1f"/>
+        <path d="M51 66 32 70l10 11 9-15ZM72 87l-4 19-11-10 15-9Z" fill="#e6480e"/>
+        <path d="M98 16c-22 4-44 21-57 46l18 18c25-13 42-35 46-57-2-3-4-5-7-7Z" fill="url(#heroRocketBody)"/>
+        <path d="M98 16c-9 2-19 7-28 14l21 21c7-9 12-19 14-28-2-3-4-5-7-7Z" fill="#ff3d00"/>
+        <circle cx="77" cy="44" r="10.5" fill="#1e293b" stroke="#ffd8bf" stroke-width="2.5"/>
+        <circle cx="74" cy="41" r="3.8" fill="#93c5fd"/>
+        <defs>
+          <linearGradient id="heroRocketBody" x1="42" y1="80" x2="104" y2="18" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#ff8c2b"/>
+            <stop offset="55%" stop-color="#ff5a1f"/>
+            <stop offset="100%" stop-color="#e03a00"/>
+          </linearGradient>
+        </defs>
+      </svg>
     </div>
     <div class="hero-copy">
       <h2 id="dashboard-hero-title">Create your first deployment</h2>
       <p>Set up a deployment pipeline in just a few steps.</p>
-      <button type="button" class="btn dashboard-primary" @click="goToDeploys">
-        <span aria-hidden="true">＋</span> New deployment <span aria-hidden="true">→</span>
+      <button type="button" class="btn dashboard-primary" @click="startNewDeploy">
+        <span aria-hidden="true">+</span> New deployment <span aria-hidden="true">→</span>
       </button>
     </div>
     <div class="hero-grid" aria-hidden="true"></div>
@@ -149,66 +219,170 @@
   <section class="dashboard-metrics" aria-label="Deployment statistics">
     <article class="metric-card orange">
       <span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/></svg></span>
-      <div><strong>{{ deploys.length }}</strong><span>Recent deployments</span></div>
-      <svg class="metric-line" viewBox="0 0 150 44" fill="none" aria-hidden="true"><path d="M1 38c16 0 17-11 30-9s13-8 26-8 17 9 27 1 14-13 25-10 15-7 23-10 11 1 17-1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <div class="metric-meta">
+        <strong>{{ deploys.length }}</strong>
+        <span>Total Deployments</span>
+      </div>
+      <span class="metric-badge green" :if="active > 0">{{ active }} active</span>
+      <svg class="metric-line" viewBox="0 0 150 48" fill="none" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="sparkOrange" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#ff7a1a" stop-opacity="0.28"/>
+            <stop offset="100%" stop-color="#ff7a1a" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <path d="M2 42c16 0 18-12 31-10s13-8 26-8 17 9 27 1 14-13 25-10 15-7 23-10 11 1 16-1V48H2Z" fill="url(#sparkOrange)"/>
+        <path d="M2 42c16 0 18-12 31-10s13-8 26-8 17 9 27 1 14-13 25-10 15-7 23-10 11 1 16-1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      </svg>
     </article>
+
     <article class="metric-card green">
       <span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></span>
-      <div><strong>{{ succeeded }}</strong><span>Successful</span></div>
-      <svg class="metric-line" viewBox="0 0 150 44" fill="none" aria-hidden="true"><path d="M1 38c18-1 17-10 30-10s15-9 28-8 14 5 26 1 16-14 28-11 16-2 25-11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <div class="metric-meta">
+        <strong>{{ succeeded }}</strong>
+        <span>Successful</span>
+      </div>
+      <span class="metric-badge green" :if="deploys.length > 0">{{ successRate }}%</span>
+      <svg class="metric-line" viewBox="0 0 150 48" fill="none" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="sparkGreen" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#10b981" stop-opacity="0.26"/>
+            <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <path d="M2 42c18-1 17-10 30-10s15-9 28-8 14 5 26 1 16-14 28-11 16-2 36-11V48H2Z" fill="url(#sparkGreen)"/>
+        <path d="M2 42c18-1 17-10 30-10s15-9 28-8 14 5 26 1 16-14 28-11 16-2 36-11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      </svg>
     </article>
+
     <article class="metric-card red">
-      <span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8v5"/><path d="M12 16h.01"/><circle cx="12" cy="12" r="9"/></svg></span>
-      <div><strong>{{ failed }}</strong><span>Failed</span></div>
-      <svg class="metric-line" viewBox="0 0 150 44" fill="none" aria-hidden="true"><path d="M1 38c13-2 16-1 28-9s16 4 28-4 19 2 28-5 12-14 24-7 13-1 22-12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8v5"/><path d="M12 16h.01"/><circle cx="12" cy="12" r="9"/></svg></span>
+      <div class="metric-meta">
+        <strong>{{ failed }}</strong>
+        <span>Failed</span>
+      </div>
+      <span class="metric-badge red" :if="deploys.length > 0">{{ failureRate }}%</span>
+      <svg class="metric-line" viewBox="0 0 150 48" fill="none" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="sparkRed" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#ef4444" stop-opacity="0.24"/>
+            <stop offset="100%" stop-color="#ef4444" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <path d="M2 42c13-2 16-1 28-9s16 4 28-4 19 2 28-5 12-14 24-7 13-1 40-12V48H2Z" fill="url(#sparkRed)"/>
+        <path d="M2 42c13-2 16-1 28-9s16 4 28-4 19 2 28-5 12-14 24-7 13-1 40-12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      </svg>
     </article>
+
     <article class="metric-card blue">
-      <span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
-      <div><strong>{{ averageDuration }}</strong><span>Avg. duration</span></div>
-      <svg class="metric-line" viewBox="0 0 150 44" fill="none" aria-hidden="true"><path d="M1 38c14-1 14-10 27-9s11-12 26-10 15 6 27-1 12 3 25-2 15-16 25-11 10 2 18-13" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+      <div class="metric-meta">
+        <strong>{{ averageDuration }}</strong>
+        <span>Avg. Duration</span>
+      </div>
+      <svg class="metric-line" viewBox="0 0 150 48" fill="none" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="sparkBlue" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.24"/>
+            <stop offset="100%" stop-color="#3b82f6" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <path d="M2 42c14-1 14-10 27-9s11-12 26-10 15 6 27-1 12 3 25-2 15-16 25-11 10 2 18-13V48H2Z" fill="url(#sparkBlue)"/>
+        <path d="M2 42c14-1 14-10 27-9s11-12 26-10 15 6 27-1 12 3 25-2 15-16 25-11 10 2 18-13" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      </svg>
     </article>
   </section>
 
   <div class="dashboard-columns">
     <section class="deployments-panel" aria-labelledby="deployments-title">
       <div class="panel-header">
-        <div class="panel-title"><span class="panel-stack" aria-hidden="true">◆</span><h2 id="deployments-title">Your deployments</h2></div>
-        <div class="status-tabs" aria-label="Filter deployments by status">
-          <button type="button" :class.active="statusFilter === 'all'" @click="statusFilter = 'all'">All</button>
-          <button type="button" :class.active="statusFilter === 'succeeded'" @click="statusFilter = 'succeeded'">Successful</button>
-          <button type="button" :class.active="statusFilter === 'active'" @click="statusFilter = 'active'">In progress</button>
-          <button type="button" :class.active="statusFilter === 'failed'" @click="statusFilter = 'failed'">Failed</button>
+        <div class="panel-title">
+          <span class="panel-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+          </span>
+          <h2 id="deployments-title">Your Deployments</h2>
+        </div>
+        <div class="panel-filters">
+          <div class="status-tabs" aria-label="Filter deployments by environment">
+            <button type="button" :class.active="envFilter === 'all'" @click="envFilter = 'all'">All</button>
+            <button type="button" :each="tab in envTabs" :class.active="envFilter === tab.key" @click="envFilter = tab.key">{{ tab.label }}</button>
+          </div>
+          <select class="dash-status-select" aria-label="Filter by status" :value="statusFilter" @change="statusFilter = $event.target.value">
+            <option value="all">All statuses</option>
+            <option value="succeeded">Successful</option>
+            <option value="active">In progress</option>
+            <option value="failed">Failed</option>
+          </select>
         </div>
       </div>
+
       <div class="dashboard-table-wrap">
         <table class="dashboard-table">
-          <thead><tr><th>Deployment</th><th>Environment</th><th>Status</th><th>Last activity</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
+          <thead>
+            <tr>
+              <th>Deployment</th>
+              <th>Environment</th>
+              <th>Status</th>
+              <th>Last activity</th>
+              <th class="dash-actions-col">Actions</th>
+            </tr>
+          </thead>
           <tbody>
-            <tr :if="visibleDeploys.length === 0"><td colspan="5" class="dash-empty">{{ loading ? "Loading deployments…" : "No deployments match your search." }}</td></tr>
+            <tr :if="visibleDeploys.length === 0">
+              <td colspan="5" class="dash-empty">{{ loading ? "Loading deployments…" : "No deployments match your filter." }}</td>
+            </tr>
             <tr :each="deployment in visibleDeploys">
-              <td><button type="button" class="deployment-name" @click="openDeploy(deployment.id)"><strong>{{ deployment.project }}</strong><span>{{ deployment.version }}</span></button></td>
+              <td>
+                <button type="button" class="deployment-name" @click="openDeploy(deployment.id)">
+                  <span class="deployment-icon" aria-hidden="true">
+                    <svg :if="providerOf(deployment) === 'github'" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+                    <svg :elseif="providerOf(deployment) === 'gitlab'" viewBox="0 0 24 24" fill="none"><path d="M22.65 14.39 12 22.13 1.35 14.39a.84.84 0 0 1-.3-.94l1.22-3.78 2.44-7.51a.42.42 0 0 1 .82 0l2.44 7.51h8.06l2.44-7.51a.42.42 0 0 1 .82 0l2.44 7.51 1.22 3.78a.84.84 0 0 1-.3.94z" fill="#fc6d26"/><path d="M12 22.13 16.03 9.67H7.97L12 22.13z" fill="#e24329"/><path d="M12 22.13 7.97 9.67H2.27L12 22.13z" fill="#fc6d26"/><path d="M2.27 9.67 1.05 13.45a.84.84 0 0 0 .3.94L12 22.13 2.27 9.67z" fill="#fca326"/><path d="M12 22.13 16.03 9.67h5.7L12 22.13z" fill="#fc6d26"/><path d="m21.73 9.67 1.22 3.78a.84.84 0 0 1-.3.94L12 22.13l9.73-12.46z" fill="#fca326"/></svg>
+                    <svg :else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>
+                  </span>
+                  <span class="deployment-text">
+                    <strong>{{ deployment.project }}</strong>
+                    <span>{{ deployment.version }}</span>
+                  </span>
+                </button>
+              </td>
               <td><span :class="`environment-pill ${deployment.environment.toLowerCase()}`">{{ deployment.environment }}</span></td>
               <td><span :class="statusClass(deployment.status)"><span aria-hidden="true">{{ deployment.status === "succeeded" ? "✓" : deployment.status === "failed" ? "!" : "◷" }}</span>{{ statusLabel(deployment.status) }}</span></td>
               <td class="dash-time">{{ relativeTime(deployment.finished_at || deployment.requested_at) }}</td>
-              <td><div class="dash-actions"><button type="button" class="row-menu" :aria-label="`Open deployment ${deployment.id}`" @click="openDeploy(deployment.id)">•••</button><button type="button" class="row-menu cancel" :if="canOperate && deployment.status === 'queued'" :aria-label="`Cancel deployment ${deployment.id}`" @click="cancelDeploy(deployment.id)">×</button></div></td>
+              <td>
+                <div class="dash-actions">
+                  <button type="button" class="row-menu" :aria-label="`Open deployment ${deployment.id}`" @click="openDeploy(deployment.id)">•••</button>
+                  <button type="button" class="row-menu cancel" :if="canOperate && deployment.status === 'queued'" :aria-label="`Cancel deployment ${deployment.id}`" @click="cancelDeploy(deployment.id)">×</button>
+                </div>
+              </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <footer class="panel-footer"><span>Showing {{ visibleDeploys.length }} of {{ deploys.length }} deployments</span><a href="/deploys" @click.prevent="goToDeploys">View all deployments <span aria-hidden="true">→</span></a></footer>
+      <footer class="panel-footer">
+        <span>Showing {{ visibleDeploys.length }} of {{ deploys.length }} deployments</span>
+        <a href="/deploys" @click.prevent="goToDeploys">View all deployments <span aria-hidden="true">→</span></a>
+      </footer>
     </section>
 
     <aside class="activity-panel" aria-labelledby="activity-title">
-      <div class="activity-heading"><span aria-hidden="true">ϟ</span><h2 id="activity-title">Recent activity</h2></div>
+      <div class="activity-heading">
+        <span class="activity-bolt" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+        </span>
+        <h2 id="activity-title">Recent Activity</h2>
+      </div>
       <ol class="activity-list">
         <li :if="deploys.length === 0" class="activity-empty">Activity will appear when deployments are created.</li>
         <li :each="deployment in deploys.slice(0, 5)">
           <span :class="`activity-dot ${deployment.status}`"></span>
-          <button type="button" @click="openDeploy(deployment.id)"><strong>{{ `Deployment ${statusLabel(deployment.status).toLowerCase()}` }}</strong><span>{{ deployment.project }} · {{ deployment.environment }}</span></button>
+          <button type="button" @click="openDeploy(deployment.id)">
+            <strong>{{ `Deployment ${statusLabel(deployment.status).toLowerCase()}` }}</strong>
+            <span>{{ deployment.project }} · {{ deployment.environment }}</span>
+          </button>
           <time>{{ relativeTime(deployment.finished_at || deployment.requested_at) }}</time>
         </li>
       </ol>
-      <a class="activity-footer" href="/deploys" @click.prevent="goToDeploys">View all activity <span aria-hidden="true">→</span></a>
+      <a class="activity-footer" href="/audit" @click.prevent="goToAudit">View all activity <span aria-hidden="true">→</span></a>
     </aside>
   </div>
 
@@ -216,9 +390,24 @@
     <summary>Manual deploy</summary>
     <form @submit.prevent="dispatchDeploy">
       <div class="form-row">
-        <div><label for="d-proj">Deploy</label><select id="d-proj" class="cselect" :value="dispatchProject" @change="dispatchProject = $event.target.value"><button type="button"><selectedcontent></selectedcontent></button><option :each="project in projects" :value="project">{{ project }}</option></select></div>
-        <div><label for="d-env">Environment</label><select id="d-env" class="cselect" :value="dispatchEnv" @change="dispatchEnv = $event.target.value"><button type="button"><selectedcontent></selectedcontent></button><option :each="env in envNames" :value="env">{{ env }}</option></select></div>
-        <div><label for="d-ver">Version / tag</label><input id="d-ver" type="text" required placeholder="v1.2.3" :value="dispatchVersion" @input="dispatchVersion = $event.target.value" /></div>
+        <div>
+          <label for="d-proj">Deploy</label>
+          <select id="d-proj" class="cselect" :value="dispatchProject" @change="dispatchProject = $event.target.value">
+            <button type="button"><selectedcontent></selectedcontent></button>
+            <option :each="project in projects" :value="project">{{ project }}</option>
+          </select>
+        </div>
+        <div>
+          <label for="d-env">Environment</label>
+          <select id="d-env" class="cselect" :value="dispatchEnv" @change="dispatchEnv = $event.target.value">
+            <button type="button"><selectedcontent></selectedcontent></button>
+            <option :each="env in envNames" :value="env">{{ env }}</option>
+          </select>
+        </div>
+        <div>
+          <label for="d-ver">Version / tag</label>
+          <input id="d-ver" type="text" required placeholder="v1.2.3" :value="dispatchVersion" @input="dispatchVersion = $event.target.value" />
+        </div>
       </div>
       <button class="btn" type="submit" :disabled="dispatching">{{ dispatching ? "Dispatching…" : "Dispatch deploy" }}</button>
     </form>
@@ -226,6 +415,10 @@
 
   <details class="dashboard-utilities" :if="denials.length > 0">
     <summary>Rejected requests ({{ denials.length }})</summary>
-    <div class="dashboard-denials" :each="denial in denials"><span>{{ relativeTime(denial.at) }}</span><strong>{{ denial.project }} / {{ denial.environment }}</strong><span>{{ denial.reason }}</span></div>
+    <div class="dashboard-denials" :each="denial in denials">
+      <span>{{ relativeTime(denial.at) }}</span>
+      <strong>{{ denial.project }} / {{ denial.environment }}</strong>
+      <span>{{ denial.reason }}</span>
+    </div>
   </details>
 </main>

@@ -421,6 +421,12 @@
       if (!newDelivTarget && targets.length > 0) {
         newDelivTarget = targets[0].name;
       }
+      if (store.openNewDeployModal) {
+        store.openNewDeployModal = false;
+        if (store.user?.role === "owner") {
+          window.requestAnimationFrame(() => openNewModal());
+        }
+      }
     } catch (e) {
       notify("err", e.message);
     }
@@ -688,6 +694,12 @@
       return "Not a valid regular expression.";
     }
     return null; // syntactically plausible: ask the server
+  };
+
+  const onPatternInput = (key, val) => {
+    if (key === "trig") newTrigRefPattern = val;
+    else newFetchPattern = val;
+    checkPattern(key, val);
   };
 
   const checkPattern = (key, pat) => {
@@ -1101,26 +1113,25 @@
 <main class="wrap view-enter">
   <header class="page-header">
     <div>
-      <div class="kicker">Pipelines</div>
-      <h1>Deploys</h1>
+      <h1>Projects</h1>
       <p class="lede">
-        Each deploy runs four stages: Triggers → Fetches → Transforms → Deliveries. Every change is recorded in the audit log.
+        Configure deployment pipelines: Triggers → Fetches → Transforms → Deliveries.
       </p>
     </div>
     <div class="page-actions" :if="isOwner">
-      <button type="button" class="btn" @click="openNewModal">+ New deploy</button>
+      <button type="button" class="btn" @click="openNewModal">+ New deployment</button>
     </div>
   </header>
 
   <div class="section-bar">
-    <h2>UI-managed deploys</h2>
+    <h2>UI-managed projects</h2>
     <span class="mono muted">{{ managedProjects.length }} configured</span>
   </div>
   <div class="table-wrap">
     <table>
       <thead>
         <tr>
-          <th>Deploy</th>
+          <th>Project</th>
           <th>Triggers</th>
           <th>Fetches</th>
           <th>Transforms</th>
@@ -1132,7 +1143,7 @@
       <tbody>
         <tr :if="managedProjects.length === 0">
           <td colspan="7" class="empty-state">
-            No UI-managed deploys yet. Click <strong>+ New deploy</strong> to configure one.
+            No UI-managed projects yet. Click <strong>+ New deployment</strong> to configure one.
           </td>
         </tr>
         <tr :each="p in managedProjects">
@@ -1157,17 +1168,17 @@
   </div>
 
   <div class="section-bar">
-    <h2>YAML-configured deploys (read-only)</h2>
+    <h2>YAML-configured projects (read-only)</h2>
     <span class="mono muted">{{ yamlProjects.length }} loaded</span>
   </div>
   <div class="table-wrap">
     <table>
       <thead>
-        <tr><th>Deploy</th><th>Fetch (OCI image)</th><th>Environments</th><th>Source</th></tr>
+        <tr><th>Project</th><th>Fetch (OCI image)</th><th>Environments</th><th>Source</th></tr>
       </thead>
       <tbody>
         <tr :if="yamlProjects.length === 0">
-          <td colspan="4" class="empty-state">No YAML deploys loaded.</td>
+          <td colspan="4" class="empty-state">No YAML projects loaded.</td>
         </tr>
         <tr :each="p in yamlProjects">
           <td class="mono"><strong>{{ p.name }}</strong></td>
@@ -1530,7 +1541,7 @@
                   :aria-invalid="patternState.trig.status === 'err'"
                   aria-describedby="tr-ref-fb"
                   :value="newTrigRefPattern"
-                  @input="newTrigRefPattern = $event.target.value; checkPattern('trig', $event.target.value)"
+                  @input="onPatternInput('trig', $event.target.value)"
                 />
                 <div class="field-feedback" id="tr-ref-fb" aria-live="polite">
                   <span class="badge muted" :if="patternState.trig.status === 'checking'">Checking…</span>
@@ -1649,7 +1660,7 @@
                   :aria-invalid="patternState.trig.status === 'err'"
                   aria-describedby="tr-gl-ref-fb"
                   :value="newTrigRefPattern"
-                  @input="newTrigRefPattern = $event.target.value; checkPattern('trig', $event.target.value)"
+                  @input="onPatternInput('trig', $event.target.value)"
                 />
                 <div class="field-feedback" id="tr-gl-ref-fb" aria-live="polite">
                   <span class="badge muted" :if="patternState.trig.status === 'checking'">Checking…</span>
@@ -1765,7 +1776,7 @@
                 :aria-invalid="patternState.fetch.status === 'err'"
                 aria-describedby="ft-pat-fb"
                 :value="newFetchPattern"
-                @input="newFetchPattern = $event.target.value; checkPattern('fetch', $event.target.value)"
+                @input="onPatternInput('fetch', $event.target.value)"
               />
               <div class="field-feedback" id="ft-pat-fb" aria-live="polite">
                 <span class="badge muted" :if="patternState.fetch.status === 'checking'">Checking…</span>
