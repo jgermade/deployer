@@ -96,9 +96,9 @@
             @change="newRole = $event.target.value"
           >
             <button type="button"><selectedcontent></selectedcontent></button>
-            <option value="member">Member (read-only)</option>
-            <option value="admin">Admin (operate + manage members)</option>
-            <option value="owner" :if="isOwner">Owner (full control)</option>
+            <option value="member"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>Member (read-only)</option>
+            <option value="admin"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>Admin (operate + manage members)</option>
+            <option value="owner" :if="isOwner"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 6 4 11h12l4-11-6 5-4-7-4 7Z"/><path d="M6 21h12"/></svg>Owner (full control)</option>
           </select>
         </div>
       </div>
@@ -139,9 +139,9 @@
                 @change="changeRole(u.email, $event.target.value)"
               >
                 <button type="button"><selectedcontent></selectedcontent></button>
-                <option value="member">Member</option>
-                <option value="admin">Admin</option>
-                <option value="owner" :if="isOwner">Owner</option>
+                <option value="member"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>Member</option>
+                <option value="admin"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>Admin</option>
+                <option value="owner" :if="isOwner"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 6 4 11h12l4-11-6 5-4-7-4 7Z"/><path d="M6 21h12"/></svg>Owner</option>
               </select>
               <button
                 type="button"

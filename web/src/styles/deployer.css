@@ -1470,9 +1470,16 @@ input[aria-invalid="true"]:focus {
     cursor: pointer;
   }
 
+  /* SVG chevron (masked, so it follows the text colour). */
   select.cselect::picker-icon {
-    content: "▾";
-    color: var(--muted);
+    content: "";
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    background-color: currentColor;
+    color: #5f6f8f;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
     transition: transform var(--dur) var(--ease);
   }
 
@@ -1482,13 +1489,28 @@ input[aria-invalid="true"]:focus {
   }
 
   select.cselect::picker(select) {
-    margin-top: var(--space-1);
-    padding: var(--space-1);
+    margin-top: 6px;
+    padding: 6px;
     min-width: anchor-size(width);
     background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-lg);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    box-shadow: 0 12px 32px rgba(30, 41, 79, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+  }
+
+  /* The checkmark the browser draws before the checked option. */
+  select.cselect option::checkmark {
+    display: none;
+  }
+
+  select.cselect selectedcontent {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 
   select.cselect option {
@@ -1508,10 +1530,32 @@ input[aria-invalid="true"]:focus {
   }
 
   select.cselect option:checked {
-    background: var(--accent-soft);
-    color: var(--accent);
+    background: #fff0e6;
+    color: #c2410c;
     font-weight: var(--weight-semibold);
   }
+
+  select.cselect option:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+}
+
+/* Option icons: always inline SVG; <selectedcontent> clones them into the
+   closed select's button. Coloured variants mirror the status pills. */
+.opt-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: #5f6f8f;
+}
+
+.opt-icon.ok { color: #14a352; }
+.opt-icon.err { color: #e11d38; }
+.opt-icon.run { color: #f27a00; }
+
+option:checked .opt-icon:not(.ok):not(.err):not(.run) {
+  color: currentColor;
 }
 
 /* Form rows: one column on mobile, auto-fit columns from sm. */
@@ -2388,11 +2432,12 @@ td.empty-state {
   content: "";
 }
 
-.dash-status-select {
+select.dash-status-select {
   width: auto;
+  min-width: 10.5rem;
   min-height: 38px;
   margin-bottom: 0;
-  padding: 0.3rem 2rem 0.3rem 0.9rem;
+  padding: 0.3rem 0.75rem;
   border: 1px solid #e1e7f0;
   border-radius: 10px;
   background-color: #f8fafd;
@@ -3648,4 +3693,20 @@ dialog.modal-dialog.confirm-dialog {
 td.cell-time {
   color: #1f2c47;
   white-space: nowrap;
+}
+
+/* One-line explanation at the top of a tab panel. */
+.tab-intro {
+  margin: 0 0 var(--space-4);
+  font-size: var(--text-sm);
+}
+
+/* A table inside a tabbed card sits flush with the card's padding. */
+.card > [role="tabpanel"] > .table-wrap:last-child {
+  margin-bottom: 0;
+}
+
+.tab-btn.active:hover:not(:disabled) {
+  background: transparent;
+  color: #d9480f;
 }

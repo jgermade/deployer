@@ -13,6 +13,13 @@
   // Modal state (shared between New deploy & Edit deploy)
   let editingExisting = false;
   let activeTab = "triggers";
+  // Project list tabs: "managed" (UI) or "yaml" (read-only config file).
+  let listTab = "managed";
+  let listTabChosen = false;
+  const selectListTab = (tab) => {
+    listTab = tab;
+    listTabChosen = true;
+  };
 
   // Deploy identity
   let deployName = "";
@@ -419,6 +426,10 @@
       ]);
       yamlProjects = pData.yaml_projects || [];
       managedProjects = pData.managed_projects || [];
+      // Until the user picks a tab, open the one that has projects.
+      if (!listTabChosen) {
+        listTab = managedProjects.length === 0 && yamlProjects.length > 0 ? "yaml" : "managed";
+      }
       targets = tData.targets || [];
       if (!newDelivTarget && targets.length > 0) {
         newDelivTarget = targets[0].name;
@@ -1133,10 +1144,32 @@
     </div>
   </header>
 
-  <div class="section-bar">
-    <h2>UI-managed projects</h2>
-    <span class="mono muted">{{ managedProjects.length }} configured</span>
+  <div class="card">
+  <div class="tabs" role="tablist" aria-label="Project source">
+    <button
+      type="button"
+      role="tab"
+      class="tab-btn"
+      :class.active="listTab === 'managed'"
+      :aria-selected="listTab === 'managed' ? 'true' : 'false'"
+      @click="selectListTab('managed')"
+    >
+      <span>UI-managed</span><span class="count">{{ managedProjects.length }}</span>
+    </button>
+    <button
+      type="button"
+      role="tab"
+      class="tab-btn"
+      :class.active="listTab === 'yaml'"
+      :aria-selected="listTab === 'yaml' ? 'true' : 'false'"
+      @click="selectListTab('yaml')"
+    >
+      <span>YAML-configured</span><span class="count">{{ yamlProjects.length }}</span>
+    </button>
   </div>
+
+  <div :if="listTab === 'managed'" role="tabpanel">
+  <p class="muted tab-intro">Pipelines created and edited here. Owners can edit or delete them.</p>
   <div class="table-wrap">
     <table>
       <thead>
@@ -1176,11 +1209,10 @@
       </tbody>
     </table>
   </div>
-
-  <div class="section-bar">
-    <h2>YAML-configured projects (read-only)</h2>
-    <span class="mono muted">{{ yamlProjects.length }} loaded</span>
   </div>
+
+  <div :if="listTab === 'yaml'" role="tabpanel">
+  <p class="muted tab-intro">Loaded from the server's YAML config file. Read-only here: change them in the file.</p>
   <div class="table-wrap">
     <table>
       <thead>
@@ -1198,6 +1230,8 @@
         </tr>
       </tbody>
     </table>
+  </div>
+  </div>
   </div>
 </main>
 
@@ -1451,11 +1485,11 @@
                 <label for="tr-gh-kind">Event</label>
                 <select id="tr-gh-kind" class="cselect" :value="newTrigKind" @change="selectTrigKind($event.target.value)">
                   <button type="button"><selectedcontent></selectedcontent></button>
-                  <option value="github_release">Release published (Webhook)</option>
-                  <option value="github_tag">Tag push — refs/tags/* (Webhook)</option>
-                  <option value="github_branch">Branch push — refs/heads/* (Webhook)</option>
-                  <option value="github_deployment">GitHub Deployment / Environment (Webhook)</option>
-                  <option value="github_oidc">GitHub Actions (OIDC JWT)</option>
+                  <option value="github_release"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7Z"/><path d="m3 7 9 5 9-5M12 12v10"/></svg>Release published (Webhook)</option>
+                  <option value="github_tag"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2H2v10l9.3 9.3a1 1 0 0 0 1.4 0l7.3-7.3a1 1 0 0 0 0-1.4Z"/><circle cx="7" cy="7" r="1.5"/></svg>Tag push — refs/tags/* (Webhook)</option>
+                  <option value="github_branch"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 3v12M18 9a9 9 0 0 1-9 9"/></svg>Branch push — refs/heads/* (Webhook)</option>
+                  <option value="github_deployment"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 13v8M8 17l4-4 4 4"/><path d="M20 16.6A5 5 0 0 0 18 7h-1.3A8 8 0 1 0 4 15.3"/></svg>GitHub Deployment / Environment (Webhook)</option>
+                  <option value="github_oidc"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg>GitHub Actions (OIDC JWT)</option>
                 </select>
               </div>
 
@@ -1575,10 +1609,10 @@
                 <label for="tr-gl-kind">Event</label>
                 <select id="tr-gl-kind" class="cselect" :value="newTrigKind" @change="selectTrigKind($event.target.value)">
                   <button type="button"><selectedcontent></selectedcontent></button>
-                  <option value="gitlab_release">Release created (Webhook)</option>
-                  <option value="gitlab_tag">Tag push — refs/tags/* (Webhook)</option>
-                  <option value="gitlab_branch">Branch push — refs/heads/* (Webhook)</option>
-                  <option value="gitlab_oidc">GitLab CI (OIDC JWT)</option>
+                  <option value="gitlab_release"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7Z"/><path d="m3 7 9 5 9-5M12 12v10"/></svg>Release created (Webhook)</option>
+                  <option value="gitlab_tag"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2H2v10l9.3 9.3a1 1 0 0 0 1.4 0l7.3-7.3a1 1 0 0 0 0-1.4Z"/><circle cx="7" cy="7" r="1.5"/></svg>Tag push — refs/tags/* (Webhook)</option>
+                  <option value="gitlab_branch"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 3v12M18 9a9 9 0 0 1-9 9"/></svg>Branch push — refs/heads/* (Webhook)</option>
+                  <option value="gitlab_oidc"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg>GitLab CI (OIDC JWT)</option>
                 </select>
               </div>
 
@@ -1696,8 +1730,8 @@
                 <label for="tr-custom-kind">Event</label>
                 <select id="tr-custom-kind" class="cselect" :value="newTrigKind" @change="selectTrigKind($event.target.value)">
                   <button type="button"><selectedcontent></selectedcontent></button>
-                  <option value="custom_webhook">Signed Generic Webhook (HMAC-SHA256)</option>
-                  <option value="oidc">Custom OIDC JWT</option>
+                  <option value="custom_webhook"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>Signed Generic Webhook (HMAC-SHA256)</option>
+                  <option value="oidc"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg>Custom OIDC JWT</option>
                 </select>
               </div>
             </div>
@@ -1767,9 +1801,9 @@
               <label for="ft-src">Source</label>
               <select id="ft-src" class="cselect" :value="newFetchSource" @change="newFetchSource = $event.target.value">
                 <button type="button"><selectedcontent></selectedcontent></button>
-                <option value="oci">OCI Registry (digest + cosign)</option>
-                <option value="github_release">GitHub Release asset (SHA-256)</option>
-                <option value="https">HTTPS Archive (checksum)</option>
+                <option value="oci"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>OCI Registry (digest + cosign)</option>
+                <option value="github_release"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path fill="currentColor" stroke="none" d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-2.12c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>GitHub Release asset (SHA-256)</option>
+                <option value="https"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 4 10 15 15 0 0 1-4 10 15 15 0 0 1-4-10 15 15 0 0 1 4-10Z"/></svg>HTTPS Archive (checksum)</option>
               </select>
             </div>
             <div>
@@ -1859,12 +1893,12 @@
               <label for="tf-type">Operation</label>
               <select id="tf-type" class="cselect" :value="newTransformType" @change="newTransformType = $event.target.value">
                 <button type="button"><selectedcontent></selectedcontent></button>
-                <option value="extract_tar">extract_tar (.tar / .tar.gz / .tgz, anti zip-slip &amp; gzip-bomb)</option>
-                <option value="extract_zip">extract_zip (.zip archive, anti zip-slip &amp; zip-bomb)</option>
-                <option value="subdir">subdir (select subdirectory, e.g. dist/)</option>
-                <option value="strip_prefix">strip_prefix (strip leading path prefix)</option>
-                <option value="rename">rename (move/rename file inside bundle)</option>
-                <option value="js">js (sandboxed QuickJS / LLRT engine — no fs/net/shell)</option>
+                <option value="extract_tar"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"/></svg>extract_tar (.tar / .tar.gz / .tgz, anti zip-slip &amp; gzip-bomb)</option>
+                <option value="extract_zip"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"/></svg>extract_zip (.zip archive, anti zip-slip &amp; zip-bomb)</option>
+                <option value="subdir"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>subdir (select subdirectory, e.g. dist/)</option>
+                <option value="strip_prefix"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/></svg>strip_prefix (strip leading path prefix)</option>
+                <option value="rename"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>rename (move/rename file inside bundle)</option>
+                <option value="js"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg>js (sandboxed QuickJS / LLRT engine — no fs/net/shell)</option>
               </select>
             </div>
 
@@ -1940,8 +1974,8 @@
               <label for="dl-tgt">Target destination</label>
               <select id="dl-tgt" class="cselect" :value="newDelivTarget" @change="newDelivTarget = $event.target.value">
                 <button type="button"><selectedcontent></selectedcontent></button>
-                <option value="">Select target…</option>
-                <option :each="t in targets" :value="t.name">{{ t.name }} ({{ t.kind }})</option>
+                <option value=""><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>Select target…</option>
+                <option :each="t in targets" :value="t.name"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>{{ t.name }} ({{ t.kind }})</option>
               </select>
             </div>
           </div>

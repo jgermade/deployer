@@ -241,13 +241,13 @@
               @change="kind = $event.target.value"
             >
               <button type="button"><selectedcontent></selectedcontent></button>
-              <option value="ssh">SSH — pinned authorized_keys command</option>
-              <option value="compose">Docker Compose — digest-pinned pull/up</option>
-              <option value="s3">AWS S3 + CloudFront — OCI static sync</option>
-              <option value="kubernetes">Kubernetes — kubectl set image</option>
-              <option value="helm">Helm — atomic digest-pinned upgrade</option>
-              <option value="webhook">Outbound Webhook — signed JSON POST</option>
-              <option value="script">Local Script — fixed argv</option>
+              <option value="ssh"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"/></svg>SSH — pinned authorized_keys command</option>
+              <option value="compose"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9h18v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 9 5.5 4h13L21 9M8 13v4M12 13v4M16 13v4"/></svg>Docker Compose — digest-pinned pull/up</option>
+              <option value="s3"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>AWS S3 + CloudFront — OCI static sync</option>
+              <option value="kubernetes"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v7.5M12 14.5V22M2 12h7.5M14.5 12H22M4.9 4.9l5.3 5.3M13.8 13.8l5.3 5.3M19.1 4.9l-5.3 5.3M10.2 13.8l-5.3 5.3"/></svg>Kubernetes — kubectl set image</option>
+              <option value="helm"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="3"/><path d="M12 22V8M5 12H2a10 10 0 0 0 20 0h-3"/></svg>Helm — atomic digest-pinned upgrade</option>
+              <option value="webhook"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>Outbound Webhook — signed JSON POST</option>
+              <option value="script"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m8 9 3 3-3 3M13 15h3"/></svg>Local Script — fixed argv</option>
             </select>
           </div>
         </div>
@@ -276,8 +276,8 @@
               <label for="ssh-key">Dedicated SSH keypair</label>
               <select id="ssh-key" class="cselect" :value="sshKeyName" @change="sshKeyName = $event.target.value">
                 <button type="button"><selectedcontent></selectedcontent></button>
-                <option value="">Host default SSH agent / key</option>
-                <option :each="k in sshKeys" :value="k.name">{{ k.name }} ({{ k.fingerprint }})</option>
+                <option value=""><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"/></svg>Host default SSH agent / key</option>
+                <option :each="k in sshKeys" :value="k.name"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg>{{ k.name }} ({{ k.fingerprint }})</option>
               </select>
             </div>
           </div>

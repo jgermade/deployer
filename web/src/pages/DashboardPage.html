@@ -445,11 +445,12 @@
             <button type="button" :class.active="envFilter === 'all'" @click="envFilter = 'all'">All</button>
             <button type="button" :each="tab in envTabs" :class.active="envFilter === tab.key" @click="envFilter = tab.key">{{ tab.label }}</button>
           </div>
-          <select class="dash-status-select" aria-label="Filter by status" :value="statusFilter" @change="statusFilter = $event.target.value">
-            <option value="all">All statuses</option>
-            <option value="succeeded">Successful</option>
-            <option value="active">In progress</option>
-            <option value="failed">Failed</option>
+          <select class="cselect dash-status-select" aria-label="Filter by status" :value="statusFilter" @change="statusFilter = $event.target.value">
+            <button type="button"><selectedcontent></selectedcontent></button>
+            <option value="all"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>All statuses</option>
+            <option value="succeeded"><svg class="opt-icon ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="currentColor" stroke="none"/><path d="m7.5 12.3 3 3 6-6.3" stroke="#fff" stroke-width="2.4"/></svg>Successful</option>
+            <option value="active"><svg class="opt-icon run" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>In progress</option>
+            <option value="failed"><svg class="opt-icon err" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="currentColor" stroke="none"/><path d="M12 7v6M12 16.5v.01" stroke="#fff" stroke-width="2.4"/></svg>Failed</option>
           </select>
         </div>
       </div>
@@ -540,14 +541,14 @@
           <label for="d-proj">Deploy</label>
           <select id="d-proj" class="cselect" :value="dispatchProject" @change="dispatchProject = $event.target.value">
             <button type="button"><selectedcontent></selectedcontent></button>
-            <option :each="project in projects" :value="project">{{ project }}</option>
+            <option :each="project in projects" :value="project"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>{{ project }}</option>
           </select>
         </div>
         <div>
           <label for="d-env">Environment</label>
           <select id="d-env" class="cselect" :value="dispatchEnv" @change="dispatchEnv = $event.target.value">
             <button type="button"><selectedcontent></selectedcontent></button>
-            <option :each="env in envNames" :value="env">{{ env }}</option>
+            <option :each="env in envNames" :value="env"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>{{ env }}</option>
           </select>
         </div>
         <div>

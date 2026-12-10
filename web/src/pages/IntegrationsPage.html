@@ -662,8 +662,8 @@
             <label for="n-kind">Channel type</label>
             <select id="n-kind" class="cselect" :value="nKind" @change="nKind = $event.target.value">
               <button type="button"><selectedcontent></selectedcontent></button>
-              <option value="slack">Slack Incoming Webhook</option>
-              <option value="webhook">Signed JSON Webhook</option>
+              <option value="slack"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg>Slack Incoming Webhook</option>
+              <option value="webhook"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>Signed JSON Webhook</option>
             </select>
           </div>
         </div>
