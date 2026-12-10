@@ -1,8 +1,8 @@
 <script :setup="{ modalOnly }">
   // `modalOnly`: mounted over another view (the Dashboard's "New deployment"
   // button) to show just the create dialog, without the project list.
-  const [{ store, apiGet, apiPost, navigate, notify, confirmAction }, fmt, { startSheetDrag }] =
-    await $importAll(["../lib/api.js", "../lib/format.js", "../lib/sheet.js"]);
+  const [{ store, apiGet, apiPost, navigate, notify, confirmAction }, fmt, { startSheetDrag }, EntityIcon] =
+    await $importAll(["../lib/api.js", "../lib/format.js", "../lib/sheet.js", "../components/EntityIcon.html"]);
 
   let yamlProjects = [];
   let managedProjects = [];
@@ -14,13 +14,6 @@
   let editingExisting = false;
   let activeTab = "triggers";
   // Project list tabs: "managed" (UI) or "yaml" (read-only config file).
-  let listTab = "managed";
-  let listTabChosen = false;
-  const selectListTab = (tab) => {
-    listTab = tab;
-    listTabChosen = true;
-  };
-
   // Deploy identity
   let deployName = "";
   let defaultEnv = "production";
@@ -408,10 +401,6 @@
       ]);
       yamlProjects = pData.yaml_projects || [];
       managedProjects = pData.managed_projects || [];
-      // Until the user picks a tab, open the one that has projects.
-      if (!listTabChosen) {
-        listTab = managedProjects.length === 0 && yamlProjects.length > 0 ? "yaml" : "managed";
-      }
       targets = tData.targets || [];
       if (!newDelivTarget && targets.length > 0) {
         newDelivTarget = targets[0].name;
@@ -1076,7 +1065,6 @@
     }
   };
 
-  const countTriggers = (p) => normalizeTriggers(p.config || {}).length;
   const summarizeTriggers = (p) => {
     const list = normalizeTriggers(p.config || {});
     if (list.length === 0) return "none";
@@ -1124,103 +1112,61 @@
     </div>
   </header>
 
-  <div class="card">
-  <div class="tabs">
-  <div class="tabs-list" role="tablist" aria-label="Project source">
-    <button
-      type="button"
-      role="tab"
-      class="tab-btn"
-      :class.active="listTab === 'managed'"
-      :aria-selected="listTab === 'managed' ? 'true' : 'false'"
-      @click="selectListTab('managed')"
-    >
-      <span>UI-managed</span><span class="count">{{ managedProjects.length }}</span>
-    </button>
-    <button
-      type="button"
-      role="tab"
-      class="tab-btn"
-      :class.active="listTab === 'yaml'"
-      :aria-selected="listTab === 'yaml' ? 'true' : 'false'"
-      @click="selectListTab('yaml')"
-    >
-      <span>YAML-configured</span><span class="count">{{ yamlProjects.length }}</span>
-    </button>
-  </div>
-  <!-- New deployments are UI-managed; the action sits next to the tabs. -->
-  <div class="tabs-actions" :if="isOwner">
-    <button type="button" class="btn sm" aria-label="New deployment" @click="openNewModal">
+  <div class="section-bar section-bar-first section-bar-action">
+    <div class="section-bar-title">
+      <h2>UI-managed</h2>
+      <span class="muted">{{ managedProjects.length }} {{ managedProjects.length === 1 ? "project" : "projects" }}</span>
+    </div>
+    <button type="button" class="btn sm" :if="isOwner" @click="openNewModal">
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-      <span class="btn-label">New deployment</span>
+      New deployment
     </button>
   </div>
+  <div class="card">
+    <ul class="entity-list" :if="managedProjects.length > 0">
+      <li class="entity-item" :each="p in managedProjects">
+        <EntityIcon :kind="'project'" />
+        <div class="entity-meta">
+          <div class="entity-title">
+            <strong>{{ p.name }}</strong>
+          </div>
+          <div class="entity-sub">
+            {{ summarizeTriggers(p) }} → {{ summarizeFetches(p) }}{{ summarizeTransforms(p) !== "pass-through" ? (" → " + summarizeTransforms(p)) : "" }} → {{ summarizeDeliveries(p) }} ·
+            <span :title="fmt.fmtTime(p.updated_at)">updated {{ fmt.relTime(p.updated_at) }}</span>
+          </div>
+        </div>
+        <div class="row-actions" :if="isOwner">
+          <button type="button" class="btn secondary sm" @click="openEditModal(p)">Edit</button>
+          <button type="button" class="btn danger sm" @click="deleteProject(p.name)">Delete</button>
+        </div>
+      </li>
+    </ul>
+    <div class="empty-state" :else>No UI-managed projects yet. Create one with <strong>New deployment</strong>.</div>
   </div>
 
-  <div :if="listTab === 'managed'" role="tabpanel">
-  <p class="muted tab-intro">Pipelines created and edited here. Owners can edit or delete them.</p>
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th>Project</th>
-          <th>Triggers</th>
-          <th>Fetches</th>
-          <th>Transforms</th>
-          <th>Deliveries</th>
-          <th>Updated</th>
-          <th :if="isOwner">Actions</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr :if="managedProjects.length === 0">
-          <td colspan="7" class="empty-state">
-            No UI-managed projects yet. Click <strong>+ New deployment</strong> to configure one.
-          </td>
-        </tr>
-        <tr :each="p in managedProjects">
-          <td class="mono"><strong>{{ p.name }}</strong></td>
-          <td>
-            <span class="badge accent">{{ countTriggers(p) }}</span>
-            <span class="mono muted ml-sm">{{ summarizeTriggers(p) }}</span>
-          </td>
-          <td class="mono muted">{{ summarizeFetches(p) }}</td>
-          <td class="mono muted">{{ summarizeTransforms(p) }}</td>
-          <td class="mono">{{ summarizeDeliveries(p) }}</td>
-          <td class="cell-time" :title="fmt.fmtTime(p.updated_at)">{{ fmt.relTime(p.updated_at) }}</td>
-          <td :if="isOwner">
-            <div class="row-actions">
-              <button type="button" class="btn secondary sm" @click="openEditModal(p)">Edit</button>
-              <button type="button" class="btn danger sm" @click="deleteProject(p.name)">Delete</button>
-            </div>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+  <div class="section-bar section-bar-action">
+    <div class="section-bar-title">
+      <h2>YAML-configured</h2>
+      <span class="muted">{{ yamlProjects.length }} {{ yamlProjects.length === 1 ? "project" : "projects" }}</span>
+    </div>
+    <span class="muted section-bar-note">Read-only here: change them in the config file.</span>
   </div>
-  </div>
-
-  <div :if="listTab === 'yaml'" role="tabpanel">
-  <p class="muted tab-intro">Loaded from the server's YAML config file. Read-only here: change them in the file.</p>
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr><th>Project</th><th>Fetch (OCI image)</th><th>Environments</th><th>Source</th></tr>
-      </thead>
-      <tbody>
-        <tr :if="yamlProjects.length === 0">
-          <td colspan="4" class="empty-state">No YAML projects loaded.</td>
-        </tr>
-        <tr :each="p in yamlProjects">
-          <td class="mono"><strong>{{ p.name }}</strong></td>
-          <td class="mono muted">{{ p.image }}</td>
-          <td class="mono">{{ (p.environments || []).join(", ") }}</td>
-          <td><span class="badge muted">YAML</span></td>
-        </tr>
-      </tbody>
-    </table>
-  </div>
-  </div>
+  <div class="card">
+    <ul class="entity-list" :if="yamlProjects.length > 0">
+      <li class="entity-item" :each="p in yamlProjects">
+        <EntityIcon :kind="'yaml'" />
+        <div class="entity-meta">
+          <div class="entity-title">
+            <strong>{{ p.name }}</strong>
+            <span class="badge muted">YAML</span>
+          </div>
+          <div class="entity-sub">
+            <span class="mono">{{ p.image }}</span> · {{ (p.environments || []).join(", ") }}
+          </div>
+        </div>
+      </li>
+    </ul>
+    <div class="empty-state" :else>No projects in the YAML config file.</div>
   </div>
 </main>
 

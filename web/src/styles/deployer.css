@@ -1099,48 +1099,6 @@ button.link {
   display: none;
 }
 
-/* Tabs with an action: the tablist scrolls, the action stays at the right. */
-.tabs:has(> .tabs-actions) {
-  overflow: visible;
-}
-
-.tabs-list {
-  display: flex;
-  gap: var(--space-1);
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.tabs-list::-webkit-scrollbar {
-  display: none;
-}
-
-.tabs-actions {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-  margin-left: auto;
-  padding-left: var(--space-2);
-}
-
-/* Inside the bar a lighter shadow, so it does not spill onto the border. */
-.tabs-actions .btn {
-  box-shadow: 0 2px 6px rgba(184, 63, 10, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.2);
-}
-
-/* Phones: icon-only action (the button keeps its aria-label). */
-.tabs-actions .btn-label {
-  display: none;
-}
-
-@media (min-width: 640px) {
-  .tabs-actions .btn-label {
-    display: inline;
-  }
-}
-
 @media (min-width: 640px) {
   .tabs {
     margin: calc(var(--space-5) * -1) calc(var(--space-6) * -1) var(--space-6);
@@ -3943,15 +3901,15 @@ dialog.modal-dialog.wizard-dialog {
 }
 
 /* ==========================================================================
-   INTEGRATIONS: provider icons, connected list, provider grid
+   ENTITY LISTS (Integrations, Targets, Projects): icon tiles, item rows, provider grid
    ========================================================================== */
 
 /* jq79 wraps the component in a custom element: keep it out of layout. */
-c79-provider-icon {
+c79-entity-icon {
   display: contents;
 }
 
-.provider-icon {
+.entity-icon {
   display: inline-grid;
   place-items: center;
   width: 44px;
@@ -3962,40 +3920,48 @@ c79-provider-icon {
   color: #e0560a;
 }
 
-.provider-icon svg {
+.entity-icon svg {
   width: 22px;
   height: 22px;
 }
 
-.provider-icon.github { background: #eef0f3; color: #1f2328; }
-.provider-icon.gitlab { background: #fdeee9; color: #d93f1e; }
-.provider-icon.slack { background: #f6eef7; color: #611f69; }
-.provider-icon.registry { background: #eaf1ff; color: #2f62d9; }
+.entity-icon.github { background: #eef0f3; color: #1f2328; }
+.entity-icon.gitlab { background: #fdeee9; color: #d93f1e; }
+.entity-icon.slack { background: #f6eef7; color: #611f69; }
+.entity-icon.registry { background: #eaf1ff; color: #2f62d9; }
+.entity-icon.ssh,
+.entity-icon.script,
+.entity-icon.yaml { background: #eef0f3; color: #1f2a44; }
+.entity-icon.compose { background: #e8f2fd; color: #1d63ed; }
+.entity-icon.s3 { background: #fff4e5; color: #b45309; }
+.entity-icon.kubernetes { background: #eaf1ff; color: #326ce5; }
+.entity-icon.helm { background: #e6f4f8; color: #0f6c8e; }
+.entity-icon.key { background: #fdf6e3; color: #a16207; }
 
-.type-card .provider-icon {
+.type-card .entity-icon {
   grid-row: span 2;
 }
 
 /* Wizard header: same size and visibility as .modal-head-icon. */
-.modal-head-title .provider-icon {
+.modal-head-title .entity-icon {
   display: none;
   width: 40px;
   height: 40px;
 }
 
 @media (min-width: 640px) {
-  .modal-head-title .provider-icon {
+  .modal-head-title .entity-icon {
     display: inline-grid;
   }
 }
 
-.integration-list {
+.entity-list {
   list-style: none;
   margin: 0;
   padding: 0;
 }
 
-.integration-item {
+.entity-item {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -4004,16 +3970,16 @@ c79-provider-icon {
   border-top: 1px solid var(--card-border);
 }
 
-.integration-item:first-child {
+.entity-item:first-child {
   border-top: 0;
   padding-top: 0;
 }
 
-.integration-item:last-child {
+.entity-item:last-child {
   padding-bottom: 0;
 }
 
-.integration-meta {
+.entity-meta {
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
@@ -4021,7 +3987,7 @@ c79-provider-icon {
   min-width: 0;
 }
 
-.integration-title {
+.entity-title {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -4029,20 +3995,20 @@ c79-provider-icon {
   font-size: var(--text-base);
 }
 
-.integration-sub {
+.entity-sub {
   color: #5f6f8f;
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
 }
 
 /* On phones the actions drop below the text, aligned with it. */
-.integration-item > .row-actions {
+.entity-item > .row-actions {
   flex-wrap: wrap;
   margin-left: calc(44px + var(--space-4));
 }
 
 @media (min-width: 640px) {
-  .integration-item > .row-actions {
+  .entity-item > .row-actions {
     margin-left: 0;
   }
 }
@@ -4063,6 +4029,11 @@ c79-provider-icon {
 }
 
 .section-bar-title > .muted {
+  color: #5f6f8f;
+  font-size: var(--text-sm);
+}
+
+.section-bar-note {
   color: #5f6f8f;
   font-size: var(--text-sm);
 }

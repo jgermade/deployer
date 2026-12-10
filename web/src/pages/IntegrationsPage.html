@@ -1,6 +1,6 @@
 <script :setup>
-  const [{ apiGet, apiPost, notify, confirmAction }, { startSheetDrag }, ProviderIcon] =
-    await $importAll(["../lib/api.js", "../lib/sheet.js", "../components/ProviderIcon.html"]);
+  const [{ apiGet, apiPost, notify, confirmAction }, { startSheetDrag }, EntityIcon] =
+    await $importAll(["../lib/api.js", "../lib/sheet.js", "../components/EntityIcon.html"]);
 
   // Providers offered in the "Add an integration" grid and the wizard's first step.
   const PROVIDERS = {
@@ -568,60 +568,60 @@
     </button>
   </div>
   <div class="card">
-    <ul class="integration-list" :if="connections.length > 0">
-      <li class="integration-item" :each="c in connections">
-        <ProviderIcon :kind="c.kind === 'gitlab-oauth' ? 'gitlab' : c.kind" />
+    <ul class="entity-list" :if="connections.length > 0">
+      <li class="entity-item" :each="c in connections">
+        <EntityIcon :kind="c.kind === 'gitlab-oauth' ? 'gitlab' : c.kind" />
 
-        <div class="integration-meta" :if="c.kind === 'github'">
-          <div class="integration-title">
+        <div class="entity-meta" :if="c.kind === 'github'">
+          <div class="entity-title">
             <strong>{{ c.ref.owner_login || c.ref.app_name || c.ref.app_slug || ("App #" + c.ref.app_id) }}</strong>
             <span class="badge ok" :if="c.ref.connected">Connected</span>
             <span class="badge accent" :else>Pending install</span>
           </div>
-          <div class="integration-sub">
+          <div class="entity-sub">
             GitHub App {{ c.ref.app_name || c.ref.app_slug || "" }} · ID {{ c.ref.app_id }} · installation {{ c.ref.installation_id || "pending" }}
           </div>
         </div>
-        <div class="integration-meta" :elseif="c.kind === 'gitlab'">
-          <div class="integration-title">
+        <div class="entity-meta" :elseif="c.kind === 'gitlab'">
+          <div class="entity-title">
             <strong>{{ c.ref.name }}</strong>
             <span class="badge ok">Connected</span>
             <span class="badge" :if="c.ref.auth_kind === 'oauth'">OAuth</span>
             <span class="badge" :elseif="c.ref.has_access_token">Token</span>
           </div>
-          <div class="integration-sub">
+          <div class="entity-sub">
             GitLab · {{ c.ref.base_url }}{{ c.ref.username ? (" · @" + c.ref.username) : "" }} · webhook token {{ c.ref.has_webhook_secret ? "configured" : "none" }}
           </div>
         </div>
-        <div class="integration-meta" :elseif="c.kind === 'gitlab-oauth'">
-          <div class="integration-title">
+        <div class="entity-meta" :elseif="c.kind === 'gitlab-oauth'">
+          <div class="entity-title">
             <strong>GitLab OAuth app</strong>
             <span class="badge muted">Saved</span>
           </div>
-          <div class="integration-sub">{{ c.ref.base_url }} · application {{ c.ref.client_id }} · connects more accounts in one click</div>
+          <div class="entity-sub">{{ c.ref.base_url }} · application {{ c.ref.client_id }} · connects more accounts in one click</div>
         </div>
-        <div class="integration-meta" :elseif="c.kind === 'slack' || c.kind === 'webhook'">
-          <div class="integration-title">
+        <div class="entity-meta" :elseif="c.kind === 'slack' || c.kind === 'webhook'">
+          <div class="entity-title">
             <strong>{{ c.ref.name }}</strong>
             <span class="badge admin">{{ c.kind === "slack" ? "Slack" : "Webhook" }}</span>
             <span class="badge ok" :if="c.ref.has_secret">Signed</span>
           </div>
-          <div class="integration-sub">Notifications · {{ c.ref.url }}</div>
+          <div class="entity-sub">Notifications · {{ c.ref.url }}</div>
         </div>
-        <div class="integration-meta" :elseif="c.kind === 'registry'">
-          <div class="integration-title">
+        <div class="entity-meta" :elseif="c.kind === 'registry'">
+          <div class="entity-title">
             <strong>{{ c.ref.host }}</strong>
             <span class="badge ok" :if="c.ref.has_password">Credentials stored</span>
             <span class="badge muted" :else>No password</span>
           </div>
-          <div class="integration-sub">Container registry · user {{ c.ref.username }}</div>
+          <div class="entity-sub">Container registry · user {{ c.ref.username }}</div>
         </div>
-        <div class="integration-meta" :else>
-          <div class="integration-title">
+        <div class="entity-meta" :else>
+          <div class="entity-title">
             <strong>{{ c.ref.project }} / {{ c.ref.environment }}</strong>
             <span class="badge ok">HMAC-SHA256</span>
           </div>
-          <div class="integration-sub">Inbound webhook · {{ c.ref.endpoint }}</div>
+          <div class="entity-sub">Inbound webhook · {{ c.ref.endpoint }}</div>
         </div>
 
         <div class="row-actions" :if="c.kind === 'github'">
@@ -657,7 +657,7 @@
   </div>
   <div class="type-cards provider-grid">
     <button type="button" class="type-card" :each="p in PROVIDER_LIST" @click="openWizard(p.id)">
-      <ProviderIcon :kind="p.id" />
+      <EntityIcon :kind="p.id" />
       <span class="type-card-name">{{ p.name }}</span>
       <span class="type-card-desc">{{ p.desc }}</span>
     </button>
@@ -675,7 +675,7 @@
   <div class="sheet-grab" aria-hidden="true" @pointerdown="onWizardDrag"><span class="sheet-handle"></span></div>
   <div class="modal-head" @pointerdown="onWizardDrag">
     <div class="modal-head-title">
-      <ProviderIcon :kind="wizStep === 1 ? 'any' : provider" />
+      <EntityIcon :kind="wizStep === 1 ? 'any' : provider" />
       <div>
         <h2 id="integration-wizard-title">{{ wizStep === 1 ? "Add integration" : (editingGh ? "Edit GitHub App" : ("Connect " + PROVIDERS[provider].name)) }}</h2>
         <div class="modal-head-sub">{{ wizStep === 1 ? "Choose a provider" : PROVIDERS[provider].desc }}</div>
@@ -706,7 +706,7 @@
       <div :if="wizStep === 1">
         <div class="type-cards" role="group" aria-label="Provider">
           <button type="button" class="type-card" :each="p in PROVIDER_LIST" :class.active="provider === p.id" @click="pickProvider(p.id)">
-            <ProviderIcon :kind="p.id" />
+            <EntityIcon :kind="p.id" />
             <span class="type-card-name">{{ p.name }}</span>
             <span class="type-card-desc">{{ p.desc }}</span>
           </button>

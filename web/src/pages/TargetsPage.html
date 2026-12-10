@@ -1,6 +1,6 @@
 <script :setup>
-  const [{ store, apiGet, apiPost, notify, confirmAction }, fmt, { startSheetDrag }] =
-    await $importAll(["../lib/api.js", "../lib/format.js", "../lib/sheet.js"]);
+  const [{ store, apiGet, apiPost, notify, confirmAction }, fmt, { startSheetDrag }, EntityIcon] =
+    await $importAll(["../lib/api.js", "../lib/format.js", "../lib/sheet.js", "../components/EntityIcon.html"]);
 
   // Target types shown in the wizard's first step (icons live in the markup).
   const TARGET_TYPES = {
@@ -17,7 +17,6 @@
   let wizardStep = 1;
   let editing = false;
 
-  let activeTab = "targets";
   let targets = [];
   let sshKeys = [];
   let busy = false;
@@ -64,10 +63,6 @@
     } catch (e) {
       notify("err", e.message);
     }
-  };
-
-  const selectTab = (tab) => {
-    activeTab = tab;
   };
 
   const generateKey = async () => {
@@ -327,7 +322,6 @@
   const useKeyInTarget = () => {
     const keyToUse = lastGeneratedKey ? lastGeneratedKey.name : "";
     closeKeyWizard();
-    activeTab = "targets";
     openWizard();
     kind = "ssh";
     sshKeyName = keyToUse;
@@ -372,129 +366,70 @@
     </div>
   </header>
 
+  <div class="section-bar section-bar-first section-bar-action">
+    <div class="section-bar-title">
+      <h2>Destinations</h2>
+      <span class="muted">{{ targets.length }} {{ targets.length === 1 ? "target" : "targets" }}</span>
+    </div>
+    <button type="button" class="btn sm" :if="isOwner" @click="openWizard">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      New target
+    </button>
+  </div>
   <div class="card">
-    <div class="tabs">
-      <div class="tabs-list" role="tablist" aria-label="Targets">
-      <button
-        type="button"
-        role="tab"
-        class="tab-btn"
-        :class.active="activeTab === 'targets'"
-        @click="selectTab('targets')"
-      >
-        <span>Destinations</span><span class="count">{{ targets.length }}</span>
-      </button>
-      <button
-        type="button"
-        role="tab"
-        class="tab-btn"
-        :class.active="activeTab === 'keys'"
-        @click="selectTab('keys')"
-      >
-        <span>SSH keypairs</span><span class="count">{{ sshKeys.length }}</span>
-      </button>
-      </div>
-      <!-- The tab's own "create" action, next to the tabs it belongs to. -->
-      <div class="tabs-actions" :if="isOwner">
-        <button type="button" class="btn sm" :if="activeTab === 'targets'" aria-label="New target" @click="openWizard">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-          <span class="btn-label">New target</span>
-        </button>
-        <button type="button" class="btn sm" :else aria-label="New keypair" @click="openKeyWizard">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-          <span class="btn-label">New keypair</span>
-        </button>
-      </div>
-    </div>
+    <ul class="entity-list" :if="targets.length > 0">
+      <li class="entity-item" :each="t in targets">
+        <EntityIcon :kind="t.kind" />
+        <div class="entity-meta">
+          <div class="entity-title">
+            <strong>{{ t.name }}</strong>
+            <span class="badge admin">{{ TARGET_TYPES[t.kind] ? TARGET_TYPES[t.kind].name : t.kind }}</span>
+          </div>
+          <div class="entity-sub">
+            <span class="mono">{{ summarize(t) }}</span>{{ t.ssh_key_name ? (" · key " + t.ssh_key_name) : "" }} ·
+            <span :title="fmt.fmtTime(t.updated_at)">updated {{ fmt.relTime(t.updated_at) }}</span>
+          </div>
+        </div>
+        <div class="row-actions" :if="isOwner">
+          <button type="button" class="btn secondary sm" @click="editTarget(t)">Edit</button>
+          <button type="button" class="btn danger sm" @click="deleteTarget(t.name)">Delete</button>
+        </div>
+      </li>
+    </ul>
+    <div class="empty-state" :else>No destinations yet. Add one with <strong>New target</strong>.</div>
+  </div>
 
-    <div :if="activeTab === 'targets'">
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Type</th>
-              <th>Endpoint / Spec</th>
-              <th>SSH Key</th>
-              <th>Updated</th>
-              <th :if="isOwner">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr :if="targets.length === 0">
-              <td colspan="6" class="empty-state">
-                No UI-managed destinations configured yet.
-                <button type="button" class="btn secondary sm ml-sm" :if="isOwner" @click="openWizard">+ New target</button>
-              </td>
-            </tr>
-            <tr :each="t in targets">
-              <td class="mono"><strong>{{ t.name }}</strong></td>
-              <td><span class="badge admin">{{ t.kind }}</span></td>
-              <td class="mono">{{ summarize(t) }}</td>
-              <td class="mono muted">{{ t.ssh_key_name || "—" }}</td>
-              <td class="cell-time" :title="fmt.fmtTime(t.updated_at)">{{ fmt.relTime(t.updated_at) }}</td>
-              <td :if="isOwner">
-                <div class="row-actions">
-                  <button type="button" class="btn secondary sm" @click="editTarget(t)">Edit</button>
-                  <button type="button" class="btn danger sm" @click="deleteTarget(t.name)">Delete</button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+  <div class="section-bar section-bar-action">
+    <div class="section-bar-title">
+      <h2>SSH keypairs</h2>
+      <span class="muted">{{ sshKeys.length }} {{ sshKeys.length === 1 ? "keypair" : "keypairs" }}</span>
     </div>
-
-    <div :else>
-      <p class="muted tab-intro">Dedicated ed25519 keypairs for SSH targets. Private keys never leave the deployer host.</p>
-
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Fingerprint</th>
-              <th>Public key</th>
-              <th>Created</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr :if="sshKeys.length === 0">
-              <td colspan="5" class="empty-state">
-                No dedicated SSH keypairs generated yet.
-                <button type="button" class="btn secondary sm ml-sm" :if="isOwner" @click="openKeyWizard">+ New keypair</button>
-              </td>
-            </tr>
-            <tr :each="k in sshKeys">
-              <td class="mono"><strong>{{ k.name }}</strong></td>
-              <td class="mono muted">{{ k.fingerprint }}</td>
-              <td class="mono">{{ k.public_key.slice(0, 44) }}…</td>
-              <td class="cell-time" :title="fmt.fmtTime(k.created_at)">{{ fmt.relTime(k.created_at) }}</td>
-              <td>
-                <div class="row-actions">
-                  <button
-                    type="button"
-                    class="btn secondary sm"
-                    @click="copyText(k.authorized_keys_example, 'authorized_keys line')"
-                  >
-                    Copy authorized_keys
-                  </button>
-                  <button
-                    type="button"
-                    class="btn danger sm"
-                    :if="isOwner"
-                    @click="deleteKey(k.name)"
-                  >
-                    Revoke
-                  </button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
+    <button type="button" class="btn sm" :if="isOwner" @click="openKeyWizard">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      New keypair
+    </button>
+  </div>
+  <div class="card">
+    <ul class="entity-list" :if="sshKeys.length > 0">
+      <li class="entity-item" :each="k in sshKeys">
+        <EntityIcon :kind="'key'" />
+        <div class="entity-meta">
+          <div class="entity-title">
+            <strong>{{ k.name }}</strong>
+            <span class="badge muted">ed25519</span>
+          </div>
+          <div class="entity-sub">
+            <span class="mono">{{ k.fingerprint }}</span> ·
+            <span :title="fmt.fmtTime(k.created_at)">created {{ fmt.relTime(k.created_at) }}</span>
+          </div>
+        </div>
+        <div class="row-actions">
+          <button type="button" class="btn secondary sm" @click="copyText(k.authorized_keys_example, 'authorized_keys line')">Copy authorized_keys</button>
+          <button type="button" class="btn danger sm" :if="isOwner" @click="deleteKey(k.name)">Revoke</button>
+        </div>
+      </li>
+    </ul>
+    <div class="empty-state" :else>No SSH keypairs yet. Private keys are generated on, and never leave, the deployer host.</div>
   </div>
 </main>
 
