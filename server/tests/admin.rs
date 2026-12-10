@@ -2485,3 +2485,48 @@ async fn ui_generated_ssh_keypair_pins_identity_file_on_dispatched_job() {
     let ran2 = jobs.iter().find(|j| j.deploy_id == id2).expect("ran job 2");
     assert_eq!(ran2.ssh_identity_file, None);
 }
+
+#[tokio::test]
+async fn spa_routes_serve_index_without_404() {
+    let h = start_admin(0).await;
+
+    // Only assert SPA routes when the embedded SPA bundle is compiled in
+    // (detected by `/projects` being mounted, which is SPA-only).
+    let probe = h
+        .http
+        .get(format!("{}/projects", h.base))
+        .send()
+        .await
+        .expect("probe /projects");
+    if probe.status() == StatusCode::NOT_FOUND {
+        return;
+    }
+
+    for path in [
+        "/",
+        "/setup",
+        "/login",
+        "/passkeys",
+        "/deploys",
+        "/deploys/1",
+        "/projects",
+        "/targets",
+        "/integrations",
+        "/users",
+        "/audit",
+        "/settings",
+        "/styleguide",
+    ] {
+        let resp = h
+            .http
+            .get(format!("{}{path}", h.base))
+            .send()
+            .await
+            .expect("get spa route");
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "SPA route {path} should return 200 OK"
+        );
+    }
+}
