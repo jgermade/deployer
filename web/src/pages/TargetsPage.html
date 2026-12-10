@@ -22,9 +22,10 @@
   let sshKeys = [];
   let busy = false;
 
-  // New SSH key form
+  // New SSH keypair wizard: step 1 name, step 2 install (after generating).
   let keyName = "";
   let lastGeneratedKey = null;
+  let keyStep = 1;
 
   // Target form
   let name = "";
@@ -78,6 +79,7 @@
       notify("ok", res.message || "SSH keypair generated.");
       lastGeneratedKey = res.key || null;
       keyName = "";
+      if (lastGeneratedKey) keyStep = 2;
       await load();
     } catch (e) {
       notify("err", e.message);
@@ -291,6 +293,47 @@
 
   const onWizardDrag = (ev) => startSheetDrag(ev, () => closeWizard());
 
+  const keyDialog = () => document.getElementById("key-wizard");
+
+  const openKeyWizard = () => {
+    keyName = "";
+    lastGeneratedKey = null;
+    keyStep = 1;
+    const dlg = keyDialog();
+    if (dlg && !dlg.open) dlg.showModal();
+  };
+
+  const closeKeyWizard = () => {
+    const dlg = keyDialog();
+    if (dlg && dlg.open) dlg.close();
+  };
+
+  const onKeyWizardCancel = (ev) => {
+    ev.preventDefault();
+    closeKeyWizard();
+  };
+
+  const onKeyWizardClick = (ev) => {
+    if (ev.target === ev.currentTarget) {
+      const r = ev.currentTarget.getBoundingClientRect();
+      const inside = ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
+      if (!inside) closeKeyWizard();
+    }
+  };
+
+  const onKeyWizardDrag = (ev) => startSheetDrag(ev, () => closeKeyWizard());
+
+  // From the Install step: start an SSH target that already uses the new key.
+  const useKeyInTarget = () => {
+    const keyToUse = lastGeneratedKey ? lastGeneratedKey.name : "";
+    closeKeyWizard();
+    activeTab = "targets";
+    openWizard();
+    kind = "ssh";
+    sshKeyName = keyToUse;
+    wizardStep = 2;
+  };
+
   const deleteTarget = async (tName) => {
     if (!(await confirmAction({ title: `Delete target ${tName}?`, body: "Deploys that deliver to this target will fail until they use another one.", confirmLabel: "Delete target" }))) return;
     try {
@@ -328,9 +371,13 @@
       </p>
     </div>
     <div class="page-actions" :if="isOwner">
-      <button type="button" class="btn" @click="openWizard">
+      <button type="button" class="btn" :if="activeTab === 'targets'" @click="openWizard">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
         New target
+      </button>
+      <button type="button" class="btn" :else @click="openKeyWizard">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        New keypair
       </button>
     </div>
   </header>
@@ -396,33 +443,7 @@
     </div>
 
     <div :else>
-      <form :if="isOwner" @submit.prevent="generateKey" class="mb-1">
-        <h2>Generate dedicated ed25519 SSH keypair</h2>
-        <p class="muted">
-          Private keys are generated with <code>ssh-keygen -t ed25519</code> and kept on disk (<code>0600</code>); only the public key and pinned <code>authorized_keys</code> snippet are shown here.
-        </p>
-        <div class="form-row">
-          <div>
-            <label for="k-name">Keypair name</label>
-            <input
-              id="k-name"
-              type="text"
-              required
-              placeholder="prod-eu-1"
-              :value="keyName"
-              @input="keyName = $event.target.value"
-            />
-          </div>
-        </div>
-        <button class="btn" type="submit" :disabled="busy">
-          {{ busy ? "Generating…" : "Generate ed25519 keypair" }}
-        </button>
-      </form>
-
-      <div class="flash ok" :if="lastGeneratedKey">
-        <strong>New key '{{ lastGeneratedKey.name }}' ready.</strong> Add this line to the destination host's <code>~/.ssh/authorized_keys</code>:
-        <div class="mono break-all">{{ lastGeneratedKey.authorized_keys_example }}</div>
-      </div>
+      <p class="muted tab-intro">Dedicated ed25519 keypairs for SSH targets. Private keys never leave the deployer host.</p>
 
       <div class="table-wrap">
         <table>
@@ -437,7 +458,10 @@
           </thead>
           <tbody>
             <tr :if="sshKeys.length === 0">
-              <td colspan="5" class="empty-state">No dedicated SSH keypairs generated yet.</td>
+              <td colspan="5" class="empty-state">
+                No dedicated SSH keypairs generated yet.
+                <button type="button" class="btn secondary sm ml-sm" :if="isOwner" @click="openKeyWizard">+ New keypair</button>
+              </td>
             </tr>
             <tr :each="k in sshKeys">
               <td class="mono"><strong>{{ k.name }}</strong></td>
@@ -474,7 +498,7 @@
 <!-- New / edit target wizard: Type → Configure → Review -->
 <dialog
   id="target-wizard"
-  class="modal-dialog"
+  class="modal-dialog wizard-dialog"
   aria-labelledby="target-wizard-title"
   @click="onWizardClick"
   @cancel="onWizardCancel"
@@ -753,6 +777,89 @@
         <button type="submit" class="btn" :elseif="wizardStep === 3" :disabled="busy">
           {{ busy ? "Saving…" : (editing ? "Save target" : "Create target") }}
         </button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<!-- New SSH keypair wizard: Name → Install -->
+<dialog
+  id="key-wizard"
+  class="modal-dialog wizard-dialog"
+  aria-labelledby="key-wizard-title"
+  @click="onKeyWizardClick"
+  @cancel="onKeyWizardCancel"
+>
+  <div class="sheet-grab" aria-hidden="true" @pointerdown="onKeyWizardDrag"><span class="sheet-handle"></span></div>
+  <div class="modal-head" @pointerdown="onKeyWizardDrag">
+    <div class="modal-head-title">
+      <span class="modal-head-icon" aria-hidden="true"><svg  viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg></span>
+      <div>
+        <h2 id="key-wizard-title">New SSH keypair</h2>
+        <div class="modal-head-sub">ed25519, for SSH targets</div>
+      </div>
+    </div>
+    <button type="button" class="icon-btn" aria-label="Close" @click="closeKeyWizard">×</button>
+  </div>
+
+  <div class="modal-stepper" role="tablist" aria-label="Keypair wizard steps">
+    <button type="button" role="tab" class="step-btn" :class.active="keyStep === 1" :class.has-items="keyStep > 1" :aria-selected="keyStep === 1 ? 'true' : 'false'" :disabled="keyStep > 1">
+      <span class="step-num">1</span>
+      <span class="step-label">Name</span>
+    </button>
+    <span class="step-line" :class.done="keyStep > 1" aria-hidden="true"></span>
+    <button type="button" role="tab" class="step-btn" :class.active="keyStep === 2" :aria-selected="keyStep === 2 ? 'true' : 'false'" :disabled="keyStep < 2">
+      <span class="step-num">2</span>
+      <span class="step-label">Install</span>
+    </button>
+  </div>
+
+  <form id="key-wizard-form" class="wizard-form" @submit.prevent="generateKey">
+    <div class="modal-body">
+      <div :if="keyStep === 1">
+        <label for="k-name">Keypair name</label>
+        <input
+          id="k-name"
+          type="text"
+          required
+          placeholder="prod-eu-1"
+          :value="keyName"
+          @input="keyName = $event.target.value"
+        />
+        <ul class="wizard-notes">
+          <li>Generated with <code>ssh-keygen -t ed25519</code> on the deployer host.</li>
+          <li>The private key stays on disk there (<code>0600</code>); only the public key is shown.</li>
+          <li>Next step: the <code>authorized_keys</code> line to install on the destination host.</li>
+        </ul>
+      </div>
+
+      <div :elseif="lastGeneratedKey" class="wizard-review">
+        <dl class="review-list">
+          <div><dt>Name</dt><dd class="mono">{{ lastGeneratedKey.name }}</dd></div>
+          <div><dt>Fingerprint</dt><dd class="mono">{{ lastGeneratedKey.fingerprint }}</dd></div>
+        </dl>
+        <label>Add this line to <code>~/.ssh/authorized_keys</code> on the destination host</label>
+        <div class="copy-box">
+          <code class="mono break-all">{{ lastGeneratedKey.authorized_keys_example }}</code>
+          <button type="button" class="btn secondary sm" @click="copyText(lastGeneratedKey.authorized_keys_example, 'authorized_keys line')">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            Copy
+          </button>
+        </div>
+        <p class="muted tab-intro">The line pins the key to the deploy command, so it cannot open a shell.</p>
+      </div>
+    </div>
+
+    <div class="modal-foot">
+      <div class="row-actions">
+        <button type="button" class="btn ghost" :if="keyStep === 1" @click="closeKeyWizard">Cancel</button>
+        <button type="button" class="btn ghost" :else @click="closeKeyWizard">Done</button>
+      </div>
+      <div class="row-actions">
+        <button type="submit" class="btn" :if="keyStep === 1" :disabled="busy">
+          {{ busy ? "Generating…" : "Generate keypair" }}
+        </button>
+        <button type="button" class="btn" :else @click="useKeyInTarget">Use in a new SSH target →</button>
       </div>
     </div>
   </form>

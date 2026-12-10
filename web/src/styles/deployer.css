@@ -3725,7 +3725,7 @@ td.cell-time {
 
 /* The wizard sizes to its content instead of taking the full sheet height. */
 /* `fit-content`, not `auto`: a modal <dialog> has inset 0, so `auto` stretches it. */
-dialog.modal-dialog#target-wizard {
+dialog.modal-dialog.wizard-dialog {
   height: fit-content;
 }
 
@@ -3837,4 +3837,37 @@ dialog.modal-dialog#target-wizard {
 .review-list dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.wizard-notes {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding-left: 1.1rem;
+  color: #5f6f8f;
+  font-size: var(--text-sm);
+}
+
+/* A value to copy (authorized_keys line) with its copy button. */
+.copy-box {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: #f8fafd;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+}
+
+.copy-box code {
+  flex: 1;
+  padding: 0;
+  background: none;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.copy-box .btn {
+  flex-shrink: 0;
 }
