@@ -40,16 +40,15 @@
   await load();
 </script>
 
-<section class="view-enter" aria-labelledby="audit-title">
-  <div class="section-bar">
-    <h2 id="audit-title">Audit log</h2>
+<section class="view-enter" aria-label="Audit log">
+  <div class="section-intro">
+    <p class="lede">
+      Every configuration, credential, role and deploy action is recorded with the user's email and the role they held at the time.
+    </p>
     <button type="button" class="btn secondary sm" :disabled="loading" @click="load">
       {{ loading ? "Refreshing…" : "Refresh" }}
     </button>
   </div>
-  <p class="lede">
-    Every configuration, credential, role and deploy action is recorded with the user's email and the role they held at the time.
-  </p>
 
   <div class="filter-bar">
     <div class="field">

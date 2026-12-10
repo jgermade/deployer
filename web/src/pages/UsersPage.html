@@ -63,14 +63,13 @@
   await load();
 </script>
 
-<section class="view-enter" aria-labelledby="users-title">
-  <div class="section-bar">
-    <h2 id="users-title">Users &amp; roles</h2>
-    <span class="mono muted">{{ users.length }} registered</span>
+<section class="view-enter" aria-label="Users and roles">
+  <div class="section-intro">
+    <p class="lede">
+      Owners control settings and all roles; admins manage members and operate deploys; members have read-only access.
+    </p>
+    <span class="muted">{{ users.length }} registered</span>
   </div>
-  <p class="lede">
-    Owners control settings and all roles; admins manage members and operate deploys; members have read-only access.
-  </p>
 
   <div class="card">
     <h3>Add user</h3>
