@@ -1180,6 +1180,10 @@ dialog.modal-dialog[open]::backdrop {
   margin-bottom: 0.9rem;
 }
 
+.provider-pills-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .provider-pill {
   background: var(--surface);
   color: var(--muted);
@@ -1207,6 +1211,51 @@ dialog.modal-dialog[open]::backdrop {
   color: var(--topbar-fg);
   border-color: var(--accent);
   box-shadow: inset 0 -3px 0 var(--accent);
+}
+
+.typeahead {
+  position: relative;
+  margin-bottom: 0.9rem;
+}
+
+.typeahead input[type="text"] {
+  margin-bottom: 0;
+}
+
+.typeahead-list {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  max-height: 210px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0.25rem 0;
+  list-style: none;
+  background: var(--surface);
+  border: 2px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 28px rgba(11, 13, 18, 0.24);
+}
+
+.typeahead-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.7rem;
+  font-size: 0.82rem;
+  color: var(--fg);
+  cursor: pointer;
+  border-left: 3px solid transparent;
+}
+
+.typeahead-opt:hover,
+.typeahead-opt.active {
+  background: var(--topbar-bg);
+  color: var(--topbar-fg);
+  border-left-color: var(--accent);
 }
 
 @media (max-width: 680px) {

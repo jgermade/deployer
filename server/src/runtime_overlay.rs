@@ -22,12 +22,14 @@ const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
 pub(crate) struct EffectiveOverlay {
     pub config: Config,
     pub github_webhook_secrets: Vec<Vec<u8>>,
+    pub gitlab_webhook_secrets: Vec<Vec<u8>>,
+    pub gitlab_triggers: Vec<crate::gitlab::GitLabTriggerRule>,
     pub transforms: HashMap<String, Vec<TransformStep>>,
     pub ssh_identities: HashMap<(String, String), PathBuf>,
     pub fetches: HashMap<String, FetchSource>,
 }
 
-/// Builds the effective runtime [`Config`] and UI-configured GitHub
+/// Builds the effective runtime [`Config`] and UI-configured GitHub/GitLab
 /// webhook secrets from `base` + current SQLite state.
 ///
 /// Invalid or incomplete UI drafts are logged and skipped rather than failing
@@ -35,16 +37,18 @@ pub(crate) struct EffectiveOverlay {
 pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveOverlay {
     let mut cfg = base.clone();
 
-    // 1. GitHub App integration overlay (webhook secrets + metadata).
+    // 1. GitHub & GitLab integration overlays (webhook secrets + metadata).
     let github_webhook_secrets = apply_github_overlay(&mut cfg, store);
+    let gitlab_webhook_secrets = load_gitlab_webhook_secrets(store);
 
     // 2. Managed targets lookup map (including optional SSH private key paths).
     let (targets, target_ssh_keys) = load_managed_targets(store);
 
-    // 3. Managed projects overlay (4-stage JSON -> typed deployer_config::Project + transforms + fetches + SSH keys).
+    // 3. Managed projects overlay (4-stage JSON -> typed deployer_config::Project + transforms + fetches + SSH keys + GitLab triggers).
     let mut transforms = HashMap::new();
     let mut ssh_identities = HashMap::new();
     let mut fetches = HashMap::new();
+    let mut gitlab_triggers = Vec::new();
     if let Ok(managed_projects) = store.list_managed_projects() {
         let default_aud = cfg
             .admin
@@ -61,11 +65,21 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
                 if let Some(fetch_src) = extract_fetch_source(&val) {
                     fetches.insert(rec.name.clone(), fetch_src);
                 }
-                for (env_raw, target_name) in extract_deliveries(&val) {
-                    if let Some(key_path) = target_ssh_keys.get(&target_name) {
-                        ssh_identities.insert((rec.name.clone(), env_raw), key_path.clone());
+                let deliveries = extract_deliveries(&val);
+                for (env_raw, target_name) in &deliveries {
+                    if let Some(key_path) = target_ssh_keys.get(target_name) {
+                        ssh_identities
+                            .insert((rec.name.clone(), env_raw.clone()), key_path.clone());
                     }
                 }
+                let default_env = val
+                    .get("default_environment")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| deliveries.first().map(|(e, _)| e.as_str()))
+                    .unwrap_or("production");
+                gitlab_triggers.extend(extract_gitlab_triggers(&rec.name, default_env, &val));
             }
             if let Some((name, project)) =
                 convert_managed_project(&rec, &cfg, &targets, &default_aud)
@@ -78,6 +92,8 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
     EffectiveOverlay {
         config: cfg,
         github_webhook_secrets,
+        gitlab_webhook_secrets,
+        gitlab_triggers,
         transforms,
         ssh_identities,
         fetches,
@@ -618,6 +634,79 @@ fn escape_regex_literal(s: &str) -> String {
             out.push('\\');
         }
         out.push(ch);
+    }
+    out
+}
+
+fn load_gitlab_webhook_secrets(store: &Store) -> Vec<Vec<u8>> {
+    let Some(raw) = store.get_admin_setting("gitlab").ok().flatten() else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    let items: Vec<&Value> = match &val {
+        Value::Array(arr) => arr.iter().collect(),
+        Value::Object(_) => vec![&val],
+        _ => return Vec::new(),
+    };
+    items
+        .into_iter()
+        .filter_map(|item| {
+            item.get("webhook_secret")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.as_bytes().to_vec())
+        })
+        .collect()
+}
+
+fn extract_gitlab_triggers(
+    deploy_name: &str,
+    default_env: &str,
+    val: &Value,
+) -> Vec<crate::gitlab::GitLabTriggerRule> {
+    let mut out = Vec::new();
+    for t in extract_triggers(val) {
+        let kind = t.get("kind").and_then(Value::as_str).unwrap_or("");
+        if !matches!(kind, "gitlab_release" | "gitlab_tag" | "gitlab_branch") {
+            continue;
+        }
+        let Some(project_path) = t
+            .get("gitlab_project")
+            .or_else(|| t.get("repo"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let raw_pattern = t
+            .get("ref_pattern")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                if kind == "gitlab_branch" {
+                    t.get("branch")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|b| format!("^{}$", escape_regex_literal(b)))
+                } else {
+                    None
+                }
+            });
+        let ref_pattern = raw_pattern.and_then(|p| VersionPattern::try_from(p).ok());
+        out.push(crate::gitlab::GitLabTriggerRule {
+            deploy_name: deploy_name.to_owned(),
+            environment: default_env.to_owned(),
+            kind: kind.to_owned(),
+            project_path: project_path.to_owned(),
+            ref_pattern,
+        });
     }
     out
 }

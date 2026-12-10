@@ -2779,3 +2779,350 @@ async fn github_app_manifest_connect_install_and_disconnect_lifecycle() {
     assert_eq!(repos_after["connected"], false);
     assert_eq!(repos_after["repos"], json!([]));
 }
+
+#[tokio::test]
+async fn gitlab_integration_projects_branches_webhook_and_dispatch() {
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+
+    // Local mock GitLab REST API v4 + OAuth 2.0 server.
+    let mock_gl = Router::new()
+        .route(
+            "/oauth/token",
+            post(|| async {
+                Json(json!({
+                    "access_token": "gl-oauth-token-xyz",
+                    "refresh_token": "gl-refresh-token-xyz",
+                    "expires_in": 7200
+                }))
+            }),
+        )
+        .route(
+            "/api/v4/user",
+            get(|| async { Json(json!({ "username": "alice" })) }),
+        )
+        .route(
+            "/api/v4/projects",
+            get(|| async {
+                Json(json!([
+                    {
+                        "id": 101,
+                        "path_with_namespace": "acme/web-app",
+                        "default_branch": "main",
+                        "visibility": "private"
+                    }
+                ]))
+            }),
+        )
+        .route(
+            "/api/v4/projects/{id}/repository/branches",
+            get(|| async { Json(json!([{ "name": "main" }, { "name": "release" }])) }),
+        )
+        .route(
+            "/api/v4/projects/{id}/hooks",
+            post(|| async { Json(json!({ "id": 777 })) }),
+        );
+    let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock gitlab");
+    let mock_addr = mock_listener.local_addr().expect("mock gl addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(mock_listener, mock_gl).await;
+    });
+    let mock_base = format!("http://{mock_addr}");
+
+    let h = start_admin(0).await;
+    let (owner_cookie, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
+
+    // 1. Save a GitLab connection (auto-generates webhook_secret).
+    let save_res: Value = h
+        .http
+        .post(format!("{}/api/admin/integrations/gitlab", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({
+            "name": "Corp GitLab",
+            "base_url": mock_base,
+            "access_token": "glpat-test-token-123"
+        }))
+        .send()
+        .await
+        .expect("save gitlab")
+        .json()
+        .await
+        .expect("save gitlab json");
+    assert_eq!(save_res["ok"], true);
+    let gl_id = save_res["id"].as_str().expect("gitlab id").to_owned();
+    let gl_secret = save_res["webhook_secret"]
+        .as_str()
+        .expect("generated webhook secret")
+        .to_owned();
+    assert!(!gl_secret.is_empty());
+
+    // 2. Discover projects and branches through Deployer's admin API.
+    let projs: Value = h
+        .http
+        .get(format!("{}/api/admin/integrations/gitlab/projects", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("list gitlab projects")
+        .json()
+        .await
+        .expect("projects json");
+    assert_eq!(projs["connected"], true);
+    assert_eq!(projs["projects"][0]["path_with_namespace"], "acme/web-app");
+
+    let branches: Value = h
+        .http
+        .get(format!(
+            "{}/api/admin/integrations/gitlab/branches?project=acme/web-app",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("list gitlab branches")
+        .json()
+        .await
+        .expect("branches json");
+    assert_eq!(branches["branches"], json!(["main", "release"]));
+
+    // 3. 1-click webhook registration on GitLab.
+    let reg_res: Value = h
+        .http
+        .post(format!(
+            "{}/api/admin/integrations/gitlab/register-webhook",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({ "project": "acme/web-app" }))
+        .send()
+        .await
+        .expect("register gitlab webhook")
+        .json()
+        .await
+        .expect("register json");
+    assert_eq!(reg_res["ok"], true);
+    assert_eq!(reg_res["hook_id"], 777);
+
+    // 4. Create a UI-managed target + deploy with a gitlab_release trigger.
+    let tgt = h
+        .http
+        .post(format!("{}/api/admin/targets", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({
+            "name": "gl-echo",
+            "kind": "script",
+            "config": { "command": ["/bin/echo", "ok"] }
+        }))
+        .send()
+        .await
+        .expect("create target");
+    assert_eq!(tgt.status(), StatusCode::OK);
+
+    let proj = h
+        .http
+        .post(format!("{}/api/admin/projects", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({
+            "name": "gl-app",
+            "config": {
+                "default_environment": "production",
+                "triggers": [{
+                    "kind": "gitlab_release",
+                    "gitlab_project": "acme/web-app",
+                    "ref_pattern": "^v\\d+\\.\\d+\\.\\d+$"
+                }],
+                "fetches": [{
+                    "source": "oci",
+                    "image": "registry.gitlab.com/acme/web-app",
+                    "version_pattern": "^v\\d+\\.\\d+\\.\\d+$"
+                }],
+                "deliveries": [{ "environment": "production", "target": "gl-echo" }]
+            }
+        }))
+        .send()
+        .await
+        .expect("create gl project");
+    assert_eq!(proj.status(), StatusCode::OK);
+
+    // 5. Inbound GitLab webhook rejects bad token with 401 and dispatches on valid token.
+    let release_payload = json!({
+        "object_kind": "release",
+        "action": "create",
+        "tag": "v2.1.0",
+        "project": { "path_with_namespace": "acme/web-app" },
+        "commit": { "id": "abcdef1234567890" },
+        "user_username": "alice"
+    });
+    let bad_wh = h
+        .http
+        .post(format!("{}/v1/webhooks/gitlab", h.base))
+        .header("x-gitlab-token", "wrong-token")
+        .json(&release_payload)
+        .send()
+        .await
+        .expect("bad gitlab webhook");
+    assert_eq!(bad_wh.status(), StatusCode::UNAUTHORIZED);
+
+    let ok_wh = h
+        .http
+        .post(format!("{}/v1/webhooks/gitlab", h.base))
+        .header("x-gitlab-token", &gl_secret)
+        .json(&release_payload)
+        .send()
+        .await
+        .expect("ok gitlab webhook");
+    assert_eq!(ok_wh.status(), StatusCode::ACCEPTED);
+    let ok_body: Value = ok_wh.json().await.expect("ok webhook json");
+    let deploy_id = ok_body["deploys"][0]
+        .as_i64()
+        .expect("dispatched deploy id");
+
+    for _ in 0..100 {
+        if h.app
+            .store
+            .get(deploy_id)
+            .expect("get")
+            .expect("row")
+            .status
+            == Status::Succeeded
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        h.app
+            .store
+            .get(deploy_id)
+            .expect("get")
+            .expect("row")
+            .status,
+        Status::Succeeded
+    );
+
+    // 6. Connect a second GitLab account via OAuth 2.0 flow.
+    let oauth_start: Value = h
+        .http
+        .post(format!(
+            "{}/api/admin/integrations/gitlab/oauth/start",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({
+            "name": "GitLab",
+            "base_url": mock_base,
+            "client_id": "gl-app-id-123",
+            "client_secret": "gloas-secret-456"
+        }))
+        .send()
+        .await
+        .expect("oauth start")
+        .json()
+        .await
+        .expect("oauth start json");
+    let gl_state = oauth_start["state"].as_str().expect("gl oauth state");
+    assert!(
+        oauth_start["authorize_url"]
+            .as_str()
+            .expect("authorize_url")
+            .contains("/oauth/authorize?")
+    );
+    let oauth_cb = h
+        .http
+        .get(format!(
+            "{}/admin/gitlab/callback?code=oauthcode789&state={gl_state}",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("gitlab oauth callback");
+    assert_eq!(oauth_cb.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        oauth_cb
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .expect("location"),
+        "/integrations?gitlab=connected"
+    );
+
+    let integ: Value = h
+        .http
+        .get(format!("{}/api/admin/integrations", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("get integrations")
+        .json()
+        .await
+        .expect("integrations json");
+    let gl_conns = integ["gitlab_connections"]
+        .as_array()
+        .expect("gitlab_connections");
+    assert_eq!(gl_conns.len(), 2);
+    assert_eq!(gl_conns[1]["auth_kind"], "oauth");
+    assert_eq!(gl_conns[1]["username"], "alice");
+    let oauth_apps = integ["gitlab_oauth_apps"]
+        .as_array()
+        .expect("gitlab_oauth_apps");
+    assert_eq!(oauth_apps.len(), 1);
+    assert_eq!(oauth_apps[0]["client_id"], "gl-app-id-123");
+
+    // 7. Subsequent OAuth connect on the same instance works in 1 click without re-entering credentials.
+    let quick_oauth: Value = h
+        .http
+        .post(format!(
+            "{}/api/admin/integrations/gitlab/oauth/start",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({ "base_url": mock_base }))
+        .send()
+        .await
+        .expect("quick oauth start")
+        .json()
+        .await
+        .expect("quick oauth json");
+    assert!(
+        quick_oauth["authorize_url"]
+            .as_str()
+            .expect("quick authorize_url")
+            .contains("client_id=gl-app-id-123")
+    );
+
+    // 8. Delete GitLab connection and saved OAuth App cleanly.
+    let del_oauth = h
+        .http
+        .post(format!(
+            "{}/api/admin/integrations/gitlab/oauth/delete",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({ "base_url": mock_base }))
+        .send()
+        .await
+        .expect("delete oauth app");
+    assert_eq!(del_oauth.status(), StatusCode::OK);
+
+    let del = h
+        .http
+        .post(format!(
+            "{}/api/admin/integrations/gitlab/{gl_id}/delete",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .send()
+        .await
+        .expect("delete gitlab");
+    assert_eq!(del.status(), StatusCode::OK);
+}

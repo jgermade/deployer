@@ -23,12 +23,22 @@
   let ghConnected = false;
   let ghRepos = [];
   let ghBranches = [];
+  let ghLoadingRepos = false;
+  let ghLoaded = false;
   let ghLoadingBranches = false;
+  let glConnected = false;
+  let glProjects = [];
+  let glBranches = [];
+  let glLoadingProjects = false;
+  let glLoaded = false;
+  let glLoadingBranches = false;
+  let glRegisteringHook = false;
   let newTrigProvider = "github";
   let newTrigKind = "github_release";
   let newTrigIssuer = "github";
   let newTrigSub = "repo:org/app:environment:production";
-  let newTrigRepo = "org/app";
+  let newTrigRepo = "";
+  let newTrigGitlabProject = "";
   let newTrigBranch = "main";
   let newTrigCreators = "";
   let newTrigRefPattern = "^v\\d+\\.\\d+\\.\\d+$";
@@ -81,10 +91,36 @@
     }
   };
 
+  const loadGitlabBranches = async (projectPath) => {
+    if (!glConnected || !projectPath || !projectPath.includes("/")) {
+      glBranches = [];
+      return;
+    }
+    glLoadingBranches = true;
+    try {
+      const data = await apiGet(
+        `/api/admin/integrations/gitlab/branches?project=${encodeURIComponent(projectPath)}`,
+      );
+      glBranches = data.branches || [];
+      if (glBranches.length > 0 && !glBranches.includes(newTrigBranch)) {
+        newTrigBranch = glBranches[0];
+      }
+    } catch {
+      glBranches = [];
+    } finally {
+      glLoadingBranches = false;
+    }
+  };
+
   const syncGithubOidcSub = () => {
     const repo = newTrigRepo.trim() || "org/app";
     const env = defaultEnv.trim() || "production";
     newTrigSub = `repo:${repo}:environment:${env}`;
+  };
+
+  const syncGitlabOidcSub = () => {
+    const proj = newTrigGitlabProject.trim() || "group/app";
+    newTrigSub = `project_path:${proj}:ref_type:tag:ref:*`;
   };
 
   const onGithubRepoChange = (val) => {
@@ -99,18 +135,251 @@
     loadBranches(val);
   };
 
+  const onGitlabProjectChange = (val) => {
+    newTrigGitlabProject = val;
+    const match = glProjects.find((p) => p.path_with_namespace === val);
+    if (match && match.default_branch) {
+      newTrigBranch = match.default_branch;
+    }
+    if (newTrigKind === "gitlab_oidc") {
+      syncGitlabOidcSub();
+    }
+    loadGitlabBranches(val);
+  };
+
+  // Typeahead state for GitHub / GitLab repos & branches
+  let ghRepoOpen = false;
+  let ghRepoIdx = 0;
+  let ghBranchOpen = false;
+  let ghBranchIdx = 0;
+  let glProjOpen = false;
+  let glProjIdx = 0;
+  let glBranchOpen = false;
+  let glBranchIdx = 0;
+
+  $: filteredGhRepos = (() => {
+    const q = (newTrigRepo || "").trim().toLowerCase();
+    const list = q
+      ? ghRepos.filter((r) => r.full_name.toLowerCase().includes(q))
+      : ghRepos;
+    return list.slice(0, 40);
+  })();
+
+  $: filteredGhBranches = (() => {
+    const q = (newTrigBranch || "").trim().toLowerCase();
+    const list = q
+      ? ghBranches.filter((b) => b.toLowerCase().includes(q))
+      : ghBranches;
+    return list.slice(0, 40);
+  })();
+
+  $: filteredGlProjects = (() => {
+    const q = (newTrigGitlabProject || "").trim().toLowerCase();
+    const list = q
+      ? glProjects.filter((p) => p.path_with_namespace.toLowerCase().includes(q))
+      : glProjects;
+    return list.slice(0, 40);
+  })();
+
+  $: filteredGlBranches = (() => {
+    const q = (newTrigBranch || "").trim().toLowerCase();
+    const list = q
+      ? glBranches.filter((b) => b.toLowerCase().includes(q))
+      : glBranches;
+    return list.slice(0, 40);
+  })();
+
+  const onGhRepoInput = (val) => {
+    onGithubRepoChange(val);
+    ghRepoOpen = true;
+    ghRepoIdx = 0;
+  };
+  const pickGhRepo = (fullName) => {
+    onGithubRepoChange(fullName);
+    ghRepoOpen = false;
+  };
+  const onGhRepoKey = (ev) => {
+    if (!ghRepoOpen && (ev.key === "ArrowDown" || ev.key === "ArrowUp")) {
+      ghRepoOpen = true;
+      return;
+    }
+    if (!ghRepoOpen || filteredGhRepos.length === 0) return;
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      ghRepoIdx = (ghRepoIdx + 1) % filteredGhRepos.length;
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      ghRepoIdx = (ghRepoIdx - 1 + filteredGhRepos.length) % filteredGhRepos.length;
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      pickGhRepo(filteredGhRepos[ghRepoIdx]?.full_name || newTrigRepo);
+    } else if (ev.key === "Escape") {
+      ev.stopPropagation();
+      ghRepoOpen = false;
+    }
+  };
+
+  const onGhBranchInput = (val) => {
+    newTrigBranch = val;
+    ghBranchOpen = true;
+    ghBranchIdx = 0;
+  };
+  const pickGhBranch = (b) => {
+    newTrigBranch = b;
+    ghBranchOpen = false;
+  };
+  const onGhBranchKey = (ev) => {
+    if (!ghBranchOpen || filteredGhBranches.length === 0) return;
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      ghBranchIdx = (ghBranchIdx + 1) % filteredGhBranches.length;
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      ghBranchIdx = (ghBranchIdx - 1 + filteredGhBranches.length) % filteredGhBranches.length;
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      pickGhBranch(filteredGhBranches[ghBranchIdx] || newTrigBranch);
+    } else if (ev.key === "Escape") {
+      ev.stopPropagation();
+      ghBranchOpen = false;
+    }
+  };
+
+  const onGlProjInput = (val) => {
+    onGitlabProjectChange(val);
+    glProjOpen = true;
+    glProjIdx = 0;
+  };
+  const pickGlProj = (path) => {
+    onGitlabProjectChange(path);
+    glProjOpen = false;
+  };
+  const onGlProjKey = (ev) => {
+    if (!glProjOpen && (ev.key === "ArrowDown" || ev.key === "ArrowUp")) {
+      glProjOpen = true;
+      return;
+    }
+    if (!glProjOpen || filteredGlProjects.length === 0) return;
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      glProjIdx = (glProjIdx + 1) % filteredGlProjects.length;
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      glProjIdx = (glProjIdx - 1 + filteredGlProjects.length) % filteredGlProjects.length;
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      pickGlProj(filteredGlProjects[glProjIdx]?.path_with_namespace || newTrigGitlabProject);
+    } else if (ev.key === "Escape") {
+      ev.stopPropagation();
+      glProjOpen = false;
+    }
+  };
+
+  const onGlBranchInput = (val) => {
+    newTrigBranch = val;
+    glBranchOpen = true;
+    glBranchIdx = 0;
+  };
+  const pickGlBranch = (b) => {
+    newTrigBranch = b;
+    glBranchOpen = false;
+  };
+  const onGlBranchKey = (ev) => {
+    if (!glBranchOpen || filteredGlBranches.length === 0) return;
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      glBranchIdx = (glBranchIdx + 1) % filteredGlBranches.length;
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      glBranchIdx = (glBranchIdx - 1 + filteredGlBranches.length) % filteredGlBranches.length;
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      pickGlBranch(filteredGlBranches[glBranchIdx] || newTrigBranch);
+    } else if (ev.key === "Escape") {
+      ev.stopPropagation();
+      glBranchOpen = false;
+    }
+  };
+
+  const registerGitlabHook = async () => {
+    const proj = newTrigGitlabProject.trim();
+    if (!proj || !proj.includes("/")) {
+      notify("err", "Enter or select a valid GitLab project path (group/repo).");
+      return;
+    }
+    glRegisteringHook = true;
+    try {
+      const res = await apiPost("/api/admin/integrations/gitlab/register-webhook", {
+        project: proj,
+      });
+      notify("ok", res.message || `Webhook registered on ${proj}.`);
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      glRegisteringHook = false;
+    }
+  };
+
+  const ensureGithubRepos = async () => {
+    if (ghLoaded || ghLoadingRepos) return;
+    ghLoadingRepos = true;
+    try {
+      const ghData = await apiGet("/api/admin/integrations/github/repos");
+      ghConnected = Boolean(ghData.connected);
+      ghRepos = ghData.repos || [];
+      ghLoaded = true;
+      if (ghConnected && ghRepos.length > 0 && (!newTrigRepo || newTrigRepo === "org/app")) {
+        newTrigRepo = ghRepos[0].full_name;
+        newTrigBranch = ghRepos[0].default_branch || "main";
+        if (newTrigKind === "github_oidc") syncGithubOidcSub();
+        if (newTrigKind === "github_branch") loadBranches(newTrigRepo);
+      }
+    } catch {
+      ghConnected = false;
+      ghRepos = [];
+    } finally {
+      ghLoadingRepos = false;
+    }
+  };
+
+  const ensureGitlabProjects = async () => {
+    if (glLoaded || glLoadingProjects) return;
+    glLoadingProjects = true;
+    try {
+      const glData = await apiGet("/api/admin/integrations/gitlab/projects");
+      glConnected = Boolean(glData.connected);
+      glProjects = glData.projects || [];
+      glLoaded = true;
+      if (glConnected && glProjects.length > 0 && (!newTrigGitlabProject || newTrigGitlabProject === "group/app")) {
+        newTrigGitlabProject = glProjects[0].path_with_namespace;
+        newTrigBranch = glProjects[0].default_branch || "main";
+        if (newTrigKind === "gitlab_oidc") syncGitlabOidcSub();
+        if (newTrigKind === "gitlab_branch") loadGitlabBranches(newTrigGitlabProject);
+      }
+    } catch {
+      glConnected = false;
+      glProjects = [];
+    } finally {
+      glLoadingProjects = false;
+    }
+  };
+
   const selectTrigProvider = (provider) => {
     newTrigProvider = provider;
     if (provider === "github") {
       newTrigKind = "github_release";
       newTrigIssuer = "github";
+      ensureGithubRepos();
       if (ghConnected && ghRepos.length > 0 && (!newTrigRepo || newTrigRepo === "org/app")) {
         onGithubRepoChange(ghRepos[0].full_name);
       }
     } else if (provider === "gitlab") {
-      newTrigKind = "gitlab_oidc";
+      newTrigKind = "gitlab_release";
       newTrigIssuer = "gitlab";
-      newTrigSub = "project_path:group/app:ref_type:tag:ref:*";
+      ensureGitlabProjects();
+      if (glConnected && glProjects.length > 0 && (!newTrigGitlabProject || newTrigGitlabProject === "group/app")) {
+        onGitlabProjectChange(glProjects[0].path_with_namespace);
+      }
     } else if (provider === "custom") {
       newTrigKind = "custom_webhook";
       newTrigIssuer = "oidc";
@@ -128,33 +397,23 @@
       loadBranches(newTrigRepo);
     } else if (kind === "gitlab_oidc") {
       newTrigIssuer = "gitlab";
-      if (!newTrigSub || newTrigSub.startsWith("repo:")) {
-        newTrigSub = "project_path:group/app:ref_type:tag:ref:*";
-      }
+      syncGitlabOidcSub();
+    } else if (kind === "gitlab_branch" && glConnected && newTrigGitlabProject) {
+      loadGitlabBranches(newTrigGitlabProject);
     }
   };
 
   const load = async () => {
     try {
-      const [pData, tData, ghData] = await Promise.all([
+      const [pData, tData] = await Promise.all([
         apiGet("/api/admin/projects"),
         apiGet("/api/admin/targets"),
-        apiGet("/api/admin/integrations/github/repos").catch(() => ({
-          connected: false,
-          repos: [],
-        })),
       ]);
       yamlProjects = pData.yaml_projects || [];
       managedProjects = pData.managed_projects || [];
       targets = tData.targets || [];
-      ghConnected = Boolean(ghData.connected);
-      ghRepos = ghData.repos || [];
       if (!newDelivTarget && targets.length > 0) {
         newDelivTarget = targets[0].name;
-      }
-      if (ghConnected && ghRepos.length > 0 && newTrigRepo === "org/app") {
-        newTrigRepo = ghRepos[0].full_name;
-        newTrigBranch = ghRepos[0].default_branch || "main";
       }
     } catch (e) {
       notify("err", e.message);
@@ -165,9 +424,10 @@
     newTrigProvider = "github";
     newTrigKind = "github_release";
     newTrigIssuer = "github";
-    newTrigRepo = ghConnected && ghRepos.length > 0 ? ghRepos[0].full_name : "org/app";
+    newTrigRepo = ghConnected && ghRepos.length > 0 ? ghRepos[0].full_name : "";
+    newTrigGitlabProject = glConnected && glProjects.length > 0 ? glProjects[0].path_with_namespace : "";
     newTrigBranch = ghConnected && ghRepos.length > 0 ? ghRepos[0].default_branch || "main" : "main";
-    newTrigSub = `repo:${newTrigRepo}:environment:${defaultEnv || "production"}`;
+    newTrigSub = `repo:${newTrigRepo || "org/app"}:environment:${defaultEnv || "production"}`;
     newTrigCreators = "";
     newTrigRefPattern = "^v\\d+\\.\\d+\\.\\d+$";
     if (ghConnected && ghRepos.length > 0) {
@@ -194,6 +454,7 @@
   const showModal = () => {
     const dlg = getDialog();
     if (dlg && !dlg.open) dlg.showModal();
+    ensureGithubRepos();
   };
 
   const openNewModal = () => {
@@ -376,6 +637,28 @@
         entry.ref_pattern = newTrigRefPattern.trim() || "^v\\d+\\.\\d+\\.\\d+$";
       }
       triggers = [...triggers, entry];
+    } else if (
+      newTrigKind === "gitlab_release" ||
+      newTrigKind === "gitlab_tag" ||
+      newTrigKind === "gitlab_branch"
+    ) {
+      if (!newTrigGitlabProject.trim()) {
+        notify("err", "GitLab project path (group/repo) is required.");
+        return;
+      }
+      const entry = {
+        kind: newTrigKind,
+        provider: "gitlab",
+        gitlab_project: newTrigGitlabProject.trim(),
+      };
+      if (newTrigKind === "gitlab_branch") {
+        const branch = newTrigBranch.trim() || "main";
+        entry.branch = branch;
+        entry.ref_pattern = `^${branch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
+      } else {
+        entry.ref_pattern = newTrigRefPattern.trim() || "^v\\d+\\.\\d+\\.\\d+$";
+      }
+      triggers = [...triggers, entry];
     } else if (newTrigKind === "custom_webhook") {
       const slug = deployName.trim() || "<deploy>";
       const env = defaultEnv.trim() || "production";
@@ -409,6 +692,9 @@
     if (t.kind === "github_tag") return "GitHub // Tag push";
     if (t.kind === "github_branch") return "GitHub // Branch push";
     if (t.kind === "github_deployment") return "GitHub // Deployment";
+    if (t.kind === "gitlab_release") return "GitLab // Release";
+    if (t.kind === "gitlab_tag") return "GitLab // Tag push";
+    if (t.kind === "gitlab_branch") return "GitLab // Branch push";
     if (t.kind === "gitlab_oidc") return "GitLab // CI (OIDC)";
     if (t.kind === "oidc") return `Custom // OIDC (${t.issuer || "oidc"})`;
     if (t.kind === "custom_webhook") return "Custom // HMAC-SHA256 Webhook";
@@ -426,6 +712,12 @@
     if (t.kind === "github_release" || t.kind === "github_tag" || t.kind === "github_deployment") {
       const who = Array.isArray(t.creators) && t.creators.length > 0 ? t.creators.join(", ") : "any creator";
       return `${t.github_repo || "—"} · ${who} · ${t.ref_pattern || "*"}`;
+    }
+    if (t.kind === "gitlab_branch") {
+      return `${t.gitlab_project || "—"} · branch ${t.branch || t.ref_pattern || "main"}`;
+    }
+    if (t.kind === "gitlab_release" || t.kind === "gitlab_tag") {
+      return `${t.gitlab_project || "—"} · ${t.ref_pattern || "*"}`;
     }
     if (t.kind === "custom_webhook") {
       return t.endpoint || `/v1/webhooks/custom/${deployName || "<deploy>"}/${defaultEnv || "production"}`;
@@ -860,36 +1152,73 @@
                 </select>
               </div>
 
-              <div :if="ghConnected && ghRepos.length > 0">
-                <label for="tr-gh-repo-sel">Repository (connected via GitHub App)</label>
-                <select id="tr-gh-repo-sel" class="cselect" :value="newTrigRepo" @change="onGithubRepoChange($event.target.value)">
-                  <button type="button"><selectedcontent></selectedcontent></button>
-                  <option :each="r in ghRepos" :value="r.full_name">
-                    {{ r.full_name }}{{ r.private ? " (private)" : "" }}
-                  </option>
-                </select>
-              </div>
-              <div :else>
-                <label for="tr-repo">GitHub repo (owner/repo)</label>
-                <input id="tr-repo" type="text" placeholder="owner/repo" :value="newTrigRepo" @input="onGithubRepoChange($event.target.value)" />
+              <div class="typeahead">
+                <label for="tr-repo">
+                  {{ ghLoadingRepos ? "Repository (loading…)" : (ghConnected && ghRepos.length > 0 ? "Repository (connected via GitHub App)" : "GitHub repo (owner/repo)") }}
+                </label>
+                <input
+                  id="tr-repo"
+                  type="text"
+                  autocomplete="off"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  :aria-expanded="ghRepoOpen && (ghLoadingRepos || filteredGhRepos.length > 0)"
+                  :placeholder="ghLoadingRepos ? 'Loading repositories…' : 'Search or type owner/repo…'"
+                  :value="newTrigRepo"
+                  @focus="ghRepoOpen = true"
+                  @blur="ghRepoOpen = false"
+                  @input="onGhRepoInput($event.target.value)"
+                  @keydown="onGhRepoKey($event)"
+                />
+                <ul class="typeahead-list" role="listbox" :if="ghRepoOpen && (ghLoadingRepos || (ghConnected && filteredGhRepos.length > 0))">
+                  <li class="typeahead-opt muted" :if="ghLoadingRepos">Loading repositories…</li>
+                  <li
+                    class="typeahead-opt"
+                    role="option"
+                    :each="(r, idx) in filteredGhRepos"
+                    :class.active="idx === ghRepoIdx"
+                    @mousedown.prevent="pickGhRepo(r.full_name)"
+                  >
+                    <span class="mono">{{ r.full_name }}</span>
+                    <span class="badge" :if="r.private">private</span>
+                  </li>
+                </ul>
               </div>
             </div>
 
-            <p class="muted" :if="!ghConnected">
+            <p class="muted" :if="!ghConnected && !ghLoadingRepos">
               Tip: <a class="link" href="/integrations" @click.prevent="goIntegrations">Connect GitHub App in 1 click</a> to auto-list repositories, branches, and register webhooks automatically.
             </p>
 
             <div class="form-row" :if="newTrigKind === 'github_branch'">
-              <div :if="ghConnected && ghBranches.length > 0">
-                <label for="tr-gh-branch-sel">Branch</label>
-                <select id="tr-gh-branch-sel" class="cselect" :value="newTrigBranch" @change="newTrigBranch = $event.target.value">
-                  <button type="button"><selectedcontent></selectedcontent></button>
-                  <option :each="b in ghBranches" :value="b">{{ b }}</option>
-                </select>
-              </div>
-              <div :else>
-                <label for="tr-gh-branch">Branch name</label>
-                <input id="tr-gh-branch" type="text" placeholder="main" :value="newTrigBranch" @input="newTrigBranch = $event.target.value" />
+              <div class="typeahead">
+                <label for="tr-gh-branch">{{ ghLoadingBranches ? "Branch (loading…)" : "Branch" }}</label>
+                <input
+                  id="tr-gh-branch"
+                  type="text"
+                  autocomplete="off"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  :aria-expanded="ghBranchOpen && (ghLoadingBranches || filteredGhBranches.length > 0)"
+                  :placeholder="ghLoadingBranches ? 'Loading branches…' : 'main'"
+                  :value="newTrigBranch"
+                  @focus="ghBranchOpen = true"
+                  @blur="ghBranchOpen = false"
+                  @input="onGhBranchInput($event.target.value)"
+                  @keydown="onGhBranchKey($event)"
+                />
+                <ul class="typeahead-list" role="listbox" :if="ghBranchOpen && (ghLoadingBranches || (ghConnected && filteredGhBranches.length > 0))">
+                  <li class="typeahead-opt muted" :if="ghLoadingBranches">Loading branches…</li>
+                  <li
+                    class="typeahead-opt"
+                    role="option"
+                    :each="(b, idx) in filteredGhBranches"
+                    :class.active="idx === ghBranchIdx"
+                    @mousedown.prevent="pickGhBranch(b)"
+                  >
+                    <span class="mono">{{ b }}</span>
+                  </li>
+                </ul>
               </div>
               <div>
                 <label for="tr-gh-creators-b">Allowed authors (optional, comma-separated)</label>
@@ -920,13 +1249,105 @@
           <div :elseif="newTrigProvider === 'gitlab'">
             <div class="form-row">
               <div>
+                <label for="tr-gl-kind">2. GitLab event / auth</label>
+                <select id="tr-gl-kind" class="cselect" :value="newTrigKind" @change="selectTrigKind($event.target.value)">
+                  <button type="button"><selectedcontent></selectedcontent></button>
+                  <option value="gitlab_release">Release created (Webhook)</option>
+                  <option value="gitlab_tag">Tag push — refs/tags/* (Webhook)</option>
+                  <option value="gitlab_branch">Branch push — refs/heads/* (Webhook)</option>
+                  <option value="gitlab_oidc">GitLab CI (OIDC JWT)</option>
+                </select>
+              </div>
+
+              <div class="typeahead">
+                <label for="tr-gl-proj">
+                  {{ glLoadingProjects ? "GitLab project (loading…)" : (glConnected && glProjects.length > 0 ? "GitLab project (connected)" : "GitLab project (group/repo)") }}
+                </label>
+                <input
+                  id="tr-gl-proj"
+                  type="text"
+                  autocomplete="off"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  :aria-expanded="glProjOpen && (glLoadingProjects || filteredGlProjects.length > 0)"
+                  :placeholder="glLoadingProjects ? 'Loading GitLab projects…' : 'Search or type group/app…'"
+                  :value="newTrigGitlabProject"
+                  @focus="glProjOpen = true"
+                  @blur="glProjOpen = false"
+                  @input="onGlProjInput($event.target.value)"
+                  @keydown="onGlProjKey($event)"
+                />
+                <ul class="typeahead-list" role="listbox" :if="glProjOpen && (glLoadingProjects || (glConnected && filteredGlProjects.length > 0))">
+                  <li class="typeahead-opt muted" :if="glLoadingProjects">Loading GitLab projects…</li>
+                  <li
+                    class="typeahead-opt"
+                    role="option"
+                    :each="(p, idx) in filteredGlProjects"
+                    :class.active="idx === glProjIdx"
+                    @mousedown.prevent="pickGlProj(p.path_with_namespace)"
+                  >
+                    <span class="mono">{{ p.path_with_namespace }}</span>
+                    <span class="badge">{{ p.visibility }}</span>
+                  </li>
+                </ul>
+              </div>
+            </div>
+
+            <p class="muted" :if="!glConnected && !glLoadingProjects">
+              Tip: <a class="link" href="/integrations" @click.prevent="goIntegrations">Connect GitLab in Integrations</a> to auto-list projects, branches, and register webhooks in 1 click.
+            </p>
+
+            <div class="form-row" :if="newTrigKind === 'gitlab_branch'">
+              <div class="typeahead">
+                <label for="tr-gl-branch">{{ glLoadingBranches ? "Branch (loading…)" : "Branch" }}</label>
+                <input
+                  id="tr-gl-branch"
+                  type="text"
+                  autocomplete="off"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  :aria-expanded="glBranchOpen && (glLoadingBranches || filteredGlBranches.length > 0)"
+                  :placeholder="glLoadingBranches ? 'Loading branches…' : 'main'"
+                  :value="newTrigBranch"
+                  @focus="glBranchOpen = true"
+                  @blur="glBranchOpen = false"
+                  @input="onGlBranchInput($event.target.value)"
+                  @keydown="onGlBranchKey($event)"
+                />
+                <ul class="typeahead-list" role="listbox" :if="glBranchOpen && (glLoadingBranches || (glConnected && filteredGlBranches.length > 0))">
+                  <li class="typeahead-opt muted" :if="glLoadingBranches">Loading branches…</li>
+                  <li
+                    class="typeahead-opt"
+                    role="option"
+                    :each="(b, idx) in filteredGlBranches"
+                    :class.active="idx === glBranchIdx"
+                    @mousedown.prevent="pickGlBranch(b)"
+                  >
+                    <span class="mono">{{ b }}</span>
+                  </li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="form-row" :elseif="newTrigKind === 'gitlab_oidc'">
+              <div>
                 <label for="tr-gl-sub">Allowed GitLab CI OIDC subject (sub)</label>
                 <input id="tr-gl-sub" type="text" placeholder="project_path:group/app:ref_type:tag:ref:*" :value="newTrigSub" @input="newTrigSub = $event.target.value" />
               </div>
             </div>
-            <p class="muted">
-              Uses the configured <code>gitlab</code> OIDC issuer (JWT verified against GitLab JWKS).
-            </p>
+
+            <div class="form-row" :else>
+              <div>
+                <label for="tr-gl-ref">{{ newTrigKind === "gitlab_tag" ? "Tag regex" : "Release tag regex" }}</label>
+                <input id="tr-gl-ref" type="text" :value="newTrigRefPattern" @input="newTrigRefPattern = $event.target.value" />
+              </div>
+            </div>
+
+            <div class="row-actions mb-1" :if="glConnected && newTrigKind !== 'gitlab_oidc'">
+              <button type="button" class="secondary sm" :disabled="glRegisteringHook" @click="registerGitlabHook">
+                {{ glRegisteringHook ? "Registering webhook…" : "Auto-register webhook on GitLab" }}
+              </button>
+            </div>
           </div>
 
           <!-- Provider: Custom / Generic -->

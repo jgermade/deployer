@@ -5,6 +5,7 @@
 mod admin;
 mod api;
 mod github;
+mod gitlab;
 mod mailer;
 mod notify;
 mod pipeline;
@@ -58,6 +59,8 @@ pub struct App<B: Backends> {
     pub(crate) admin: Option<admin::AdminState>,
     pub(crate) github_webhook_secret: Option<Vec<u8>>,
     ui_github_webhook_secrets: RwLock<Vec<Vec<u8>>>,
+    ui_gitlab_webhook_secrets: RwLock<Vec<Vec<u8>>>,
+    managed_gitlab_triggers: RwLock<Vec<gitlab::GitLabTriggerRule>>,
     managed_transforms: RwLock<HashMap<String, Vec<TransformStep>>>,
     managed_ssh_identities: RwLock<HashMap<(String, String), std::path::PathBuf>>,
     managed_fetches: RwLock<HashMap<String, FetchSource>>,
@@ -103,6 +106,8 @@ impl<B: Backends> App<B> {
             admin,
             github_webhook_secret: None,
             ui_github_webhook_secrets: RwLock::new(effective.github_webhook_secrets),
+            ui_gitlab_webhook_secrets: RwLock::new(effective.gitlab_webhook_secrets),
+            managed_gitlab_triggers: RwLock::new(effective.gitlab_triggers),
             managed_transforms: RwLock::new(effective.transforms),
             managed_ssh_identities: RwLock::new(effective.ssh_identities),
             managed_fetches: RwLock::new(effective.fetches),
@@ -172,6 +177,14 @@ impl<B: Backends> App<B> {
             .write()
             .unwrap_or_else(|e| e.into_inner()) = effective.github_webhook_secrets;
         *self
+            .ui_gitlab_webhook_secrets
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = effective.gitlab_webhook_secrets;
+        *self
+            .managed_gitlab_triggers
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = effective.gitlab_triggers;
+        *self
             .managed_transforms
             .write()
             .unwrap_or_else(|e| e.into_inner()) = effective.transforms;
@@ -197,6 +210,25 @@ impl<B: Backends> App<B> {
             out.push(env_secret.clone());
         }
         out
+    }
+
+    /// Returns all active GitLab webhook secret tokens (`X-Gitlab-Token`).
+    pub(crate) fn effective_gitlab_webhook_secrets(&self) -> Vec<Vec<u8>> {
+        self.ui_gitlab_webhook_secrets
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Returns all UI-managed GitLab trigger rules matching `project_path` (case-insensitive).
+    pub(crate) fn gitlab_triggers_for(&self, project_path: &str) -> Vec<gitlab::GitLabTriggerRule> {
+        self.managed_gitlab_triggers
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|r| r.project_path.eq_ignore_ascii_case(project_path))
+            .cloned()
+            .collect()
     }
 
     /// Hot-reloads projects, environments, allow rules, and OIDC issuers from a
@@ -228,6 +260,14 @@ impl<B: Backends> App<B> {
             .ui_github_webhook_secrets
             .write()
             .unwrap_or_else(|e| e.into_inner()) = effective.github_webhook_secrets;
+        *self
+            .ui_gitlab_webhook_secrets
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = effective.gitlab_webhook_secrets;
+        *self
+            .managed_gitlab_triggers
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = effective.gitlab_triggers;
         *self
             .managed_transforms
             .write()
