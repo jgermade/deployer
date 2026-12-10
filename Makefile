@@ -156,15 +156,22 @@ up: web-build
 		sed -E "s#http://(localhost|127\.0\.0\.1):$$LOCAL_PORT#$$PUBLIC_URL#g" "$(CONFIG)" > "$$RUN_CONFIG"; \
 		echo "Opening intergate tunnel: $$PUBLIC_URL -> localhost:$$LOCAL_PORT (ssh -p $(GATE_SSH_PORT) $$GATE_HOST)..."; \
 		if [ -n "$(GATE_SSH_KEY)" ]; then \
-			ssh -N -p "$(GATE_SSH_PORT)" -i "$(GATE_SSH_KEY)" \
+			ssh -n -N -p "$(GATE_SSH_PORT)" -i "$(GATE_SSH_KEY)" \
+				-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 \
 				-o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
 				-R "$$GATE_SUB:80:localhost:$$LOCAL_PORT" "$$GATE_HOST" & \
 		else \
-			ssh -N -p "$(GATE_SSH_PORT)" \
+			ssh -n -N -p "$(GATE_SSH_PORT)" \
+				-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 \
 				-o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
 				-R "$$GATE_SUB:80:localhost:$$LOCAL_PORT" "$$GATE_HOST" & \
 		fi; \
 		GATE_PID=$$!; \
+		sleep 1; \
+		if ! kill -0 "$$GATE_PID" 2>/dev/null; then \
+			echo "error: intergate SSH tunnel exited immediately (check SSH key / port $(GATE_SSH_PORT) / host $$GATE_HOST)."; \
+			exit 1; \
+		fi; \
 	fi; \
 	echo "Starting deployer (Admin panel: $$PUBLIC_URL)..."; \
 	cargo run -p deployer -- serve "$$RUN_CONFIG"
