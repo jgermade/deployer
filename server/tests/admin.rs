@@ -2515,6 +2515,8 @@ async fn spa_routes_serve_index_without_404() {
         "/users",
         "/audit",
         "/settings",
+        "/admin",
+        "/account",
         "/styleguide",
     ] {
         let resp = h

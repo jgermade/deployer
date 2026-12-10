@@ -52,15 +52,16 @@
   await load();
 </script>
 
-<main class="wrap view-enter">
-  <div class="kicker">System Configuration // Relay</div>
-  <h1>SMTP settings</h1>
-  <p class="muted">
-    Configure the outbound SMTP relay used for one-time sign-in codes. Stored in SQLite and applied immediately without restarting.
+<section class="view-enter" aria-labelledby="smtp-title">
+  <div class="section-bar">
+    <h2 id="smtp-title">Email (SMTP)</h2>
+  </div>
+  <p class="lede">
+    Outbound SMTP relay used for one-time sign-in codes. Changes apply immediately, without a restart.
   </p>
 
   <div class="card">
-    <h2>SMTP relay specification</h2>
+    <h3>SMTP relay</h3>
     <form @submit.prevent="saveSmtp">
       <div class="form-row">
         <div>
@@ -141,9 +142,9 @@
         </div>
       </div>
 
-      <button type="submit" :disabled="busy">
+      <button class="btn" type="submit" :disabled="busy">
         {{ busy ? "Saving…" : "Save SMTP settings" }}
       </button>
     </form>
   </div>
-</main>
+</section>

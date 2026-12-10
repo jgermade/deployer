@@ -1,7 +1,6 @@
 <script :setup>
   const [
-    { store, navigate, logout, refreshState, dismissToast },
-    fmt,
+    { store, navigate, refreshState, dismissToast },
     SetupPage,
     LoginPage,
     DashboardPage,
@@ -9,14 +8,11 @@
     ProjectsPage,
     TargetsPage,
     IntegrationsPage,
-    UsersPage,
-    SettingsPage,
-    AuditPage,
-    PasskeysPage,
+    AdminPage,
+    AccountPage,
     StyleguidePage,
   ] = await $importAll([
     "./lib/api.js",
-    "./lib/format.js",
     "./pages/SetupPage.html",
     "./pages/LoginPage.html",
     "./pages/DashboardPage.html",
@@ -24,53 +20,46 @@
     "./pages/ProjectsPage.html",
     "./pages/TargetsPage.html",
     "./pages/IntegrationsPage.html",
-    "./pages/UsersPage.html",
-    "./pages/SettingsPage.html",
-    "./pages/AuditPage.html",
-    "./pages/PasskeysPage.html",
+    "./pages/AdminPage.html",
+    "./pages/AccountPage.html",
     "./pages/StyleguidePage.html",
   ]);
 
   $: deployMatch = store.path.match(/^\/deploys\/(\d+)$/);
   $: deployId = deployMatch ? Number(deployMatch[1]) : null;
-  $: canManageUsers =
-    store.user && (store.user.role === "owner" || store.user.role === "admin");
+  $: isAdminRoute = ["/admin", "/users", "/audit", "/settings"].includes(store.path);
+  $: isAccountRoute = store.path === "/account" || store.path === "/passkeys";
   $: canManageSettings = store.user && store.user.role === "owner";
-  $: isAdminRoute = store.path === "/users" || store.path === "/audit" || store.path === "/settings";
+  $: initial = store.user && store.user.email ? store.user.email.charAt(0) : "?";
+  $: isDashboard = store.path === "/" || Boolean(deployId);
+  $: isDeploys = store.path === "/deploys" || store.path === "/projects";
+  $: pageTitle = deployId
+    ? "Dashboard"
+    : isDeploys
+      ? "Deploys"
+      : store.path === "/targets"
+        ? "Targets"
+        : store.path === "/integrations"
+          ? "Integrations"
+          : isAdminRoute
+            ? "Admin"
+            : isAccountRoute
+              ? "Account"
+              : store.path === "/styleguide"
+                ? "Styleguide"
+                : "Dashboard";
 
-  let openMenu = "";
-
-  const toggleMenu = (name) => {
-    openMenu = openMenu === name ? "" : name;
-  };
-
-  const onShellClick = (ev) => {
-    if (openMenu && (!ev.target || !ev.target.closest(".nav-menu"))) {
-      openMenu = "";
-    }
-  };
-
-  const onShellKey = (ev) => {
-    if (ev.key === "Escape" && openMenu) {
-      openMenu = "";
-    }
-  };
-
-  const go = (to) => {
-    openMenu = "";
-    navigate(to);
-  };
-
-  const doLogout = async () => {
-    openMenu = "";
-    await logout();
-  };
+  const go = (to) => navigate(to);
 
   await refreshState();
 </script>
 
 <div class="toast-stack" aria-live="polite">
-  <div :each="t in store.toasts" :class="`toast ${t.kind}`">
+  <div
+    :each="t in store.toasts"
+    :class="`toast ${t.kind}`"
+    :role="t.kind === 'err' ? 'alert' : 'status'"
+  >
     <span>{{ t.text }}</span>
     <button
       type="button"
@@ -91,145 +80,124 @@
 
 <LoginPage :elseif="!store.user" />
 
-<div :else class="app-shell" @click="onShellClick" @keydown="onShellKey">
-  <header class="topbar">
-    <div class="topbar-inner">
+<div :else class="app-shell">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <!-- Primary navigation: bottom tab bar on mobile, icon rail from md up.
+       No dropdown menus: every destination, Admin and Account included, is a view. -->
+  <aside class="rail">
+    <a class="rail-brand" href="/" aria-label="deployer home" @click.prevent="go('/')">
+      <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg></span>
+    </a>
+    <nav class="rail-nav" aria-label="Primary">
+      <a
+        class="rail-item"
+        href="/"
+        :class.active="isDashboard"
+        :aria-current="isDashboard ? 'page' : null"
+        @click.prevent="go('/')"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+        <span class="rail-label">Dashboard</span>
+      </a>
+      <a
+        class="rail-item"
+        href="/deploys"
+        :class.active="isDeploys"
+        :aria-current="isDeploys ? 'page' : null"
+        @click.prevent="go('/deploys')"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg>
+        <span class="rail-label">Deploys</span>
+      </a>
+      <a
+        class="rail-item"
+        href="/targets"
+        :class.active="store.path === '/targets'"
+        :aria-current="store.path === '/targets' ? 'page' : null"
+        @click.prevent="go('/targets')"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01"/><path d="M6 18h.01"/></svg>
+        <span class="rail-label">Targets</span>
+      </a>
+      <a
+        :if="canManageSettings"
+        class="rail-item"
+        href="/integrations"
+        :class.active="store.path === '/integrations'"
+        :aria-current="store.path === '/integrations' ? 'page' : null"
+        @click.prevent="go('/integrations')"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+        <span class="rail-label">Integrations</span>
+      </a>
+      <a
+        class="rail-item rail-end"
+        href="/admin"
+        :class.active="isAdminRoute"
+        :aria-current="isAdminRoute ? 'page' : null"
+        @click.prevent="go('/admin')"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>
+        <span class="rail-label">Admin</span>
+      </a>
+      <a
+        class="rail-item rail-desktop"
+        href="/styleguide"
+        :class.active="store.path === '/styleguide'"
+        :aria-current="store.path === '/styleguide' ? 'page' : null"
+        @click.prevent="go('/styleguide')"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.13-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.55-2.5 5.55-5.55C21.97 6.01 17.46 2 12 2z"/></svg>
+        <span class="rail-label">Styleguide</span>
+      </a>
+    </nav>
+  </aside>
+
+  <div class="app-body">
+    <header class="topbar">
       <a class="brand" href="/" @click.prevent="go('/')">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/>
-            <path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/>
-            <path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/>
-            <path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/>
-          </svg>
-        </span>
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg></span>
         <span>deployer</span>
       </a>
+      <span class="topbar-title">{{ pageTitle }}</span>
+      <a
+        class="account-chip"
+        href="/account"
+        :class.active="isAccountRoute"
+        :aria-current="isAccountRoute ? 'page' : null"
+        :aria-label="`Account: ${store.user.email}`"
+        @click.prevent="go('/account')"
+      >
+        <span class="avatar" aria-hidden="true">{{ initial }}</span>
+        <span class="account-email">{{ store.user.email }}</span>
+      </a>
+    </header>
 
-      <nav class="nav" aria-label="Primary">
-        <a href="/" :class.active="store.path === '/' || Boolean(deployId)" @click.prevent="go('/')">
-          Stations
-        </a>
-        <a href="/deploys" :class.active="store.path === '/deploys' || store.path === '/projects'" @click.prevent="go('/deploys')">
-          Deploys
-        </a>
-        <a href="/targets" :class.active="store.path === '/targets'" @click.prevent="go('/targets')">
-          Targets
-        </a>
-        <a
-          href="/integrations"
-          :if="canManageSettings"
-          :class.active="store.path === '/integrations'"
-          @click.prevent="go('/integrations')"
-        >
-          Integrations
-        </a>
+    <div class="app-main" id="main" tabindex="-1">
+      <DeployDetailPage :if="deployId" :deploy-id="deployId" />
+      <ProjectsPage :elseif="store.path === '/deploys' || store.path === '/projects'" />
+      <TargetsPage :elseif="store.path === '/targets'" />
+      <IntegrationsPage :elseif="store.path === '/integrations' && canManageSettings" />
+      <AdminPage :elseif="isAdminRoute" />
+      <AccountPage :elseif="isAccountRoute" />
+      <StyleguidePage :elseif="store.path === '/styleguide'" />
+      <DashboardPage :else />
+    </div>
 
-        <div class="nav-menu">
-          <button
-            type="button"
-            class="nav-trigger"
-            :class.active="isAdminRoute || openMenu === 'admin'"
-            aria-haspopup="menu"
-            :aria-expanded="openMenu === 'admin'"
-            @click.stop="toggleMenu('admin')"
+    <footer class="site-footer">
+      <div class="site-footer-inner">
+        <span class="mono muted">deployer · control plane</span>
+        <nav class="footer-links" aria-label="Footer">
+          <a
+            href="/styleguide"
+            :class.active="store.path === '/styleguide'"
+            @click.prevent="go('/styleguide')"
           >
-            <span>Admin</span>
-            <span class="nav-caret" aria-hidden="true">▾</span>
-          </button>
-          <div class="nav-dropdown" role="menu" :if="openMenu === 'admin'">
-            <a
-              role="menuitem"
-              href="/users"
-              :if="canManageUsers"
-              :class.active="store.path === '/users'"
-              @click.prevent="go('/users')"
-            >
-              Users
-            </a>
-            <a
-              role="menuitem"
-              href="/audit"
-              :class.active="store.path === '/audit'"
-              @click.prevent="go('/audit')"
-            >
-              Audit log
-            </a>
-            <a
-              role="menuitem"
-              href="/settings"
-              :if="canManageSettings"
-              :class.active="store.path === '/settings'"
-              @click.prevent="go('/settings')"
-            >
-              SMTP Settings
-            </a>
-          </div>
-        </div>
-      </nav>
-
-      <div class="topbar-right">
-        <div class="nav-menu nav-menu-right">
-          <button
-            type="button"
-            class="user-trigger"
-            :class.active="store.path === '/passkeys' || openMenu === 'user'"
-            aria-haspopup="menu"
-            :aria-expanded="openMenu === 'user'"
-            @click.stop="toggleMenu('user')"
-          >
-            <span :class="fmt.roleBadgeClass(store.user.role)">{{ store.user.role }}</span>
-            <span class="operator-email">{{ store.user.email }}</span>
-            <span class="nav-caret" aria-hidden="true">▾</span>
-          </button>
-          <div class="nav-dropdown nav-dropdown-right" role="menu" :if="openMenu === 'user'">
-            <div class="nav-dropdown-head">
-              <div class="mono">{{ store.user.email }}</div>
-              <div class="muted">{{ store.user.role }}</div>
-            </div>
-            <a
-              role="menuitem"
-              href="/passkeys"
-              :class.active="store.path === '/passkeys'"
-              @click.prevent="go('/passkeys')"
-            >
-              Passkeys
-            </a>
-            <div class="nav-dropdown-sep" role="separator"></div>
-            <button type="button" role="menuitem" class="nav-dropdown-action" @click="doLogout">
-              Sign out
-            </button>
-          </div>
-        </div>
+            Styleguide
+          </a>
+        </nav>
       </div>
-    </div>
-  </header>
-
-  <div class="app-main">
-    <DeployDetailPage :if="deployId" :deploy-id="deployId" />
-    <ProjectsPage :elseif="store.path === '/deploys' || store.path === '/projects'" />
-    <TargetsPage :elseif="store.path === '/targets'" />
-    <IntegrationsPage :elseif="store.path === '/integrations' && canManageSettings" />
-    <UsersPage :elseif="store.path === '/users' && canManageUsers" />
-    <AuditPage :elseif="store.path === '/audit'" />
-    <SettingsPage :elseif="store.path === '/settings' && canManageSettings" />
-    <PasskeysPage :elseif="store.path === '/passkeys'" />
-    <StyleguidePage :elseif="store.path === '/styleguide'" />
-    <DashboardPage :else />
+    </footer>
   </div>
-
-  <footer class="site-footer">
-    <div class="site-footer-inner">
-      <span class="mono muted">deployer // control plane</span>
-      <nav class="footer-links" aria-label="Footer">
-        <a
-          href="/styleguide"
-          :class.active="store.path === '/styleguide'"
-          @click.prevent="go('/styleguide')"
-        >
-          Styleguide
-        </a>
-      </nav>
-    </div>
-  </footer>
 </div>

@@ -700,18 +700,18 @@
   };
 
   const triggerLabel = (t) => {
-    if (t.kind === "github_oidc") return "GitHub // Actions (OIDC)";
-    if (t.kind === "github_release") return "GitHub // Release";
-    if (t.kind === "github_tag") return "GitHub // Tag push";
-    if (t.kind === "github_branch") return "GitHub // Branch push";
-    if (t.kind === "github_deployment") return "GitHub // Deployment";
-    if (t.kind === "gitlab_release") return "GitLab // Release";
-    if (t.kind === "gitlab_tag") return "GitLab // Tag push";
-    if (t.kind === "gitlab_branch") return "GitLab // Branch push";
-    if (t.kind === "gitlab_oidc") return "GitLab // CI (OIDC)";
-    if (t.kind === "oidc") return `Custom // OIDC (${t.issuer || "oidc"})`;
-    if (t.kind === "custom_webhook") return "Custom // HMAC-SHA256 Webhook";
-    return "Manual // UI Dispatch";
+    if (t.kind === "github_oidc") return "GitHub · Actions (OIDC)";
+    if (t.kind === "github_release") return "GitHub · Release";
+    if (t.kind === "github_tag") return "GitHub · Tag push";
+    if (t.kind === "github_branch") return "GitHub · Branch push";
+    if (t.kind === "github_deployment") return "GitHub · Deployment";
+    if (t.kind === "gitlab_release") return "GitLab · Release";
+    if (t.kind === "gitlab_tag") return "GitLab · Tag push";
+    if (t.kind === "gitlab_branch") return "GitLab · Branch push";
+    if (t.kind === "gitlab_oidc") return "GitLab · CI (OIDC)";
+    if (t.kind === "oidc") return `Custom · OIDC (${t.issuer || "oidc"})`;
+    if (t.kind === "custom_webhook") return "Custom · HMAC-SHA256 webhook";
+    return "Manual · UI dispatch";
   };
 
   const triggerDetail = (t) => {
@@ -735,7 +735,7 @@
     if (t.kind === "custom_webhook") {
       return t.endpoint || `/v1/webhooks/custom/${deployName || "<deploy>"}/${defaultEnv || "production"}`;
     }
-    return t.summary || "Dispatched from Stations dashboard";
+    return t.summary || "Dispatched from the dashboard";
   };
 
   // --- Stage 02: Fetches -----------------------------------------------------
@@ -876,7 +876,7 @@
     }
     if (fetches.length === 0) {
       activeTab = "fetches";
-      notify("err", "Add at least one Fetch source in tab 02.");
+      notify("err", "Add at least one fetch source in step 2.");
       return;
     }
     busy = true;
@@ -954,18 +954,18 @@
 </script>
 
 <main class="wrap view-enter">
-  <div class="page-header-row">
+  <header class="page-header">
     <div>
-      <div class="kicker">Assembly Line // 4-Stage Deploy Pipelines</div>
-      <h1>Configured deploys</h1>
-      <p class="muted">
-        Manage every deploy through its four stages: <strong>01 Triggers → 02 Fetches → 03 Transforms → 04 Deliveries</strong>. All edits are audited with operator email and role.
+      <div class="kicker">Pipelines</div>
+      <h1>Deploys</h1>
+      <p class="lede">
+        Each deploy runs four stages: Triggers → Fetches → Transforms → Deliveries. Every change is recorded in the audit log.
       </p>
     </div>
-    <button type="button" :if="isOwner" @click="openNewModal">
-      + New deploy
-    </button>
-  </div>
+    <div class="page-actions" :if="isOwner">
+      <button type="button" class="btn" @click="openNewModal">+ New deploy</button>
+    </div>
+  </header>
 
   <div class="section-bar">
     <h2>UI-managed deploys</h2>
@@ -976,10 +976,10 @@
       <thead>
         <tr>
           <th>Deploy</th>
-          <th>01 Triggers</th>
-          <th>02 Fetches</th>
-          <th>03 Transforms</th>
-          <th>04 Deliveries</th>
+          <th>Triggers</th>
+          <th>Fetches</th>
+          <th>Transforms</th>
+          <th>Deliveries</th>
           <th>Updated</th>
           <th :if="isOwner">Actions</th>
         </tr>
@@ -1002,8 +1002,8 @@
           <td class="mono muted">{{ fmt.fmtTime(p.updated_at) }}</td>
           <td :if="isOwner">
             <div class="row-actions">
-              <button type="button" class="secondary sm" @click="openEditModal(p)">Edit</button>
-              <button type="button" class="danger sm" @click="deleteProject(p.name)">Delete</button>
+              <button type="button" class="btn secondary sm" @click="openEditModal(p)">Edit</button>
+              <button type="button" class="btn danger sm" @click="deleteProject(p.name)">Delete</button>
             </div>
           </td>
         </tr>
@@ -1018,7 +1018,7 @@
   <div class="table-wrap">
     <table>
       <thead>
-        <tr><th>Deploy</th><th>02 Fetch (OCI Image)</th><th>04 Environments</th><th>Source</th></tr>
+        <tr><th>Deploy</th><th>Fetch (OCI image)</th><th>Environments</th><th>Source</th></tr>
       </thead>
       <tbody>
         <tr :if="yamlProjects.length === 0">
@@ -1039,7 +1039,7 @@
 <dialog
   id="deploy-modal"
   class="modal-dialog"
-  aria-label="Configure deploy"
+  aria-labelledby="deploy-modal-title"
   @click="onDialogClick"
   @cancel="onDialogCancel"
 >
@@ -1054,13 +1054,13 @@
           </svg>
         </span>
         <div>
-          <h2>{{ editingExisting ? "Edit deployment" : "Create deployment" }}</h2>
+          <h2 id="deploy-modal-title">{{ editingExisting ? "Edit deploy" : "New deploy" }}</h2>
           <div class="modal-head-sub">
-            {{ editingExisting ? (deployName || "Update deployment pipeline") : "Configure a new deployment pipeline" }}
+            {{ editingExisting ? (deployName || "Update the pipeline") : "Configure a four-stage pipeline" }}
           </div>
         </div>
       </div>
-      <button type="button" class="modal-close" aria-label="Close" @click="closeModal">×</button>
+      <button type="button" class="icon-btn" aria-label="Close" @click="closeModal">×</button>
     </div>
 
     <div class="modal-stepper" role="tablist" aria-label="Deploy pipeline stages">
@@ -1069,12 +1069,14 @@
         role="tab"
         class="step-btn"
         :class.active="activeTab === 'triggers'"
+        :aria-selected="activeTab === 'triggers'"
+        :aria-label="`Step 1: Triggers`"
         :class.has-items="triggers.length > 0"
         @click="selectTab('triggers')"
       >
         <span class="step-num">1</span>
-        <span>Triggers</span>
-        <span class="step-count" :if="triggers.length > 0">{{ triggers.length }}</span>
+        <span class="step-label">Triggers</span>
+        <span class="count" :if="triggers.length > 0">{{ triggers.length }}</span>
       </button>
       <span class="step-line" :class.done="stepIndex > 1" aria-hidden="true"></span>
       <button
@@ -1082,12 +1084,14 @@
         role="tab"
         class="step-btn"
         :class.active="activeTab === 'fetches'"
+        :aria-selected="activeTab === 'fetches'"
+        :aria-label="`Step 2: Fetches`"
         :class.has-items="fetches.length > 0"
         @click="selectTab('fetches')"
       >
         <span class="step-num">2</span>
-        <span>Fetches</span>
-        <span class="step-count" :if="fetches.length > 0">{{ fetches.length }}</span>
+        <span class="step-label">Fetches</span>
+        <span class="count" :if="fetches.length > 0">{{ fetches.length }}</span>
       </button>
       <span class="step-line" :class.done="stepIndex > 2" aria-hidden="true"></span>
       <button
@@ -1095,12 +1099,14 @@
         role="tab"
         class="step-btn"
         :class.active="activeTab === 'transforms'"
+        :aria-selected="activeTab === 'transforms'"
+        :aria-label="`Step 3: Transforms`"
         :class.has-items="transforms.length > 0"
         @click="selectTab('transforms')"
       >
         <span class="step-num">3</span>
-        <span>Transforms</span>
-        <span class="step-count" :if="transforms.length > 0">{{ transforms.length }}</span>
+        <span class="step-label">Transforms</span>
+        <span class="count" :if="transforms.length > 0">{{ transforms.length }}</span>
       </button>
       <span class="step-line" :class.done="stepIndex > 3" aria-hidden="true"></span>
       <button
@@ -1108,12 +1114,14 @@
         role="tab"
         class="step-btn"
         :class.active="activeTab === 'deliveries'"
+        :aria-selected="activeTab === 'deliveries'"
+        :aria-label="`Step 4: Deliveries`"
         :class.has-items="deliveries.length > 0"
         @click="selectTab('deliveries')"
       >
         <span class="step-num">4</span>
-        <span>Deliveries</span>
-        <span class="step-count" :if="deliveries.length > 0">{{ deliveries.length }}</span>
+        <span class="step-label">Deliveries</span>
+        <span class="count" :if="deliveries.length > 0">{{ deliveries.length }}</span>
       </button>
     </div>
 
@@ -1153,7 +1161,7 @@
               <div class="stage-item-title">{{ triggerLabel(t) }}</div>
               <div class="stage-item-sub">{{ triggerDetail(t) }}</div>
             </div>
-            <button type="button" class="danger sm" @click="removeTrigger(idx)">Remove</button>
+            <button type="button" class="btn danger sm" @click="removeTrigger(idx)">Remove</button>
           </div>
         </div>
         <p class="muted" :if="triggers.length === 0">No triggers attached yet. Add at least one trigger below.</p>
@@ -1171,7 +1179,7 @@
                 <div class="stage-box-sub">Select the event provider</div>
               </div>
             </div>
-            <span class="badge ok" :if="triggers.length > 0">✓ Configured ({{ triggers.length }})</span>
+            <span class="badge ok" :if="triggers.length > 0">✓ {{ triggers.length }} added</span>
           </div>
 
           <div class="provider-cards" role="group" aria-label="Trigger provider">
@@ -1179,6 +1187,7 @@
               type="button"
               class="provider-card"
               :class.active="newTrigProvider === 'github'"
+              :aria-pressed="newTrigProvider === 'github'"
               @click="selectTrigProvider('github')"
             >
               <span class="provider-card-icon" aria-hidden="true">
@@ -1197,6 +1206,7 @@
               type="button"
               class="provider-card"
               :class.active="newTrigProvider === 'gitlab'"
+              :aria-pressed="newTrigProvider === 'gitlab'"
               @click="selectTrigProvider('gitlab')"
             >
               <span class="provider-card-icon" aria-hidden="true">
@@ -1220,6 +1230,7 @@
               type="button"
               class="provider-card"
               :class.active="newTrigProvider === 'custom'"
+              :aria-pressed="newTrigProvider === 'custom'"
               @click="selectTrigProvider('custom')"
             >
               <span class="provider-card-icon" aria-hidden="true">
@@ -1240,6 +1251,7 @@
               type="button"
               class="provider-card"
               :class.active="newTrigProvider === 'manual'"
+              :aria-pressed="newTrigProvider === 'manual'"
               @click="selectTrigProvider('manual')"
             >
               <span class="provider-card-icon" aria-hidden="true">
@@ -1471,7 +1483,7 @@
             </div>
 
             <div class="row-actions mb-1" :if="glConnected && newTrigKind !== 'gitlab_oidc'">
-              <button type="button" class="secondary sm" :disabled="glRegisteringHook" @click="registerGitlabHook">
+              <button type="button" class="btn secondary sm" :disabled="glRegisteringHook" @click="registerGitlabHook">
                 {{ glRegisteringHook ? "Registering webhook…" : "Auto-register webhook on GitLab" }}
               </button>
             </div>
@@ -1512,7 +1524,7 @@
             Allows <strong>owner</strong> and <strong>admin</strong> users to dispatch this deploy manually from the dashboard.
           </p>
 
-          <button type="button" class="secondary sm" @click="addTrigger">+ Add trigger</button>
+          <button type="button" class="btn secondary sm" @click="addTrigger">+ Add trigger</button>
         </div>
       </div>
 
@@ -1524,7 +1536,7 @@
               <div class="stage-item-title">{{ fetchTitle(f) }}</div>
               <div class="stage-item-sub">{{ fetchDetail(f) }}</div>
             </div>
-            <button type="button" class="danger sm" @click="removeFetch(idx)">Remove</button>
+            <button type="button" class="btn danger sm" @click="removeFetch(idx)">Remove</button>
           </div>
         </div>
         <p class="muted" :if="fetches.length === 0">No fetch sources configured yet.</p>
@@ -1544,7 +1556,7 @@
                 <div class="stage-box-sub">Variables available from Stage 1: <code class="mono">{{ triggerVarsHint }}</code></div>
               </div>
             </div>
-            <span class="badge ok" :if="fetches.length > 0">✓ Configured ({{ fetches.length }})</span>
+            <span class="badge ok" :if="fetches.length > 0">✓ {{ fetches.length }} added</span>
           </div>
 
           <div class="form-row">
@@ -1582,7 +1594,7 @@
             </div>
           </div>
 
-          <button type="button" class="secondary sm" @click="addFetch">+ Add fetch</button>
+          <button type="button" class="btn secondary sm" @click="addFetch">+ Add fetch</button>
         </div>
       </div>
 
@@ -1595,8 +1607,8 @@
               <div class="stage-item-sub">{{ transformDetail(tr) }}</div>
             </div>
             <div class="row-actions">
-              <button type="button" class="secondary sm" :if="idx > 0" @click="moveTransformUp(idx)">↑</button>
-              <button type="button" class="danger sm" @click="removeTransform(idx)">Remove</button>
+              <button type="button" class="btn secondary sm" :if="idx > 0" @click="moveTransformUp(idx)">↑</button>
+              <button type="button" class="btn danger sm" @click="removeTransform(idx)">Remove</button>
             </div>
           </div>
         </div>
@@ -1621,7 +1633,7 @@
                 <div class="stage-box-sub">Path arguments support Stage 1 variables (<code class="mono">{{ triggerVarsHint }}</code>)</div>
               </div>
             </div>
-            <span class="badge ok" :if="transforms.length > 0">✓ Configured ({{ transforms.length }})</span>
+            <span class="badge ok" :if="transforms.length > 0">✓ {{ transforms.length }} added</span>
           </div>
 
           <div class="form-row">
@@ -1664,7 +1676,7 @@
             <textarea id="tf-js" class="code-textarea" :value="newTransformScript" @input="newTransformScript = $event.target.value"></textarea>
           </div>
 
-          <button type="button" class="secondary sm" @click="addTransform">+ Add transform</button>
+          <button type="button" class="btn secondary sm" @click="addTransform">+ Add transform</button>
         </div>
       </div>
 
@@ -1676,7 +1688,7 @@
               <div class="stage-item-title">{{ d.environment }} → {{ d.target }}</div>
               <div class="stage-item-sub">{{ d.target_kind ? `Target kind: ${d.target_kind}` : "Digest-pinned delivery" }}</div>
             </div>
-            <button type="button" class="danger sm" @click="removeDelivery(idx)">Remove</button>
+            <button type="button" class="btn danger sm" @click="removeDelivery(idx)">Remove</button>
           </div>
         </div>
         <p class="muted" :if="deliveries.length === 0">No delivery destinations attached yet.</p>
@@ -1695,7 +1707,7 @@
                 <div class="stage-box-sub">Map environments to digest-pinned targets</div>
               </div>
             </div>
-            <span class="badge ok" :if="deliveries.length > 0">✓ Configured ({{ deliveries.length }})</span>
+            <span class="badge ok" :if="deliveries.length > 0">✓ {{ deliveries.length }} added</span>
           </div>
 
           <div class="form-row">
@@ -1715,25 +1727,25 @@
           <p class="muted" :if="targets.length === 0">
             No targets defined yet. Create one in <a class="link" href="/targets" @click.prevent="goTargets">Targets</a>.
           </p>
-          <button type="button" class="secondary sm" @click="addDelivery">+ Add delivery</button>
+          <button type="button" class="btn secondary sm" @click="addDelivery">+ Add delivery</button>
         </div>
       </div>
     </div>
 
     <div class="modal-foot">
       <div class="row-actions">
-        <button type="button" class="secondary" :disabled="busy" @click="closeModal">← Cancel</button>
-        <button type="button" class="secondary" :if="activeTab !== 'triggers'" @click="prevTab">← Back</button>
+        <button type="button" class="btn ghost" :if="activeTab === 'triggers'" :disabled="busy" @click="closeModal">Cancel</button>
+        <button type="button" class="btn ghost" :else @click="prevTab">← Back</button>
       </div>
       <div class="row-actions">
-        <button type="button" class="secondary" :disabled="busy" :if="activeTab !== 'deliveries'" @click="saveDeploy">
-          {{ busy ? "Saving…" : (editingExisting ? "Save changes" : "Save draft") }}
+        <button type="button" class="btn secondary" :disabled="busy" :if="activeTab !== 'deliveries'" @click="saveDeploy">
+          {{ busy ? "Saving…" : (editingExisting ? "Save" : "Save now") }}
         </button>
-        <button type="button" :if="activeTab !== 'deliveries'" @click="nextTab">
+        <button type="button" class="btn" :if="activeTab !== 'deliveries'" @click="nextTab">
           Continue →
         </button>
-        <button type="button" :else :disabled="busy" @click="saveDeploy">
-          {{ busy ? "Saving…" : (editingExisting ? "Save deployment" : "Create deployment") }}
+        <button type="button" class="btn" :else :disabled="busy" @click="saveDeploy">
+          {{ busy ? "Saving…" : (editingExisting ? "Save deploy" : "Create deploy") }}
         </button>
       </div>
     </div>

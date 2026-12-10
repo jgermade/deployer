@@ -213,6 +213,8 @@ pub(crate) fn router<B: Backends>() -> Router<Arc<App<B>>> {
             .route("/integrations", get(spa::index))
             .route("/projects", get(spa::index))
             .route("/audit", get(spa::index))
+            .route("/admin", get(spa::index))
+            .route("/account", get(spa::index))
             .route("/styleguide", get(spa::index))
     } else {
         base.route("/assets/admin.css", get(asset_css))

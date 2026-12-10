@@ -74,8 +74,8 @@
 
 <main class="wrap view-enter">
   <div class="row-actions mb-1">
-    <button type="button" class="secondary sm" @click="navigate('/')">
-      ← Back to stations
+    <button type="button" class="btn secondary sm" @click="navigate('/')">
+      ← Dashboard
     </button>
   </div>
 
@@ -84,28 +84,28 @@
   <div class="card" :if="deploy">
     <div class="card-head">
       <div>
-        <div class="kicker">Manifest // Deploy #{{ deploy.id }}</div>
+        <div class="kicker">Deploy #{{ deploy.id }}</div>
         <h1>{{ deploy.project }} / {{ deploy.environment }} — {{ deploy.version }}</h1>
       </div>
       <div class="row-actions">
         <span :class="fmt.statusBadgeClass(deploy.status)">
           <span class="beacon"></span>{{ deploy.status }}
         </span>
-        <button type="button" class="danger sm" :if="canCancel" @click="cancelDeploy">
+        <button type="button" class="btn danger sm" :if="canCancel" @click="cancelDeploy">
           Cancel queued
         </button>
-        <button type="button" class="secondary sm" :if="canRollback" @click="rollbackDeploy">
+        <button type="button" class="btn secondary sm" :if="canRollback" @click="rollbackDeploy">
           Rollback to this digest
         </button>
       </div>
     </div>
 
     <div class="stages">
-      <div :class="stageClass(1)">01 // Trigger</div>
-      <div :class="stageClass(2)">02 // Fetch</div>
-      <div :class="stageClass(3)">03 // Transform</div>
+      <div :class="stageClass(1)"><span class="step-num">1</span>Trigger</div>
+      <div :class="stageClass(2)"><span class="step-num">2</span>Fetch</div>
+      <div :class="stageClass(3)"><span class="step-num">3</span>Transform</div>
       <div :class="stageClass(4)">
-        04 // {{ deploy.status === 'failed' ? 'Delivery Fault' : deploy.status === 'canceled' ? 'Halted' : 'Delivery' }}
+        <span class="step-num">4</span>{{ deploy.status === 'failed' ? 'Delivery failed' : deploy.status === 'canceled' ? 'Canceled' : 'Delivery' }}
       </div>
     </div>
 

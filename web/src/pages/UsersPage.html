@@ -62,19 +62,21 @@
   await load();
 </script>
 
-<main class="wrap view-enter">
-  <div class="kicker">Access Control // Operator Roster</div>
-  <h1>Operators &amp; roles</h1>
-  <p class="muted">
-    Manage console operators. Owners control settings and all roles; admins manage members and operate deploys; members have read-only visibility.
+<section class="view-enter" aria-labelledby="users-title">
+  <div class="section-bar">
+    <h2 id="users-title">Users &amp; roles</h2>
+    <span class="mono muted">{{ users.length }} registered</span>
+  </div>
+  <p class="lede">
+    Owners control settings and all roles; admins manage members and operate deploys; members have read-only access.
   </p>
 
   <div class="card">
-    <h2>Register operator</h2>
+    <h3>Add user</h3>
     <form @submit.prevent="addUser">
       <div class="form-row">
         <div>
-          <label for="u-email">Operator email</label>
+          <label for="u-email">Email</label>
           <input
             id="u-email"
             type="email"
@@ -99,8 +101,8 @@
           </select>
         </div>
       </div>
-      <button type="submit" :disabled="busy">
-        {{ busy ? "Saving…" : "Save operator" }}
+      <button class="btn" type="submit" :disabled="busy">
+        {{ busy ? "Saving…" : "Add user" }}
       </button>
     </form>
   </div>
@@ -117,7 +119,7 @@
       </thead>
       <tbody>
         <tr :if="users.length === 0">
-          <td colspan="4" class="empty-state">No operators registered.</td>
+          <td colspan="4" class="empty-state">No users registered.</td>
         </tr>
         <tr :each="u in users">
           <td class="mono">
@@ -142,7 +144,7 @@
               </select>
               <button
                 type="button"
-                class="danger sm"
+                class="btn danger sm"
                 :disabled="u.is_self"
                 @click="removeUser(u.email)"
               >
@@ -155,4 +157,4 @@
       </tbody>
     </table>
   </div>
-</main>
+</section>

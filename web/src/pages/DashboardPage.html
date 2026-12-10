@@ -120,15 +120,18 @@
 </script>
 
 <main class="wrap view-enter">
-  <div class="card-head">
+  <header class="page-header">
     <div>
-      <div class="kicker">Assembly Line // Live Status</div>
-      <h1>Deployment stations</h1>
+      <div class="kicker">Overview</div>
+      <h1>Dashboard</h1>
+      <p class="lede">Current release per deploy and environment, recent deploys and rejected requests.</p>
     </div>
-    <button type="button" class="secondary sm" :disabled="loading" @click="load">
-      {{ loading ? "Refreshing…" : "Refresh telemetry" }}
-    </button>
-  </div>
+    <div class="page-actions">
+      <button type="button" class="btn secondary" :disabled="loading" @click="load">
+        {{ loading ? "Refreshing…" : "Refresh" }}
+      </button>
+    </div>
+  </header>
 
   <div class="env-grid" :if="environments.length > 0">
     <div :each="env in environments" :class="stationClass(env)">
@@ -148,14 +151,14 @@
       </div>
     </div>
   </div>
-  <div class="card empty-state" :else>No projects configured yet.</div>
+  <div class="card empty-state" :else>No deploys configured yet.</div>
 
   <div class="card" :if="canOperate && projects.length > 0">
-    <h2>Manual dispatch // Trigger 01</h2>
+    <h2>Manual dispatch</h2>
     <form @submit.prevent="dispatchDeploy">
       <div class="form-row">
         <div>
-          <label for="d-proj">Project</label>
+          <label for="d-proj">Deploy</label>
           <select id="d-proj" class="cselect" :value="dispatchProject" @change="dispatchProject = $event.target.value">
             <button type="button"><selectedcontent></selectedcontent></button>
             <option :each="p in projects" :value="p">{{ p }}</option>
@@ -173,20 +176,20 @@
           <input id="d-ver" type="text" required placeholder="v1.2.3" :value="dispatchVersion" @input="dispatchVersion = $event.target.value" />
         </div>
       </div>
-      <button type="submit" :disabled="dispatching">
+      <button class="btn" type="submit" :disabled="dispatching">
         {{ dispatching ? "Dispatching…" : "Dispatch deploy" }}
       </button>
     </form>
   </div>
 
   <div class="section-bar">
-    <h2>Deploy ledger</h2>
-    <span class="mono muted">{{ deploys.length }} record(s)</span>
+    <h2>Recent deploys</h2>
+    <span class="mono muted">{{ deploys.length }} shown</span>
   </div>
 
   <div class="filter-bar">
     <div class="field">
-      <label for="f-project">Project</label>
+      <label for="f-project">Deploy</label>
       <select
         id="f-project"
         class="cselect"
@@ -194,7 +197,7 @@
         @change="onFilterProject($event.target.value)"
       >
         <button type="button"><selectedcontent></selectedcontent></button>
-        <option value="">All projects</option>
+        <option value="">All deploys</option>
         <option :each="p in projects" :value="p">{{ p }}</option>
       </select>
     </div>
@@ -233,7 +236,7 @@
 
     <button
       type="button"
-      class="secondary sm"
+      class="btn secondary sm"
       :if="filterProject || filterEnv || filterStatus"
       @click="resetFilters"
     >
@@ -246,11 +249,11 @@
       <thead>
         <tr>
           <th>ID</th>
-          <th>Station</th>
+          <th>Deploy / env</th>
           <th>Version</th>
           <th>Digest</th>
           <th>Status</th>
-          <th>Actor</th>
+          <th>Requested by</th>
           <th>Requested</th>
           <th :if="canOperate">Actions</th>
         </tr>
@@ -277,7 +280,7 @@
             <div class="row-actions">
               <button
                 type="button"
-                class="danger sm"
+                class="btn danger sm"
                 :if="d.status === 'queued'"
                 @click="cancelDeploy(d.id)"
               >
@@ -285,7 +288,7 @@
               </button>
               <button
                 type="button"
-                class="secondary sm"
+                class="btn secondary sm"
                 :if="d.status === 'succeeded' && d.digest"
                 @click="rollbackDeploy(d.id)"
               >
@@ -299,7 +302,7 @@
   </div>
 
   <div class="section-bar">
-    <h2>Authorization denials</h2>
+    <h2>Rejected requests</h2>
     <span class="mono muted">{{ denials.length }} recent</span>
   </div>
 

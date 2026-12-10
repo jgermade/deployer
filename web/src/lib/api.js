@@ -22,7 +22,7 @@ let nextToastId = 1;
 export function notify(kind, text) {
   const id = nextToastId++;
   store.toasts = [...store.toasts, { id, kind, text }];
-  window.setTimeout(() => dismissToast(id), 5000);
+  window.setTimeout(() => dismissToast(id), kind === "err" ? 10000 : 5000);
 }
 
 export function dismissToast(id) {
