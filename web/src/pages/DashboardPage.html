@@ -197,9 +197,10 @@
 
   const statusClass = (status) => `dash-status ${status}`;
   const goToDeploys = () => navigate("/deploys");
+  // Opens the create-deploy dialog over the dashboard, without leaving it.
   const startNewDeploy = () => {
     store.openNewDeployModal = true;
-    navigate("/deploys");
+    store.newDeployOverlay = true;
   };
   const goToAudit = () => navigate("/audit");
   const openDeploy = (id) => navigate(`/deploys/${id}`);

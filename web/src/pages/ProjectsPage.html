@@ -1,4 +1,6 @@
-<script :setup>
+<script :setup="{ modalOnly }">
+  // `modalOnly`: mounted over another view (the Dashboard's "New deployment"
+  // button) to show just the create dialog, without the project list.
   const [{ store, apiGet, apiPost, navigate, notify, confirmAction }, fmt, { startSheetDrag }] =
     await $importAll(["../lib/api.js", "../lib/format.js", "../lib/sheet.js"]);
 
@@ -425,6 +427,8 @@
         store.openNewDeployModal = false;
         if (store.user?.role === "owner") {
           window.requestAnimationFrame(() => openNewModal());
+        } else if (modalOnly) {
+          store.newDeployOverlay = false;
         }
       }
     } catch (e) {
@@ -554,6 +558,12 @@
   const forceCloseModal = () => {
     const dlg = getDialog();
     if (dlg && dlg.open) dlg.close();
+  };
+
+  // Every way of closing ends in the native `close` event; in modal-only mode
+  // that unmounts this component again.
+  const onDialogClosed = () => {
+    if (modalOnly) store.newDeployOverlay = false;
   };
 
   // --- Unsaved stage drafts ---------------------------------------------------
@@ -1110,7 +1120,7 @@
   await load();
 </script>
 
-<main class="wrap view-enter">
+<main class="wrap view-enter" :if="!modalOnly">
   <header class="page-header">
     <div>
       <h1>Projects</h1>
@@ -1198,6 +1208,7 @@
   aria-labelledby="deploy-modal-title"
   @click="onDialogClick"
   @cancel="onDialogCancel"
+  @close="onDialogClosed"
 >
     <div class="sheet-grab" aria-hidden="true" @pointerdown="onSheetDrag"><span class="sheet-handle"></span></div>
     <div class="modal-head" @pointerdown="onSheetDrag">

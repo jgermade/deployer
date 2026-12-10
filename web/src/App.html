@@ -235,6 +235,7 @@
       <AccountPage :elseif="isAccountRoute" />
       <StyleguidePage :elseif="store.path === '/styleguide'" />
       <DashboardPage :else />
+      <ProjectsPage :if="store.newDeployOverlay && !isDeploys" :modal-only="true" />
     </div>
 
     <footer class="site-footer">

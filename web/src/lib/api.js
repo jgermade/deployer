@@ -18,6 +18,8 @@ export const store = $reactive({
   // Pending confirmation shown by the app-level confirm dialog (see confirmAction).
   confirm: null,
   openNewDeployModal: false,
+  // True while the create-deploy dialog is shown over the current view.
+  newDeployOverlay: false,
 });
 
 let nextToastId = 1;
