@@ -21,22 +21,22 @@ const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
 /// Result of applying the SQLite UI-managed overlay on top of a base YAML config.
 pub(crate) struct EffectiveOverlay {
     pub config: Config,
-    pub github_webhook_secret: Option<Vec<u8>>,
+    pub github_webhook_secrets: Vec<Vec<u8>>,
     pub transforms: HashMap<String, Vec<TransformStep>>,
     pub ssh_identities: HashMap<(String, String), PathBuf>,
     pub fetches: HashMap<String, FetchSource>,
 }
 
-/// Builds the effective runtime [`Config`] and optional UI-configured GitHub
-/// webhook secret from `base` + current SQLite state.
+/// Builds the effective runtime [`Config`] and UI-configured GitHub
+/// webhook secrets from `base` + current SQLite state.
 ///
 /// Invalid or incomplete UI drafts are logged and skipped rather than failing
 /// startup or reload, preserving the base YAML configuration.
 pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveOverlay {
     let mut cfg = base.clone();
 
-    // 1. GitHub App integration overlay (webhook secret + metadata).
-    let github_webhook_secret = apply_github_overlay(&mut cfg, store);
+    // 1. GitHub App integration overlay (webhook secrets + metadata).
+    let github_webhook_secrets = apply_github_overlay(&mut cfg, store);
 
     // 2. Managed targets lookup map (including optional SSH private key paths).
     let (targets, target_ssh_keys) = load_managed_targets(store);
@@ -77,7 +77,7 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
 
     EffectiveOverlay {
         config: cfg,
-        github_webhook_secret,
+        github_webhook_secrets,
         transforms,
         ssh_identities,
         fetches,
@@ -229,17 +229,36 @@ fn extract_transforms(val: &Value) -> Vec<TransformStep> {
     steps
 }
 
-fn apply_github_overlay(cfg: &mut Config, store: &Store) -> Option<Vec<u8>> {
-    let raw = store.get_admin_setting("github").ok().flatten()?;
-    let val: Value = serde_json::from_str(&raw).ok()?;
-    let secret = val
-        .get("webhook_secret")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.as_bytes().to_vec());
+fn apply_github_overlay(cfg: &mut Config, store: &Store) -> Vec<Vec<u8>> {
+    let Some(raw) = store.get_admin_setting("github").ok().flatten() else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    let items: Vec<&Value> = match &val {
+        Value::Array(arr) => arr.iter().collect(),
+        Value::Object(_) => vec![&val],
+        _ => return Vec::new(),
+    };
 
-    if secret.is_some() {
+    let mut secrets = Vec::new();
+    let mut primary: Option<&Value> = None;
+    for item in items {
+        if let Some(secret) = item
+            .get("webhook_secret")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            secrets.push(secret.as_bytes().to_vec());
+            if primary.is_none() {
+                primary = Some(item);
+            }
+        }
+    }
+
+    if let Some(first) = primary {
         match cfg.github.as_mut() {
             Some(gh) => {
                 if gh.webhook_secret_env.is_none() {
@@ -247,12 +266,12 @@ fn apply_github_overlay(cfg: &mut Config, store: &Store) -> Option<Vec<u8>> {
                 }
             }
             None => {
-                let app_id = val.get("app_id").and_then(Value::as_u64).unwrap_or(0);
-                let installation_id = val
+                let app_id = first.get("app_id").and_then(Value::as_u64).unwrap_or(0);
+                let installation_id = first
                     .get("installation_id")
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
-                let api_base = val
+                let api_base = first
                     .get("api_base")
                     .and_then(Value::as_str)
                     .map(str::trim)
@@ -270,7 +289,7 @@ fn apply_github_overlay(cfg: &mut Config, store: &Store) -> Option<Vec<u8>> {
         }
     }
 
-    secret
+    secrets
 }
 
 fn load_managed_targets(store: &Store) -> (HashMap<String, Target>, HashMap<String, PathBuf>) {
@@ -399,13 +418,18 @@ fn convert_managed_project(
     for t in &trigger_list {
         let kind = t.get("kind").and_then(Value::as_str).unwrap_or("");
         match kind {
-            "oidc" => {
+            "oidc" | "github_oidc" | "gitlab_oidc" => {
+                let default_issuer = if kind == "gitlab_oidc" {
+                    "gitlab"
+                } else {
+                    "github"
+                };
                 let issuer_raw = t
                     .get("issuer")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("github");
+                    .unwrap_or(default_issuer);
                 let sub = t
                     .get("sub")
                     .and_then(Value::as_str)
@@ -431,7 +455,7 @@ fn convert_managed_project(
                     });
                 }
             }
-            "github_release" | "github_deployment" => {
+            "github_release" | "github_tag" | "github_branch" | "github_deployment" => {
                 if let Some(repo) = t
                     .get("github_repo")
                     .and_then(Value::as_str)
@@ -452,12 +476,24 @@ fn convert_managed_project(
                             .collect()
                     })
                     .unwrap_or_default();
-                let ref_pattern = t
+                let raw_pattern = t
                     .get("ref_pattern")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .and_then(|p| VersionPattern::try_from(p.to_owned()).ok());
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        if kind == "github_branch" {
+                            t.get("branch")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(|b| format!("^{}$", escape_regex_literal(b)))
+                        } else {
+                            None
+                        }
+                    });
+                let ref_pattern = raw_pattern.and_then(|p| VersionPattern::try_from(p).ok());
                 gh_rules.push(GitHubDeploymentRule {
                     creators,
                     ref_pattern,
@@ -568,6 +604,20 @@ fn extract_deliveries(val: &Value) -> Vec<(String, String)> {
                 out.push((env.trim().to_owned(), tgt.trim().to_owned()));
             }
         }
+    }
+    out
+}
+
+fn escape_regex_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    for ch in s.chars() {
+        if matches!(
+            ch,
+            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
+        ) {
+            out.push('\\');
+        }
+        out.push(ch);
     }
     out
 }

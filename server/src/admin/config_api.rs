@@ -20,7 +20,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use deployer_policy::AdminAction;
 use deployer_store::{
@@ -30,14 +30,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::process::Command;
 
+use crate::github::{
+    exchange_app_manifest, is_valid_github_segment, list_installation_repos, list_repo_branches,
+};
 use crate::{App, Backends};
 
 use super::{
     SessionAuth, check_csrf_header, db_time, is_setup_mode, json_error, load_session_for, now,
-    with_security_headers,
+    random_hex, with_security_headers,
 };
 
 const AUDIT_LIST_LIMIT: u32 = 100;
+const GITHUB_MANIFEST_STATE_TTL_SECS: i64 = 900;
 
 pub(super) fn router<B: Backends>() -> Router<Arc<App<B>>> {
     Router::new()
@@ -60,6 +64,27 @@ pub(super) fn router<B: Backends>() -> Router<Arc<App<B>>> {
         .route(
             "/api/admin/integrations/github",
             post(integrations_github_post::<B>),
+        )
+        .route(
+            "/api/admin/integrations/github/manifest",
+            post(integrations_github_manifest_post::<B>),
+        )
+        .route(
+            "/api/admin/integrations/github/disconnect",
+            post(integrations_github_disconnect_post::<B>),
+        )
+        .route(
+            "/api/admin/integrations/github/repos",
+            get(integrations_github_repos_get::<B>),
+        )
+        .route(
+            "/api/admin/integrations/github/repos/{owner}/{repo}/branches",
+            get(integrations_github_branches_get::<B>),
+        )
+        .route("/admin/github/callback", get(github_manifest_callback::<B>))
+        .route(
+            "/admin/github/install-callback",
+            get(github_install_callback::<B>),
         )
         .route(
             "/api/admin/integrations/notifications",
@@ -686,6 +711,88 @@ struct StoredGithubIntegration {
     private_key_pem: Option<String>,
     webhook_secret: Option<String>,
     api_base: Option<String>,
+    #[serde(default)]
+    app_slug: Option<String>,
+    #[serde(default)]
+    app_name: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    owner_login: Option<String>,
+}
+
+impl StoredGithubIntegration {
+    fn install_url(&self) -> Option<String> {
+        let slug = self.app_slug.as_deref().filter(|s| !s.is_empty())?;
+        Some(format!("https://github.com/apps/{slug}/installations/new"))
+    }
+
+    fn effective_api_base(&self) -> &str {
+        self.api_base
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("https://api.github.com")
+    }
+
+    fn is_connected(&self) -> bool {
+        self.app_id > 0
+            && self.installation_id > 0
+            && self
+                .private_key_pem
+                .as_deref()
+                .is_some_and(|v| !v.trim().is_empty())
+    }
+}
+
+fn parse_github_integrations(raw: Option<String>) -> Vec<StoredGithubIntegration> {
+    let Some(s) = raw else {
+        return Vec::new();
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if let Ok(list) = serde_json::from_str::<Vec<StoredGithubIntegration>>(trimmed) {
+        return list;
+    }
+    if let Ok(single) = serde_json::from_str::<StoredGithubIntegration>(trimmed) {
+        return vec![single];
+    }
+    Vec::new()
+}
+
+fn github_integration_json(g: &StoredGithubIntegration) -> serde_json::Value {
+    json!({
+        "app_id": g.app_id,
+        "installation_id": g.installation_id,
+        "api_base": g.api_base.as_deref().unwrap_or(""),
+        "app_slug": g.app_slug.as_deref().unwrap_or(""),
+        "app_name": g.app_name.as_deref().unwrap_or(""),
+        "html_url": g.html_url.as_deref().unwrap_or(""),
+        "owner_login": g.owner_login.as_deref().unwrap_or(""),
+        "install_url": g.install_url().unwrap_or_default(),
+        "connected": g.is_connected(),
+        "has_private_key": g.private_key_pem.as_deref().is_some_and(|v| !v.is_empty()),
+        "has_webhook_secret": g.webhook_secret.as_deref().is_some_and(|v| !v.is_empty()),
+    })
+}
+
+fn upsert_github_integration(
+    list: &mut Vec<StoredGithubIntegration>,
+    entry: StoredGithubIntegration,
+) {
+    if let Some(pos) = list.iter().position(|g| g.app_id == entry.app_id) {
+        list[pos] = entry;
+    } else {
+        list.push(entry);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PendingGithubManifestState {
+    state: String,
+    created_at: i64,
+    api_base: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -739,17 +846,9 @@ async fn integrations_get<B: Backends>(
         }
     };
 
-    let github = gh_raw
-        .and_then(|s| serde_json::from_str::<StoredGithubIntegration>(&s).ok())
-        .map(|g| {
-            json!({
-                "app_id": g.app_id,
-                "installation_id": g.installation_id,
-                "api_base": g.api_base.unwrap_or_default(),
-                "has_private_key": g.private_key_pem.as_deref().is_some_and(|v| !v.is_empty()),
-                "has_webhook_secret": g.webhook_secret.as_deref().is_some_and(|v| !v.is_empty()),
-            })
-        });
+    let gh_list = parse_github_integrations(gh_raw);
+    let github_apps: Vec<serde_json::Value> = gh_list.iter().map(github_integration_json).collect();
+    let github = github_apps.first().cloned();
 
     let notifications: Vec<serde_json::Value> = notif_raw
         .and_then(|s| serde_json::from_str::<Vec<StoredNotification>>(&s).ok())
@@ -781,6 +880,7 @@ async fn integrations_get<B: Backends>(
 
     json_ok(json!({
         "github": github,
+        "github_apps": github_apps,
         "notifications": notifications,
         "registries": registries,
     }))
@@ -820,12 +920,13 @@ async fn integrations_github_post<B: Backends>(
         );
     }
 
-    let existing = app
-        .with_store(|s| s.get_admin_setting("github"))
-        .await
-        .ok()
-        .flatten()
-        .and_then(|s| serde_json::from_str::<StoredGithubIntegration>(&s).ok());
+    let mut list = parse_github_integrations(
+        app.with_store(|s| s.get_admin_setting("github"))
+            .await
+            .ok()
+            .flatten(),
+    );
+    let existing = list.iter().find(|e| e.app_id == body.app_id).cloned();
 
     let private_key_updated = !body.private_key_pem.trim().is_empty();
     let webhook_secret_updated = !body.webhook_secret.trim().is_empty();
@@ -850,9 +951,17 @@ async fn integrations_github_post<B: Backends>(
                 Some(trimmed.to_owned())
             }
         },
+        app_slug: existing.as_ref().and_then(|e| e.app_slug.clone()),
+        app_name: existing.as_ref().and_then(|e| e.app_name.clone()),
+        html_url: existing.as_ref().and_then(|e| e.html_url.clone()),
+        owner_login: existing.as_ref().and_then(|e| e.owner_login.clone()),
     };
 
-    let serialized = match serde_json::to_string(&stored) {
+    let audit_app_id = stored.app_id;
+    let audit_installation_id = stored.installation_id;
+    upsert_github_integration(&mut list, stored);
+
+    let serialized = match serde_json::to_string(&list) {
         Ok(s) => s,
         Err(e) => {
             tracing::error!(error = %e, "cannot serialize github integration");
@@ -876,8 +985,8 @@ async fn integrations_github_post<B: Backends>(
         "integration",
         "github",
         json!({
-            "app_id": stored.app_id,
-            "installation_id": stored.installation_id,
+            "app_id": audit_app_id,
+            "installation_id": audit_installation_id,
             "private_key_updated": private_key_updated,
             "webhook_secret_updated": webhook_secret_updated,
         }),
@@ -887,6 +996,553 @@ async fn integrations_github_post<B: Backends>(
     app.sync_managed_overlay().await;
 
     json_ok(json!({ "ok": true, "message": "GitHub App integration saved." }))
+}
+
+#[derive(Deserialize, Default)]
+struct GithubManifestBody {
+    #[serde(default)]
+    org: String,
+    #[serde(default)]
+    api_base: String,
+}
+
+async fn integrations_github_manifest_post<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Json(body): Json<GithubManifestBody>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "owner role required"),
+    };
+    if !check_csrf_header(&headers, &auth.session.csrf_token) {
+        return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
+    }
+
+    let org = body.org.trim();
+    if !org.is_empty() && !is_valid_github_segment(org) {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid GitHub organization name.");
+    }
+
+    let cfg = app.config();
+    let public_url = cfg
+        .admin
+        .as_ref()
+        .map(|a| a.public_url.trim_end_matches('/').to_owned())
+        .unwrap_or_else(|| "http://localhost:8080".to_owned());
+
+    let host_label = url::Url::parse(&public_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "local".to_owned());
+    let app_display_name = if org.is_empty() {
+        format!("Deployer ({host_label})")
+    } else {
+        format!("Deployer {org}")
+    }
+    .chars()
+    .take(34)
+    .collect::<String>();
+
+    let state_token = random_hex(24);
+    let api_base = {
+        let trimmed = body.api_base.trim().trim_end_matches('/');
+        if trimmed.is_empty() {
+            "https://api.github.com".to_owned()
+        } else {
+            trimmed.to_owned()
+        }
+    };
+    let pending = PendingGithubManifestState {
+        state: state_token.clone(),
+        created_at: db_time(now()),
+        api_base,
+    };
+    let serialized = match serde_json::to_string(&pending) {
+        Ok(s) => s,
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error."),
+    };
+    let at = db_time(now());
+    if let Err(e) = app
+        .with_store(move |s| s.set_admin_setting("github_manifest_state", &serialized, at))
+        .await
+    {
+        tracing::error!(error = %e, "cannot save github manifest state");
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+    }
+
+    let manifest = json!({
+        "name": app_display_name,
+        "url": public_url,
+        "hook_attributes": {
+            "url": format!("{public_url}/v1/webhooks/github"),
+            "active": true
+        },
+        "redirect_url": format!("{public_url}/admin/github/callback"),
+        "setup_url": format!("{public_url}/admin/github/install-callback"),
+        "setup_on_update": true,
+        "public": false,
+        "default_permissions": {
+            "metadata": "read",
+            "contents": "read",
+            "deployments": "write"
+        },
+        "default_events": ["push", "release", "deployment"]
+    });
+
+    let action_url = if org.is_empty() {
+        format!("https://github.com/settings/apps/new?state={state_token}")
+    } else {
+        format!("https://github.com/organizations/{org}/settings/apps/new?state={state_token}")
+    };
+
+    json_ok(json!({
+        "action_url": action_url,
+        "manifest": manifest.to_string(),
+        "state": state_token,
+    }))
+}
+
+#[derive(Deserialize)]
+struct GithubCallbackQuery {
+    code: String,
+    state: String,
+}
+
+fn constant_time_str_eq(a: &str, b: &str) -> bool {
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+async fn github_manifest_callback<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Query(q): Query<GithubCallbackQuery>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return with_security_headers(Redirect::to("/login").into_response());
+        }
+        SessionAuth::Forbidden => {
+            return with_security_headers(
+                Redirect::to("/integrations?github_error=owner_required").into_response(),
+            );
+        }
+    };
+
+    let raw_pending = app
+        .with_store(|s| s.get_admin_setting("github_manifest_state"))
+        .await
+        .ok()
+        .flatten();
+    let Some(pending) =
+        raw_pending.and_then(|s| serde_json::from_str::<PendingGithubManifestState>(&s).ok())
+    else {
+        return with_security_headers(
+            Redirect::to("/integrations?github_error=invalid_state").into_response(),
+        );
+    };
+
+    let now_ts = db_time(now());
+    let expired = now_ts.saturating_sub(pending.created_at) > GITHUB_MANIFEST_STATE_TTL_SECS;
+    if expired || !constant_time_str_eq(&pending.state, q.state.trim()) {
+        return with_security_headers(
+            Redirect::to("/integrations?github_error=invalid_state").into_response(),
+        );
+    }
+
+    // Clear one-time manifest state before exchanging the code.
+    let _ = app
+        .with_store(move |s| s.set_admin_setting("github_manifest_state", "", now_ts))
+        .await;
+
+    let converted = match exchange_app_manifest(&pending.api_base, q.code.trim()).await {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(error = %e, "GitHub App manifest exchange failed");
+            return with_security_headers(
+                Redirect::to("/integrations?github_error=exchange_failed").into_response(),
+            );
+        }
+    };
+
+    let mut list = parse_github_integrations(
+        app.with_store(|s| s.get_admin_setting("github"))
+            .await
+            .ok()
+            .flatten(),
+    );
+
+    let stored = StoredGithubIntegration {
+        app_id: converted.id,
+        installation_id: 0,
+        private_key_pem: Some(converted.pem),
+        webhook_secret: converted.webhook_secret,
+        api_base: if pending.api_base == "https://api.github.com" {
+            None
+        } else {
+            Some(pending.api_base.clone())
+        },
+        app_slug: (!converted.slug.is_empty()).then_some(converted.slug.clone()),
+        app_name: (!converted.name.is_empty()).then_some(converted.name.clone()),
+        html_url: (!converted.html_url.is_empty()).then_some(converted.html_url.clone()),
+        owner_login: converted.owner_login.clone(),
+    };
+    let install_url = stored.install_url();
+    let audit_app_id = stored.app_id;
+    let audit_app_slug = stored.app_slug.clone();
+    let audit_has_secret = stored.webhook_secret.is_some();
+    upsert_github_integration(&mut list, stored);
+
+    let serialized = match serde_json::to_string(&list) {
+        Ok(s) => s,
+        Err(_) => {
+            return with_security_headers(
+                Redirect::to("/integrations?github_error=save_failed").into_response(),
+            );
+        }
+    };
+    let at = db_time(now());
+    if let Err(e) = app
+        .with_store(move |s| s.set_admin_setting("github", &serialized, at))
+        .await
+    {
+        tracing::error!(error = %e, "cannot save converted github app");
+        return with_security_headers(
+            Redirect::to("/integrations?github_error=save_failed").into_response(),
+        );
+    }
+
+    record_audit_event(
+        &app,
+        &auth.session.email,
+        auth.role.as_str(),
+        "integration.github.manifest_connected",
+        "integration",
+        "github",
+        json!({
+            "app_id": audit_app_id,
+            "app_slug": audit_app_slug,
+            "has_webhook_secret": audit_has_secret,
+        }),
+    )
+    .await;
+
+    app.sync_managed_overlay().await;
+
+    let target = install_url.unwrap_or_else(|| "/integrations?github=created".to_owned());
+    with_security_headers(Redirect::to(&target).into_response())
+}
+
+#[derive(Deserialize)]
+struct GithubInstallCallbackQuery {
+    installation_id: u64,
+    #[serde(default)]
+    setup_action: String,
+}
+
+async fn github_install_callback<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Query(q): Query<GithubInstallCallbackQuery>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return with_security_headers(Redirect::to("/login").into_response());
+        }
+        SessionAuth::Forbidden => {
+            return with_security_headers(
+                Redirect::to("/integrations?github_error=owner_required").into_response(),
+            );
+        }
+    };
+    if q.installation_id == 0 {
+        return with_security_headers(
+            Redirect::to("/integrations?github_error=invalid_installation").into_response(),
+        );
+    }
+
+    let mut list = parse_github_integrations(
+        app.with_store(|s| s.get_admin_setting("github"))
+            .await
+            .ok()
+            .flatten(),
+    );
+    if list.is_empty() {
+        return with_security_headers(
+            Redirect::to("/integrations?github_error=not_configured").into_response(),
+        );
+    }
+
+    // Attach installation_id to the most recently added pending app (installation_id == 0),
+    // or if already installed (e.g. "Manage repositories" update), keep the existing entry
+    // or update the last app.
+    let target_idx = list
+        .iter()
+        .rposition(|g| g.installation_id == 0)
+        .or_else(|| {
+            list.iter()
+                .position(|g| g.installation_id == q.installation_id)
+        })
+        .unwrap_or(list.len() - 1);
+    list[target_idx].installation_id = q.installation_id;
+    let updated_app_id = list[target_idx].app_id;
+
+    let serialized = match serde_json::to_string(&list) {
+        Ok(s) => s,
+        Err(_) => {
+            return with_security_headers(
+                Redirect::to("/integrations?github_error=save_failed").into_response(),
+            );
+        }
+    };
+    let at = db_time(now());
+    if let Err(e) = app
+        .with_store(move |s| s.set_admin_setting("github", &serialized, at))
+        .await
+    {
+        tracing::error!(error = %e, "cannot save github installation_id");
+        return with_security_headers(
+            Redirect::to("/integrations?github_error=save_failed").into_response(),
+        );
+    }
+
+    record_audit_event(
+        &app,
+        &auth.session.email,
+        auth.role.as_str(),
+        "integration.github.installed",
+        "integration",
+        "github",
+        json!({
+            "app_id": updated_app_id,
+            "installation_id": q.installation_id,
+            "setup_action": q.setup_action,
+        }),
+    )
+    .await;
+
+    app.sync_managed_overlay().await;
+
+    with_security_headers(Redirect::to("/integrations?github=connected").into_response())
+}
+
+#[derive(Deserialize, Default)]
+struct GithubDisconnectBody {
+    #[serde(default)]
+    app_id: u64,
+}
+
+async fn integrations_github_disconnect_post<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    body: Option<Json<GithubDisconnectBody>>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "owner role required"),
+    };
+    if !check_csrf_header(&headers, &auth.session.csrf_token) {
+        return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
+    }
+
+    let target_app_id = body.map(|b| b.app_id).unwrap_or(0);
+    let serialized = if target_app_id > 0 {
+        let mut list = parse_github_integrations(
+            app.with_store(|s| s.get_admin_setting("github"))
+                .await
+                .ok()
+                .flatten(),
+        );
+        list.retain(|g| g.app_id != target_app_id);
+        if list.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(&list).unwrap_or_default()
+        }
+    } else {
+        String::new()
+    };
+
+    let at = db_time(now());
+    if let Err(e) = app
+        .with_store(move |s| s.set_admin_setting("github", &serialized, at))
+        .await
+    {
+        tracing::error!(error = %e, "cannot clear github integration");
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+    }
+
+    record_audit_event(
+        &app,
+        &auth.session.email,
+        auth.role.as_str(),
+        "integration.github.disconnect",
+        "integration",
+        "github",
+        json!({ "app_id": target_app_id }),
+    )
+    .await;
+
+    app.sync_managed_overlay().await;
+
+    json_ok(json!({ "ok": true, "message": "GitHub App disconnected." }))
+}
+
+async fn integrations_github_repos_get<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+) -> Response {
+    if is_setup_mode(&app) {
+        return json_error(StatusCode::CONFLICT, "setup required");
+    }
+    match load_session_for(&app, &headers, AdminAction::ViewDashboard).await {
+        SessionAuth::Ok(_) => {}
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "forbidden"),
+    }
+
+    let list = parse_github_integrations(
+        app.with_store(|s| s.get_admin_setting("github"))
+            .await
+            .ok()
+            .flatten(),
+    );
+    let connected_apps: Vec<&StoredGithubIntegration> =
+        list.iter().filter(|g| g.is_connected()).collect();
+    if connected_apps.is_empty() {
+        let first = list.first();
+        return json_ok(json!({
+            "connected": false,
+            "apps_count": 0,
+            "app_slug": first.and_then(|g| g.app_slug.as_deref()).unwrap_or(""),
+            "app_name": first.and_then(|g| g.app_name.as_deref()).unwrap_or(""),
+            "install_url": first.and_then(StoredGithubIntegration::install_url).unwrap_or_default(),
+            "repos": [],
+        }));
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut all_repos = Vec::new();
+    let mut errors = Vec::new();
+    for g in &connected_apps {
+        let pem = g.private_key_pem.as_deref().unwrap_or("");
+        match list_installation_repos(g.app_id, g.installation_id, pem, g.effective_api_base())
+            .await
+        {
+            Ok(repos) => {
+                for r in repos {
+                    if seen.insert(r.full_name.clone()) {
+                        all_repos.push(r);
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(app_id = g.app_id, error = %e, "cannot list GitHub installation repositories");
+                errors.push(e);
+            }
+        }
+    }
+    all_repos.sort_by(|a, b| a.full_name.cmp(&b.full_name));
+
+    let first = connected_apps[0];
+    let mut payload = json!({
+        "connected": true,
+        "apps_count": connected_apps.len(),
+        "app_slug": first.app_slug.as_deref().unwrap_or(""),
+        "app_name": first.app_name.as_deref().unwrap_or(""),
+        "install_url": first.install_url().unwrap_or_default(),
+        "repos": all_repos,
+    });
+    if !errors.is_empty()
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert("error".to_owned(), json!(errors.join("; ")));
+    }
+    json_ok(payload)
+}
+
+async fn integrations_github_branches_get<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    AxumPath((owner, repo)): AxumPath<(String, String)>,
+) -> Response {
+    if is_setup_mode(&app) {
+        return json_error(StatusCode::CONFLICT, "setup required");
+    }
+    match load_session_for(&app, &headers, AdminAction::ViewDashboard).await {
+        SessionAuth::Ok(_) => {}
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "forbidden"),
+    }
+    if !is_valid_github_segment(&owner) || !is_valid_github_segment(&repo) {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid repository name.");
+    }
+
+    let list = parse_github_integrations(
+        app.with_store(|s| s.get_admin_setting("github"))
+            .await
+            .ok()
+            .flatten(),
+    );
+    let mut connected_apps: Vec<&StoredGithubIntegration> =
+        list.iter().filter(|g| g.is_connected()).collect();
+    if connected_apps.is_empty() {
+        return json_ok(json!({ "branches": [] }));
+    }
+
+    // Try matching owner_login first so we avoid extra API calls when multiple orgs are connected.
+    connected_apps.sort_by_key(|g| {
+        !g.owner_login
+            .as_deref()
+            .is_some_and(|login| login.eq_ignore_ascii_case(&owner))
+    });
+
+    let mut last_err = None;
+    for g in connected_apps {
+        let pem = g.private_key_pem.as_deref().unwrap_or("");
+        match list_repo_branches(
+            g.app_id,
+            g.installation_id,
+            pem,
+            g.effective_api_base(),
+            &owner,
+            &repo,
+        )
+        .await
+        {
+            Ok(branches) => return json_ok(json!({ "branches": branches })),
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
+    if let Some(e) = last_err {
+        tracing::warn!(error = %e, owner = %owner, repo = %repo, "cannot list GitHub branches");
+        json_ok(json!({ "branches": [], "error": e }))
+    } else {
+        json_ok(json!({ "branches": [] }))
+    }
 }
 
 #[derive(Deserialize)]

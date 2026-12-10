@@ -4,6 +4,9 @@ CONFIG ?= examples/local.yaml
 MAILPIT_SMTP ?= 127.0.0.1:1025
 MAILPIT_UI ?= 127.0.0.1:8025
 LOCAL_MAILPIT := .tmp/bin/mailpit
+GATE ?=
+GATE_SSH_PORT ?= 2222
+GATE_SSH_KEY ?=
 
 MIN_RUST_VERSION := 1.89.0
 MAILPIT_VERSION ?= v1.34.1
@@ -110,7 +113,9 @@ web-build:
 	fi
 
 # Start the local development environment: Mailpit (SMTP + web UI) and deployer.
-# No Docker required; uses `.tmp/bin/mailpit` or `mailpit` from PATH.
+# Optional: pass GATE=<subdomain.gate.host> (e.g. `make up GATE=deployer.gate.germade.dev`)
+# to expose localhost via intergate (https://github.com/jgermade/intergate) over SSH and
+# automatically rewrite `public_url` / OIDC `audience` to `https://<GATE>`.
 up: web-build
 	@mkdir -p .tmp
 	@MAILPIT_BIN=""; \
@@ -124,12 +129,52 @@ up: web-build
 		echo "Run: make i up"; \
 		exit 1; \
 	fi; \
+	LOCAL_PORT="$$(awk '/^[[:space:]]*listen:[[:space:]]*/ { sub(/.*:/, "", $$2); print $$2; exit }' "$(CONFIG)")"; \
+	LOCAL_PORT="$${LOCAL_PORT:-8787}"; \
+	RUN_CONFIG="$(CONFIG)"; \
+	PUBLIC_URL="http://localhost:$$LOCAL_PORT"; \
+	GATE_PID=""; \
 	echo "Starting Mailpit (SMTP $(MAILPIT_SMTP), UI http://$(MAILPIT_UI))..."; \
 	"$$MAILPIT_BIN" --smtp "$(MAILPIT_SMTP)" --listen "$(MAILPIT_UI)" --quiet & \
 	MAILPIT_PID=$$!; \
-	trap 'kill $$MAILPIT_PID 2>/dev/null || true; wait $$MAILPIT_PID 2>/dev/null || true' INT TERM EXIT; \
-	echo "Starting deployer (Admin panel: http://localhost:8787, login email: admin@example.com)..."; \
-	cargo run -p deployer -- serve "$(CONFIG)"
+	cleanup() { \
+		if [ -n "$$GATE_PID" ]; then kill "$$GATE_PID" 2>/dev/null || true; wait "$$GATE_PID" 2>/dev/null || true; fi; \
+		kill "$$MAILPIT_PID" 2>/dev/null || true; \
+		wait "$$MAILPIT_PID" 2>/dev/null || true; \
+	}; \
+	trap cleanup INT TERM EXIT; \
+	if [ -n "$(GATE)" ]; then \
+		GATE_FQDN="$$(printf '%s' "$(GATE)" | sed -E 's#^https?://##; s#/.*##')"; \
+		case "$$GATE_FQDN" in \
+			*.*) ;; \
+			*) echo "error: GATE must be <subdomain>.<gate-host> (e.g. deployer.gate.germade.dev)"; exit 1 ;; \
+		esac; \
+		GATE_SUB="$${GATE_FQDN%%.*}"; \
+		GATE_HOST="$${GATE_FQDN#*.}"; \
+		PUBLIC_URL="https://$$GATE_FQDN"; \
+		RUN_CONFIG=".tmp/local.gate.yaml"; \
+		sed -E "s#http://(localhost|127\.0\.0\.1):$$LOCAL_PORT#$$PUBLIC_URL#g" "$(CONFIG)" > "$$RUN_CONFIG"; \
+		echo "Opening intergate tunnel: $$PUBLIC_URL -> localhost:$$LOCAL_PORT (ssh -p $(GATE_SSH_PORT) $$GATE_HOST)..."; \
+		if [ -n "$(GATE_SSH_KEY)" ]; then \
+			ssh -n -N -p "$(GATE_SSH_PORT)" -i "$(GATE_SSH_KEY)" \
+				-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 \
+				-o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+				-R "$$GATE_SUB:80:localhost:$$LOCAL_PORT" "$$GATE_HOST" & \
+		else \
+			ssh -n -N -p "$(GATE_SSH_PORT)" \
+				-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 \
+				-o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+				-R "$$GATE_SUB:80:localhost:$$LOCAL_PORT" "$$GATE_HOST" & \
+		fi; \
+		GATE_PID=$$!; \
+		sleep 1; \
+		if ! kill -0 "$$GATE_PID" 2>/dev/null; then \
+			echo "error: intergate SSH tunnel exited immediately (check SSH key / port $(GATE_SSH_PORT) / host $$GATE_HOST)."; \
+			exit 1; \
+		fi; \
+	fi; \
+	echo "Starting deployer (Admin panel: $$PUBLIC_URL)..."; \
+	cargo run -p deployer -- serve "$$RUN_CONFIG"
 
 # Run local verification commands from STACK.md.
 check: web-build

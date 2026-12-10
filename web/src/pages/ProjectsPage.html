@@ -18,12 +18,18 @@
   let deployName = "";
   let defaultEnv = "production";
 
-  // 01 // Triggers
+  // 01 // Triggers (Provider -> Type)
   let triggers = [];
-  let newTrigKind = "oidc";
+  let ghConnected = false;
+  let ghRepos = [];
+  let ghBranches = [];
+  let ghLoadingBranches = false;
+  let newTrigProvider = "github";
+  let newTrigKind = "github_release";
   let newTrigIssuer = "github";
   let newTrigSub = "repo:org/app:environment:production";
   let newTrigRepo = "org/app";
+  let newTrigBranch = "main";
   let newTrigCreators = "";
   let newTrigRefPattern = "^v\\d+\\.\\d+\\.\\d+$";
 
@@ -52,17 +58,103 @@
 
   $: isOwner = store.user?.role === "owner";
 
+  const loadBranches = async (fullName) => {
+    if (!ghConnected || !fullName || !fullName.includes("/")) {
+      ghBranches = [];
+      return;
+    }
+    const [owner, repo] = fullName.split("/");
+    if (!owner || !repo) return;
+    ghLoadingBranches = true;
+    try {
+      const data = await apiGet(
+        `/api/admin/integrations/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches`,
+      );
+      ghBranches = data.branches || [];
+      if (ghBranches.length > 0 && !ghBranches.includes(newTrigBranch)) {
+        newTrigBranch = ghBranches[0];
+      }
+    } catch {
+      ghBranches = [];
+    } finally {
+      ghLoadingBranches = false;
+    }
+  };
+
+  const syncGithubOidcSub = () => {
+    const repo = newTrigRepo.trim() || "org/app";
+    const env = defaultEnv.trim() || "production";
+    newTrigSub = `repo:${repo}:environment:${env}`;
+  };
+
+  const onGithubRepoChange = (val) => {
+    newTrigRepo = val;
+    const match = ghRepos.find((r) => r.full_name === val);
+    if (match && match.default_branch) {
+      newTrigBranch = match.default_branch;
+    }
+    if (newTrigKind === "github_oidc") {
+      syncGithubOidcSub();
+    }
+    loadBranches(val);
+  };
+
+  const selectTrigProvider = (provider) => {
+    newTrigProvider = provider;
+    if (provider === "github") {
+      newTrigKind = "github_release";
+      newTrigIssuer = "github";
+      if (ghConnected && ghRepos.length > 0 && (!newTrigRepo || newTrigRepo === "org/app")) {
+        onGithubRepoChange(ghRepos[0].full_name);
+      }
+    } else if (provider === "gitlab") {
+      newTrigKind = "gitlab_oidc";
+      newTrigIssuer = "gitlab";
+      newTrigSub = "project_path:group/app:ref_type:tag:ref:*";
+    } else if (provider === "custom") {
+      newTrigKind = "custom_webhook";
+      newTrigIssuer = "oidc";
+    } else {
+      newTrigKind = "manual";
+    }
+  };
+
+  const selectTrigKind = (kind) => {
+    newTrigKind = kind;
+    if (kind === "github_oidc") {
+      newTrigIssuer = "github";
+      syncGithubOidcSub();
+    } else if (kind === "github_branch" && ghConnected && newTrigRepo) {
+      loadBranches(newTrigRepo);
+    } else if (kind === "gitlab_oidc") {
+      newTrigIssuer = "gitlab";
+      if (!newTrigSub || newTrigSub.startsWith("repo:")) {
+        newTrigSub = "project_path:group/app:ref_type:tag:ref:*";
+      }
+    }
+  };
+
   const load = async () => {
     try {
-      const [pData, tData] = await Promise.all([
+      const [pData, tData, ghData] = await Promise.all([
         apiGet("/api/admin/projects"),
         apiGet("/api/admin/targets"),
+        apiGet("/api/admin/integrations/github/repos").catch(() => ({
+          connected: false,
+          repos: [],
+        })),
       ]);
       yamlProjects = pData.yaml_projects || [];
       managedProjects = pData.managed_projects || [];
       targets = tData.targets || [];
+      ghConnected = Boolean(ghData.connected);
+      ghRepos = ghData.repos || [];
       if (!newDelivTarget && targets.length > 0) {
         newDelivTarget = targets[0].name;
+      }
+      if (ghConnected && ghRepos.length > 0 && newTrigRepo === "org/app") {
+        newTrigRepo = ghRepos[0].full_name;
+        newTrigBranch = ghRepos[0].default_branch || "main";
       }
     } catch (e) {
       notify("err", e.message);
@@ -70,12 +162,17 @@
   };
 
   const resetDraftFields = () => {
-    newTrigKind = "oidc";
+    newTrigProvider = "github";
+    newTrigKind = "github_release";
     newTrigIssuer = "github";
-    newTrigSub = "repo:org/app:environment:production";
-    newTrigRepo = "org/app";
+    newTrigRepo = ghConnected && ghRepos.length > 0 ? ghRepos[0].full_name : "org/app";
+    newTrigBranch = ghConnected && ghRepos.length > 0 ? ghRepos[0].default_branch || "main" : "main";
+    newTrigSub = `repo:${newTrigRepo}:environment:${defaultEnv || "production"}`;
     newTrigCreators = "";
     newTrigRefPattern = "^v\\d+\\.\\d+\\.\\d+$";
+    if (ghConnected && ghRepos.length > 0) {
+      loadBranches(newTrigRepo);
+    }
 
     newFetchSource = "oci";
     newFetchRef = "ghcr.io/org/app";
@@ -230,20 +327,33 @@
 
   // --- Stage 01: Triggers ----------------------------------------------------
   const addTrigger = () => {
-    if (newTrigKind === "oidc") {
+    if (newTrigKind === "oidc" || newTrigKind === "github_oidc" || newTrigKind === "gitlab_oidc") {
       if (!newTrigSub.trim()) {
         notify("err", "OIDC subject (sub) is required.");
         return;
       }
+      const issuer =
+        newTrigKind === "github_oidc"
+          ? "github"
+          : newTrigKind === "gitlab_oidc"
+            ? "gitlab"
+            : newTrigIssuer.trim() || "oidc";
       triggers = [
         ...triggers,
         {
-          kind: "oidc",
-          issuer: newTrigIssuer.trim() || "github",
+          kind: newTrigKind,
+          provider: newTrigProvider,
+          issuer,
           sub: newTrigSub.trim(),
+          github_repo: newTrigKind === "github_oidc" ? newTrigRepo.trim() : undefined,
         },
       ];
-    } else if (newTrigKind === "github_release" || newTrigKind === "github_deployment") {
+    } else if (
+      newTrigKind === "github_release" ||
+      newTrigKind === "github_tag" ||
+      newTrigKind === "github_branch" ||
+      newTrigKind === "github_deployment"
+    ) {
       if (!newTrigRepo.trim()) {
         notify("err", "GitHub repository (owner/repo) is required.");
         return;
@@ -252,15 +362,20 @@
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
-      triggers = [
-        ...triggers,
-        {
-          kind: newTrigKind,
-          github_repo: newTrigRepo.trim(),
-          creators,
-          ref_pattern: newTrigRefPattern.trim() || "^v\\d+\\.\\d+\\.\\d+$",
-        },
-      ];
+      const entry = {
+        kind: newTrigKind,
+        provider: "github",
+        github_repo: newTrigRepo.trim(),
+        creators,
+      };
+      if (newTrigKind === "github_branch") {
+        const branch = newTrigBranch.trim() || "main";
+        entry.branch = branch;
+        entry.ref_pattern = `^${branch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
+      } else {
+        entry.ref_pattern = newTrigRefPattern.trim() || "^v\\d+\\.\\d+\\.\\d+$";
+      }
+      triggers = [...triggers, entry];
     } else if (newTrigKind === "custom_webhook") {
       const slug = deployName.trim() || "<deploy>";
       const env = defaultEnv.trim() || "production";
@@ -268,6 +383,7 @@
         ...triggers,
         {
           kind: "custom_webhook",
+          provider: "custom",
           endpoint: `/v1/webhooks/custom/${slug}/${env}`,
         },
       ];
@@ -276,6 +392,7 @@
         ...triggers,
         {
           kind: "manual",
+          provider: "manual",
           summary: "Manual UI dispatch (owner / admin)",
         },
       ];
@@ -287,16 +404,26 @@
   };
 
   const triggerLabel = (t) => {
-    if (t.kind === "oidc") return `OIDC JWT (${t.issuer || "oidc"})`;
-    if (t.kind === "github_release") return "GitHub Release / Tag Webhook";
-    if (t.kind === "github_deployment") return "GitHub Deployment Webhook";
-    if (t.kind === "custom_webhook") return "Custom HMAC-SHA256 Webhook";
-    return "Manual UI Dispatch";
+    if (t.kind === "github_oidc") return "GitHub // Actions (OIDC)";
+    if (t.kind === "github_release") return "GitHub // Release";
+    if (t.kind === "github_tag") return "GitHub // Tag push";
+    if (t.kind === "github_branch") return "GitHub // Branch push";
+    if (t.kind === "github_deployment") return "GitHub // Deployment";
+    if (t.kind === "gitlab_oidc") return "GitLab // CI (OIDC)";
+    if (t.kind === "oidc") return `Custom // OIDC (${t.issuer || "oidc"})`;
+    if (t.kind === "custom_webhook") return "Custom // HMAC-SHA256 Webhook";
+    return "Manual // UI Dispatch";
   };
 
   const triggerDetail = (t) => {
-    if (t.kind === "oidc") return t.sub || "—";
-    if (t.kind === "github_release" || t.kind === "github_deployment") {
+    if (t.kind === "oidc" || t.kind === "github_oidc" || t.kind === "gitlab_oidc") {
+      return t.sub || "—";
+    }
+    if (t.kind === "github_branch") {
+      const who = Array.isArray(t.creators) && t.creators.length > 0 ? t.creators.join(", ") : "any author";
+      return `${t.github_repo || "—"} · branch ${t.branch || t.ref_pattern || "main"} · ${who}`;
+    }
+    if (t.kind === "github_release" || t.kind === "github_tag" || t.kind === "github_deployment") {
       const who = Array.isArray(t.creators) && t.creators.length > 0 ? t.creators.join(", ") : "any creator";
       return `${t.github_repo || "—"} · ${who} · ${t.ref_pattern || "*"}`;
     }
@@ -681,49 +808,160 @@
 
         <div class="stage-add-box">
           <h3>Add trigger</h3>
-          <div class="form-row">
-            <div>
-              <label for="tr-kind">Trigger type</label>
-              <select id="tr-kind" class="cselect" :value="newTrigKind" @change="newTrigKind = $event.target.value">
-                <button type="button"><selectedcontent></selectedcontent></button>
-                <option value="oidc">OIDC JWT (CI / GitHub Actions / GitLab)</option>
-                <option value="github_release">GitHub Release / Tag / Branch Push (HMAC)</option>
-                <option value="github_deployment">GitHub Deployment Webhook (HMAC)</option>
-                <option value="custom_webhook">Signed Generic Webhook (HMAC-SHA256)</option>
-                <option value="manual">Manual UI Dispatch (owner / admin)</option>
-              </select>
+
+          <label>1. Provider</label>
+          <div class="provider-pills" role="group" aria-label="Trigger provider">
+            <button
+              type="button"
+              class="provider-pill"
+              :class.active="newTrigProvider === 'github'"
+              @click="selectTrigProvider('github')"
+            >
+              GitHub
+            </button>
+            <button
+              type="button"
+              class="provider-pill"
+              :class.active="newTrigProvider === 'gitlab'"
+              @click="selectTrigProvider('gitlab')"
+            >
+              GitLab
+            </button>
+            <button
+              type="button"
+              class="provider-pill"
+              :class.active="newTrigProvider === 'custom'"
+              @click="selectTrigProvider('custom')"
+            >
+              Custom / Generic
+            </button>
+            <button
+              type="button"
+              class="provider-pill"
+              :class.active="newTrigProvider === 'manual'"
+              @click="selectTrigProvider('manual')"
+            >
+              Manual
+            </button>
+          </div>
+
+          <!-- Provider: GitHub -->
+          <div :if="newTrigProvider === 'github'">
+            <div class="form-row">
+              <div>
+                <label for="tr-gh-kind">2. GitHub event / auth</label>
+                <select id="tr-gh-kind" class="cselect" :value="newTrigKind" @change="selectTrigKind($event.target.value)">
+                  <button type="button"><selectedcontent></selectedcontent></button>
+                  <option value="github_release">Release published (Webhook)</option>
+                  <option value="github_tag">Tag push — refs/tags/* (Webhook)</option>
+                  <option value="github_branch">Branch push — refs/heads/* (Webhook)</option>
+                  <option value="github_deployment">GitHub Deployment / Environment (Webhook)</option>
+                  <option value="github_oidc">GitHub Actions (OIDC JWT)</option>
+                </select>
+              </div>
+
+              <div :if="ghConnected && ghRepos.length > 0">
+                <label for="tr-gh-repo-sel">Repository (connected via GitHub App)</label>
+                <select id="tr-gh-repo-sel" class="cselect" :value="newTrigRepo" @change="onGithubRepoChange($event.target.value)">
+                  <button type="button"><selectedcontent></selectedcontent></button>
+                  <option :each="r in ghRepos" :value="r.full_name">
+                    {{ r.full_name }}{{ r.private ? " (private)" : "" }}
+                  </option>
+                </select>
+              </div>
+              <div :else>
+                <label for="tr-repo">GitHub repo (owner/repo)</label>
+                <input id="tr-repo" type="text" placeholder="owner/repo" :value="newTrigRepo" @input="onGithubRepoChange($event.target.value)" />
+              </div>
+            </div>
+
+            <p class="muted" :if="!ghConnected">
+              Tip: <a class="link" href="/integrations" @click.prevent="goIntegrations">Connect GitHub App in 1 click</a> to auto-list repositories, branches, and register webhooks automatically.
+            </p>
+
+            <div class="form-row" :if="newTrigKind === 'github_branch'">
+              <div :if="ghConnected && ghBranches.length > 0">
+                <label for="tr-gh-branch-sel">Branch</label>
+                <select id="tr-gh-branch-sel" class="cselect" :value="newTrigBranch" @change="newTrigBranch = $event.target.value">
+                  <button type="button"><selectedcontent></selectedcontent></button>
+                  <option :each="b in ghBranches" :value="b">{{ b }}</option>
+                </select>
+              </div>
+              <div :else>
+                <label for="tr-gh-branch">Branch name</label>
+                <input id="tr-gh-branch" type="text" placeholder="main" :value="newTrigBranch" @input="newTrigBranch = $event.target.value" />
+              </div>
+              <div>
+                <label for="tr-gh-creators-b">Allowed authors (optional, comma-separated)</label>
+                <input id="tr-gh-creators-b" type="text" placeholder="octocat, release-bot" :value="newTrigCreators" @input="newTrigCreators = $event.target.value" />
+              </div>
+            </div>
+
+            <div class="form-row" :elseif="newTrigKind === 'github_oidc'">
+              <div>
+                <label for="tr-gh-sub">Allowed OIDC subject (sub)</label>
+                <input id="tr-gh-sub" type="text" :value="newTrigSub" @input="newTrigSub = $event.target.value" />
+              </div>
+            </div>
+
+            <div class="form-row" :else>
+              <div>
+                <label for="tr-ref">{{ newTrigKind === "github_tag" ? "Tag regex" : "Ref / tag regex" }}</label>
+                <input id="tr-ref" type="text" :value="newTrigRefPattern" @input="newTrigRefPattern = $event.target.value" />
+              </div>
+              <div>
+                <label for="tr-creators">Allowed creators (optional, comma-separated)</label>
+                <input id="tr-creators" type="text" placeholder="octocat, release-bot" :value="newTrigCreators" @input="newTrigCreators = $event.target.value" />
+              </div>
             </div>
           </div>
 
-          <div class="form-row" :if="newTrigKind === 'oidc'">
-            <div>
-              <label for="tr-iss">OIDC Issuer</label>
-              <input id="tr-iss" type="text" :value="newTrigIssuer" @input="newTrigIssuer = $event.target.value" />
+          <!-- Provider: GitLab -->
+          <div :elseif="newTrigProvider === 'gitlab'">
+            <div class="form-row">
+              <div>
+                <label for="tr-gl-sub">Allowed GitLab CI OIDC subject (sub)</label>
+                <input id="tr-gl-sub" type="text" placeholder="project_path:group/app:ref_type:tag:ref:*" :value="newTrigSub" @input="newTrigSub = $event.target.value" />
+              </div>
             </div>
-            <div>
-              <label for="tr-sub">Allowed subject (sub)</label>
-              <input id="tr-sub" type="text" :value="newTrigSub" @input="newTrigSub = $event.target.value" />
-            </div>
+            <p class="muted">
+              Uses the configured <code>gitlab</code> OIDC issuer (JWT verified against GitLab JWKS).
+            </p>
           </div>
 
-          <div class="form-row" :if="newTrigKind === 'github_release' || newTrigKind === 'github_deployment'">
-            <div>
-              <label for="tr-repo">GitHub repo (owner/repo)</label>
-              <input id="tr-repo" type="text" :value="newTrigRepo" @input="newTrigRepo = $event.target.value" />
+          <!-- Provider: Custom / Generic -->
+          <div :elseif="newTrigProvider === 'custom'">
+            <div class="form-row">
+              <div>
+                <label for="tr-custom-kind">2. Custom trigger type</label>
+                <select id="tr-custom-kind" class="cselect" :value="newTrigKind" @change="selectTrigKind($event.target.value)">
+                  <button type="button"><selectedcontent></selectedcontent></button>
+                  <option value="custom_webhook">Signed Generic Webhook (HMAC-SHA256)</option>
+                  <option value="oidc">Custom OIDC JWT</option>
+                </select>
+              </div>
             </div>
-            <div>
-              <label for="tr-creators">Allowed creators (comma-separated)</label>
-              <input id="tr-creators" type="text" placeholder="octocat, release-bot" :value="newTrigCreators" @input="newTrigCreators = $event.target.value" />
+
+            <div class="form-row" :if="newTrigKind === 'oidc'">
+              <div>
+                <label for="tr-iss">OIDC Issuer</label>
+                <input id="tr-iss" type="text" :value="newTrigIssuer" @input="newTrigIssuer = $event.target.value" />
+              </div>
+              <div>
+                <label for="tr-sub">Allowed subject (sub)</label>
+                <input id="tr-sub" type="text" :value="newTrigSub" @input="newTrigSub = $event.target.value" />
+              </div>
             </div>
-            <div>
-              <label for="tr-ref">Ref / tag regex</label>
-              <input id="tr-ref" type="text" :value="newTrigRefPattern" @input="newTrigRefPattern = $event.target.value" />
-            </div>
+
+            <p class="muted" :elseif="newTrigKind === 'custom_webhook'">
+              Endpoint: <code class="mono">/v1/webhooks/custom/{{ deployName || "&lt;deploy&gt;" }}/{{ defaultEnv || "production" }}</code>.
+              Manage signing secrets in <a class="link" href="/integrations" @click.prevent="goIntegrations">Integrations → Inbound Webhooks</a>.
+            </p>
           </div>
 
-          <p class="muted" :if="newTrigKind === 'custom_webhook'">
-            Endpoint: <code class="mono">/v1/webhooks/custom/{{ deployName || "&lt;deploy&gt;" }}/{{ defaultEnv || "production" }}</code>.
-            Manage signing secrets in <a class="link" href="/integrations" @click.prevent="goIntegrations">Integrations → Inbound Webhooks</a>.
+          <!-- Provider: Manual -->
+          <p class="muted" :else>
+            Allows <strong>owner</strong> and <strong>admin</strong> users to dispatch this deploy manually from the dashboard.
           </p>
 
           <button type="button" class="secondary sm" @click="addTrigger">+ Add trigger</button>
