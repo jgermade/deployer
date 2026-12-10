@@ -4,24 +4,15 @@
 
   // Providers offered in the "Add an integration" grid and the wizard's first step.
   const PROVIDERS = {
-    github: { name: "GitHub", group: "code", desc: "Private GitHub App: repository list and push, release and deployment triggers." },
-    gitlab: { name: "GitLab", group: "code", desc: "gitlab.com or self-hosted, through OAuth or an access token." },
-    slack: { name: "Slack", group: "notifications", desc: "Post deploy results to an incoming webhook." },
-    webhook: { name: "Signed webhook", group: "notifications", desc: "Send deploy events as JSON, optionally HMAC-signed." },
-    registry: { name: "Container registry", group: "registries", desc: "Pull credentials for private OCI images." },
-    inbound: { name: "Inbound webhook", group: "webhooks", desc: "HMAC-signed endpoint that triggers a deploy." },
+    github: { name: "GitHub", desc: "Private GitHub App: repository list and push, release and deployment triggers." },
+    gitlab: { name: "GitLab", desc: "gitlab.com or self-hosted, through OAuth or an access token." },
+    slack: { name: "Slack", desc: "Post deploy results to an incoming webhook." },
+    webhook: { name: "Signed webhook", desc: "Send deploy events as JSON, optionally HMAC-signed." },
+    registry: { name: "Container registry", desc: "Pull credentials for private OCI images." },
+    inbound: { name: "Inbound webhook", desc: "HMAC-signed endpoint that triggers a deploy." },
   };
   const PROVIDER_LIST = Object.entries(PROVIDERS).map(([id, p]) => ({ id, ...p }));
 
-  const FILTERS = [
-    { id: "all", label: "All" },
-    { id: "code", label: "Code hosts" },
-    { id: "notifications", label: "Notifications" },
-    { id: "registries", label: "Registries" },
-    { id: "webhooks", label: "Inbound webhooks" },
-  ];
-
-  let filter = "all";
   let busy = false;
 
   // Wizard: 1 Provider → 2 Configure → 3 Connect, then 4 for one-time secrets.
@@ -90,10 +81,8 @@
       notify("err", `GitHub connection failed (${errState}).`);
     }
     if (glOk === "connected") {
-      filter = "code";
       notify("ok", "GitLab account connected via OAuth. Projects are now available in Deploys.");
     } else if (glErr) {
-      filter = "code";
       notify("err", `GitLab OAuth connection failed (${glErr}).`);
     }
     if (okState || errState || glOk || glErr) {
@@ -122,10 +111,6 @@
     } catch (e) {
       notify("err", e.message);
     }
-  };
-
-  const selectFilter = (f) => {
-    filter = f;
   };
 
   const copyText = async (text, label) => {
@@ -549,23 +534,15 @@
 
   const onWizardDrag = (ev) => startSheetDrag(ev, () => closeWizard());
 
-  // Everything connected, as one list the filter tabs narrow down.
+  // Everything connected, as one list.
   $: connections = [
-    ...ghApps.map((g) => ({ key: `gh-${g.app_id}`, kind: "github", group: "code", ref: g })),
-    ...glConnections.map((gl) => ({ key: `gl-${gl.id}`, kind: "gitlab", group: "code", ref: gl })),
-    ...glOAuthApps.map((oa) => ({ key: `gloa-${oa.base_url}`, kind: "gitlab-oauth", group: "code", ref: oa })),
-    ...notifications.map((n, idx) => ({ key: `n-${idx}`, kind: n.kind === "slack" ? "slack" : "webhook", group: "notifications", ref: n, idx })),
-    ...registries.map((r) => ({ key: `r-${r.host}`, kind: "registry", group: "registries", ref: r })),
-    ...webhooks.map((w) => ({ key: `w-${w.endpoint}`, kind: "inbound", group: "webhooks", ref: w })),
+    ...ghApps.map((g) => ({ key: `gh-${g.app_id}`, kind: "github", ref: g })),
+    ...glConnections.map((gl) => ({ key: `gl-${gl.id}`, kind: "gitlab", ref: gl })),
+    ...glOAuthApps.map((oa) => ({ key: `gloa-${oa.base_url}`, kind: "gitlab-oauth", ref: oa })),
+    ...notifications.map((n, idx) => ({ key: `n-${idx}`, kind: n.kind === "slack" ? "slack" : "webhook", ref: n, idx })),
+    ...registries.map((r) => ({ key: `r-${r.host}`, kind: "registry", ref: r })),
+    ...webhooks.map((w) => ({ key: `w-${w.endpoint}`, kind: "inbound", ref: w })),
   ];
-  $: shown = filter === "all" ? connections : connections.filter((c) => c.group === filter);
-  $: counts = {
-    all: connections.length,
-    code: connections.filter((c) => c.group === "code").length,
-    notifications: notifications.length,
-    registries: registries.length,
-    webhooks: webhooks.length,
-  };
 
   await load();
 </script>
@@ -586,23 +563,13 @@
     </div>
   </header>
 
+  <div class="section-bar section-bar-first">
+    <h2>Connected</h2>
+    <span class="muted">{{ connections.length }} {{ connections.length === 1 ? "integration" : "integrations" }}</span>
+  </div>
   <div class="card">
-    <div class="tabs" role="tablist" aria-label="Filter integrations">
-      <button
-        type="button"
-        role="tab"
-        class="tab-btn"
-        :each="f in FILTERS"
-        :class.active="filter === f.id"
-        :aria-selected="filter === f.id ? 'true' : 'false'"
-        @click="selectFilter(f.id)"
-      >
-        <span>{{ f.label }}</span><span class="count">{{ counts[f.id] }}</span>
-      </button>
-    </div>
-
-    <ul class="integration-list" :if="shown.length > 0">
-      <li class="integration-item" :each="c in shown">
+    <ul class="integration-list" :if="connections.length > 0">
+      <li class="integration-item" :each="c in connections">
         <ProviderIcon :kind="c.kind === 'gitlab-oauth' ? 'gitlab' : c.kind" />
 
         <div class="integration-meta" :if="c.kind === 'github'">
@@ -681,10 +648,7 @@
         </div>
       </li>
     </ul>
-    <div class="empty-state" :else>
-      {{ filter === "all" ? "Nothing connected yet." : "Nothing connected in this category yet." }}
-      <button type="button" class="btn secondary sm ml-sm" @click="openWizard()">+ Add integration</button>
-    </div>
+    <div class="empty-state" :else>Nothing connected yet. Pick a provider below to start.</div>
   </div>
 
   <div class="section-bar">

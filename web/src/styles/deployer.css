@@ -1072,6 +1072,48 @@ button.link {
   display: none;
 }
 
+/* Tabs with an action: the tablist scrolls, the action stays at the right. */
+.tabs:has(> .tabs-actions) {
+  overflow: visible;
+}
+
+.tabs-list {
+  display: flex;
+  gap: var(--space-1);
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tabs-list::-webkit-scrollbar {
+  display: none;
+}
+
+.tabs-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: auto;
+  padding-left: var(--space-2);
+}
+
+/* Inside the bar a lighter shadow, so it does not spill onto the border. */
+.tabs-actions .btn {
+  box-shadow: 0 2px 6px rgba(184, 63, 10, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+/* Phones: icon-only action (the button keeps its aria-label). */
+.tabs-actions .btn-label {
+  display: none;
+}
+
+@media (min-width: 640px) {
+  .tabs-actions .btn-label {
+    display: inline;
+  }
+}
+
 @media (min-width: 640px) {
   .tabs {
     margin: calc(var(--space-5) * -1) calc(var(--space-6) * -1) var(--space-6);
@@ -3980,6 +4022,11 @@ c79-provider-icon {
 
 .provider-grid {
   margin-bottom: var(--space-6);
+}
+
+/* First section right under the page header. */
+.section-bar-first {
+  margin-top: 0;
 }
 
 /* Six providers: a 3 x 2 grid instead of a 5 + 1 auto-fill. */

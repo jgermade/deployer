@@ -370,20 +370,11 @@
         Reusable delivery destinations (SSH, Docker Compose, S3, Kubernetes, Helm, webhook) and dedicated ed25519 SSH keypairs.
       </p>
     </div>
-    <div class="page-actions" :if="isOwner">
-      <button type="button" class="btn" :if="activeTab === 'targets'" @click="openWizard">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-        New target
-      </button>
-      <button type="button" class="btn" :else @click="openKeyWizard">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-        New keypair
-      </button>
-    </div>
   </header>
 
   <div class="card">
-    <div class="tabs" role="tablist">
+    <div class="tabs">
+      <div class="tabs-list" role="tablist" aria-label="Targets">
       <button
         type="button"
         role="tab"
@@ -402,6 +393,18 @@
       >
         <span>SSH keypairs</span><span class="count">{{ sshKeys.length }}</span>
       </button>
+      </div>
+      <!-- The tab's own "create" action, next to the tabs it belongs to. -->
+      <div class="tabs-actions" :if="isOwner">
+        <button type="button" class="btn sm" :if="activeTab === 'targets'" aria-label="New target" @click="openWizard">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          <span class="btn-label">New target</span>
+        </button>
+        <button type="button" class="btn sm" :else aria-label="New keypair" @click="openKeyWizard">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          <span class="btn-label">New keypair</span>
+        </button>
+      </div>
     </div>
 
     <div :if="activeTab === 'targets'">
