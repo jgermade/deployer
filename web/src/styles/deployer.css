@@ -4355,3 +4355,212 @@ c79-entity-icon {
 .code-block .y-tag { color: #c4b5fd; }
 .code-block .y-val { color: #e2e8f0; }
 .code-block .y-comment { color: #8b9bb4; font-style: italic; }
+
+/* ==========================================================================
+   SIGN IN: method tabs and one-time-code slots
+   ========================================================================== */
+
+.tabs.auth-tabs {
+  margin-top: var(--space-4);
+  padding-top: 0;
+  background: none;
+  border-radius: 0;
+}
+
+.auth-tabs .tab-btn {
+  flex: 1 1 0;
+  justify-content: center;
+}
+
+.auth-tabs .tab-btn svg {
+  flex-shrink: 0;
+}
+
+.auth-hint {
+  margin: 0 0 var(--space-4);
+}
+
+.auth-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.auth-links .link {
+  color: #c2410c;
+  font-weight: var(--weight-semibold);
+}
+
+/* One real input (paste, autofill, screen readers) over six visual slots. */
+.otp {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--space-2);
+  max-width: 400px;
+  margin: var(--space-2) auto var(--space-5);
+}
+
+@media (min-width: 400px) {
+  .otp {
+    gap: var(--space-3);
+  }
+}
+
+.otp-input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  font-size: 16px; /* no zoom on iOS */
+  opacity: 0;
+  cursor: text;
+}
+
+.otp-slot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 4 / 5;
+  max-height: 68px;
+  background: var(--surface);
+  border: 1.5px solid #cfd8e6;
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  color: #0f1729;
+  font-family: var(--sans);
+  font-size: clamp(1.5rem, 6vw, 2rem);
+  font-weight: var(--weight-bold);
+  font-variant-numeric: tabular-nums;
+  transition:
+    border-color 160ms var(--ease),
+    box-shadow 160ms var(--ease),
+    background-color 160ms var(--ease),
+    transform 160ms var(--ease);
+}
+
+.otp-slot.filled {
+  border-color: #ffb68a;
+  background: #fffaf6;
+  animation: otp-fill 380ms var(--ease);
+}
+
+/* The slot the next digit goes to: glow + blinking caret. */
+.otp.focused .otp-slot.current {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 4px rgba(255, 90, 31, 0.16);
+  transform: translateY(-2px);
+}
+
+.otp.focused .otp-slot.current:not(.filled)::after {
+  width: 2px;
+  height: 42%;
+  border-radius: 2px;
+  background: var(--brand);
+  animation: otp-caret 1s steps(1) infinite;
+  content: "";
+}
+
+.otp-digit {
+  display: inline-block;
+  animation: otp-pop 420ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes otp-pop {
+  0% { opacity: 0; transform: translateY(14px) scale(0.4); filter: blur(4px); }
+  60% { opacity: 1; transform: translateY(-4px) scale(1.15); filter: blur(0); }
+  100% { transform: none; }
+}
+
+@keyframes otp-fill {
+  0% { box-shadow: 0 0 0 0 rgba(255, 106, 16, 0.45); }
+  100% { box-shadow: 0 0 0 10px rgba(255, 106, 16, 0); }
+}
+
+@keyframes otp-caret {
+  50% { opacity: 0; }
+}
+
+/* Verifying: a wave runs across the slots. */
+.otp.verifying .otp-slot {
+  animation: otp-wave 900ms var(--ease) infinite;
+}
+
+@keyframes otp-wave {
+  0%, 100% { transform: translateY(0); border-color: #ffb68a; }
+  30% { transform: translateY(-7px); border-color: var(--brand); box-shadow: 0 8px 18px rgba(255, 90, 31, 0.22); }
+}
+
+/* Success: slots turn green one after another, with a little bounce. */
+.otp.success .otp-slot {
+  animation: otp-success 460ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+@keyframes otp-success {
+  0% { transform: scale(1); }
+  50% { transform: scale(1.12) translateY(-4px); }
+  100% {
+    transform: none;
+    border-color: #22c55e;
+    background: #ecfdf3;
+    color: #15803d;
+    box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.16);
+  }
+}
+
+/* Error: the row shakes and turns red, then clears. */
+.otp.error {
+  animation: otp-shake 480ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+
+.otp.error .otp-slot {
+  border-color: #ef4444;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+@keyframes otp-shake {
+  10%, 90% { transform: translateX(-2px); }
+  20%, 80% { transform: translateX(4px); }
+  30%, 50%, 70% { transform: translateX(-8px); }
+  40%, 60% { transform: translateX(8px); }
+}
+
+/* Stagger: slots are children 2..7 (the input is the first child). */
+.otp .otp-slot:nth-child(3) { animation-delay: 70ms; }
+.otp .otp-slot:nth-child(4) { animation-delay: 140ms; }
+.otp .otp-slot:nth-child(5) { animation-delay: 210ms; }
+.otp .otp-slot:nth-child(6) { animation-delay: 280ms; }
+.otp .otp-slot:nth-child(7) { animation-delay: 350ms; }
+
+/* A digit typed later must not wait for its slot's stagger delay. */
+.otp:not(.verifying):not(.success) .otp-slot.filled {
+  animation-delay: 0ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .otp,
+  .otp-slot,
+  .otp-digit,
+  .otp.focused .otp-slot.current:not(.filled)::after {
+    animation: none !important;
+  }
+
+  .otp.success .otp-slot {
+    border-color: #22c55e;
+    background: #ecfdf3;
+    color: #15803d;
+  }
+}
