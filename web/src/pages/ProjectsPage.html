@@ -382,8 +382,10 @@
   };
 
   const syncGitlabOidcSub = () => {
+    // The server compares `sub` exactly (no wildcards), so the default names
+    // one branch: the project's default branch when known.
     const proj = newTrigGitlabProject.trim() || "group/app";
-    newTrigSub = `project_path:${proj}:ref_type:tag:ref:*`;
+    newTrigSub = `project_path:${proj}:ref_type:branch:ref:${newTrigBranch.trim() || "main"}`;
   };
 
   const onGithubRepoChange = (val) => {
@@ -1638,6 +1640,54 @@
   const ghWorkflowLines = () => highlightYaml(ghWorkflowText());
   // The trigger only works when the config file declares a `github` issuer.
   const ghIssuerMissing = () => oidcIssuers !== null && !oidcIssuers.github;
+  // GitLab CI job for an OIDC trigger: `id_tokens` gives the job a token for
+  // our audience. The `sub` names the ref, so the job runs only on that ref;
+  // a tag ref deploys the tag as the version, a branch its short commit SHA.
+  const glSubRef = () => {
+    const m = newTrigSub.trim().match(/:ref_type:(branch|tag):ref:(.+)$/);
+    return m ? { type: m[1], ref: m[2] } : null;
+  };
+  const glSubHasWildcard = () => newTrigSub.includes("*");
+  const glCiText = () => {
+    const aud = oidcAudience || window.location.origin;
+    const project = deployName.trim() || "my-app";
+    const env = primaryEnv();
+    const sub = glSubRef() || { type: "branch", ref: "main" };
+    const isTag = sub.type === "tag";
+    const version = isTag ? "$CI_COMMIT_TAG" : "$CI_COMMIT_SHORT_SHA";
+    const rule = isTag ? `$CI_COMMIT_TAG == "${sub.ref}"` : `$CI_COMMIT_BRANCH == "${sub.ref}"`;
+    const body = `{\\"project\\":\\"${project}\\",\\"environment\\":\\"${env}\\",\\"version\\":\\"${version}\\"}`;
+    return [
+      "deploy:",
+      "  stage: deploy",
+      "  image:",
+      "    name: curlimages/curl:latest",
+      '    entrypoint: [""]',
+      "  id_tokens:",
+      "    DEPLOY_ID_TOKEN:",
+      `      aud: ${aud}`,
+      "  rules:",
+      `    - if: '${rule}'`,
+      "  script:",
+      "    - >",
+      `      curl -fsS -X POST "${aud}/v1/deploys"`,
+      '      -H "Authorization: Bearer $DEPLOY_ID_TOKEN"',
+      '      -H "Content-Type: application/json"',
+      `      -d "${body}"`,
+      "",
+    ].join("\n");
+  };
+  const glCiLines = () => highlightYaml(glCiText());
+  const glIssuerMissing = () => oidcIssuers !== null && !oidcIssuers.gitlab;
+  const copyGlCi = async () => {
+    try {
+      await navigator.clipboard.writeText(glCiText());
+      notify("ok", "Copied the CI job to the clipboard.");
+    } catch {
+      notify("err", "Could not copy to the clipboard.");
+    }
+  };
+
   const copyGhWorkflow = async () => {
     try {
       await navigator.clipboard.writeText(ghWorkflowText());
@@ -2563,8 +2613,32 @@
           <div class="form-row" :elseif="newTrigKind === 'gitlab_oidc'">
             <div>
               <label for="tr-gl-sub">Allowed GitLab CI OIDC subject (sub)</label>
-              <input id="tr-gl-sub" type="text" placeholder="project_path:group/app:ref_type:tag:ref:*" :value="newTrigSub" @input="newTrigSub = $event.target.value" />
+              <input id="tr-gl-sub" type="text" placeholder="project_path:group/app:ref_type:branch:ref:main" :value="newTrigSub" @input="newTrigSub = $event.target.value" />
             </div>
+          </div>
+
+          <div class="oidc-snippet" :if="newTrigKind === 'gitlab_oidc'">
+            <p class="oidc-warn" role="alert" :if="glIssuerMissing()">
+              The server's config file declares no <code>gitlab</code> issuer, so these deploys
+              will be refused. Add it under <code>issuers:</code> with
+              <code>url: https://gitlab.com</code> (or your GitLab's URL).
+            </p>
+            <p class="oidc-warn" role="alert" :if="glSubHasWildcard()">
+              The subject is compared exactly: <code>*</code> matches nothing. Name one
+              branch or tag, e.g. <code>ref_type:branch:ref:main</code>.
+            </p>
+            <div class="oidc-snippet-head">
+              <span class="oidc-snippet-title">GitLab CI job</span>
+              <button type="button" class="btn secondary sm" @click="copyGlCi">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                Copy
+              </button>
+            </div>
+            <p class="muted oidc-snippet-help">
+              Add it to <code>.gitlab-ci.yml</code>. GitLab gives the job a short-lived token
+              for this server; no CI/CD variable or secret is needed.
+            </p>
+            <pre class="code-block yaml" tabindex="0" aria-label="GitLab CI job"><code><span class="code-line" :each="line in glCiLines()"><span :each="tok in line" :class="tok.c">{{ tok.t }}</span></span></code></pre>
           </div>
 
           <div class="form-row" :else>
