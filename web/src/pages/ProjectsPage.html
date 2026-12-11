@@ -663,11 +663,24 @@
       return;
     }
     addClosing = true;
-    window.setTimeout(() => {
+    // Unmount when the panel's exit animation ends, not on a fixed timer: the
+    // animation can start a few frames late and would be cut off half-way.
+    // The timeout is only a fallback if no animationend arrives.
+    const layer = document.querySelector("#deploy-modal .sub-modal-layer");
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      layer?.removeEventListener("animationend", onEnd);
       addOpen = false;
       addClosing = false;
       (addOpener && addOpener.isConnected ? addOpener : document.querySelector("#deploy-modal .stage-add-open"))?.focus();
-    }, 180);
+    };
+    const onEnd = (ev) => {
+      if (ev.animationName === "sub-modal-lift" || ev.animationName === "sub-modal-swap-out") finish();
+    };
+    layer?.addEventListener("animationend", onEnd);
+    window.setTimeout(finish, 600);
   };
 
   // Triggers: the step shows the provider cards; picking one opens the add form

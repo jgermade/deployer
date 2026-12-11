@@ -4378,12 +4378,15 @@ dialog.modal-dialog.wizard-dialog {
   flex: 1 1 auto;
 }
 
+/* Exit animations have keyframes of their own: switching only
+   animation-direction to reverse does not restart a finished animation, so the
+   panel would vanish at once. */
 .sub-modal-layer.closing {
-  animation: sub-modal-fade 0.18s var(--ease) reverse both;
+  animation: sub-modal-fade-out 0.18s var(--ease) both;
 }
 
 .sub-modal-layer.closing .sub-modal {
-  animation: sub-modal-drop 0.18s var(--ease) reverse both;
+  animation: sub-modal-lift 0.18s var(--ease) both;
 }
 
 /* Mobile: no modal-in-modal. The panel replaces the dialog's body and footer
@@ -4405,7 +4408,7 @@ dialog.modal-dialog.wizard-dialog {
   }
 
   .sub-modal-layer.closing .sub-modal {
-    animation-name: sub-modal-swap;
+    animation-name: sub-modal-swap-out;
   }
 
   /* A next screen goes back, it does not close: arrow on the left, no ×
@@ -4433,6 +4436,11 @@ dialog.modal-dialog.wizard-dialog {
   to { opacity: 1; transform: none; }
 }
 
+@keyframes sub-modal-swap-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateX(24px); }
+}
+
 @media (min-width: 640px) {
   .sub-modal-layer {
     padding: 0 var(--space-5) var(--space-5);
@@ -4455,6 +4463,16 @@ dialog.modal-dialog.wizard-dialog {
 @keyframes sub-modal-drop {
   from { opacity: 0; transform: translateY(-28px); }
   to { opacity: 1; transform: none; }
+}
+
+@keyframes sub-modal-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes sub-modal-lift {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-28px); }
 }
 
 /* Triggers step: the provider cards are the add buttons. */
