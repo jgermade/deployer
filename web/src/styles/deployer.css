@@ -4047,6 +4047,21 @@ dialog.modal-dialog.confirm-dialog {
   height: 20px;
 }
 
+/* Card icon tones: each source, operation and trigger keeps its own colour,
+   in the same soft-background scheme as the target icons. */
+.provider-card-icon.tone-github { background: #eef0f3; color: #1f2328; }
+.provider-card-icon.tone-gitlab { background: #fdeee9; color: #d93f1e; }
+.provider-card-icon.tone-webhook { background: #fbeef2; color: #c73a63; }
+.provider-card-icon.tone-manual { background: var(--accent-soft); color: var(--brand); }
+.provider-card-icon.tone-oci { background: #eaf1ff; color: #2f62d9; }
+.provider-card-icon.tone-https { background: #e8f5ec; color: #137333; }
+.provider-card-icon.tone-tar { background: #fff4e5; color: #b45309; }
+.provider-card-icon.tone-zip { background: #f3effc; color: #6d3fd1; }
+.provider-card-icon.tone-folder { background: #e8f2fd; color: #1d63ed; }
+.provider-card-icon.tone-strip { background: #fdecef; color: #be123c; }
+.provider-card-icon.tone-rename { background: #e6f4f8; color: #0f6c8e; }
+.provider-card-icon.tone-js { background: #fdf6d8; color: #8a6400; }
+
 .provider-card-text {
   display: flex;
   flex-direction: column;
