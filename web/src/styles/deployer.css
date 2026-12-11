@@ -4553,13 +4553,6 @@ dialog.modal-dialog.wizard-dialog {
   line-height: 1.35;
 }
 
-.wizard-type-chip {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  margin-bottom: var(--space-4);
-}
-
 .review-list {
   display: grid;
   gap: 0;
@@ -4698,38 +4691,6 @@ c79-entity-icon {
   .modal-head-title .entity-icon {
     display: inline-grid;
   }
-}
-
-/* Sub-modal header: the compact tile, like .sub-modal .modal-head-icon. */
-.sub-modal .modal-head-title .entity-icon {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-}
-
-.sub-modal .modal-head-title .entity-icon svg {
-  width: 16px;
-  height: 16px;
-}
-
-/* A wizard dialog sizes to its cards; with a form open over them it needs room
-   for the form (the sub-modal is absolutely placed, so it adds no height). */
-dialog.modal-dialog.wizard-dialog.sub-open {
-  height: calc(100dvh - var(--space-6));
-}
-
-@media (min-width: 640px) {
-  dialog.modal-dialog.wizard-dialog.sub-open {
-    height: fit-content;
-  }
-
-  dialog.modal-dialog.wizard-dialog.sub-open .modal-stack {
-    min-height: min(560px, 70vh);
-  }
-}
-
-.target-preview {
-  margin-top: var(--space-4);
 }
 
 .entity-list {

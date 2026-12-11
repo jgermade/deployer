@@ -1,10 +1,10 @@
 <script :setup>
-  const [{ apiGet, apiPost, notify, confirmAction }, { startSheetDrag }, EntityIcon] =
-    await $importAll(["../lib/api.js", "../lib/sheet.js", "../components/EntityIcon.html"]);
+  const [{ apiGet, apiPost, notify, confirmAction }, { startSheetDrag }, EntityIcon, { handleDialogEscape }] =
+    await $importAll(["../lib/api.js", "../lib/sheet.js", "../components/EntityIcon.html", "../lib/submodal.js"]);
 
   // Providers offered in the "Add an integration" grid and the wizard's first step.
   const PROVIDERS = {
-    github: { name: "GitHub", desc: "Private GitHub App: repository list and push, release and deployment triggers." },
+    github: { name: "GitHub", desc: "GitHub App: repository list and push, release and deployment triggers." },
     gitlab: { name: "GitLab", desc: "gitlab.com or self-hosted, through OAuth or an access token." },
     messaging: { name: "Messaging", desc: "Post deploy results to Slack, Teams, Discord, Google Chat or Telegram." },
     webhook: { name: "Signed webhook", desc: "Send deploy events as JSON, optionally HMAC-signed." },
@@ -543,6 +543,8 @@
     closeWizard();
   };
 
+  const onWizardKeydown = (ev) => handleDialogEscape(ev, closeWizard);
+
   const onWizardClick = (ev) => {
     if (ev.target === ev.currentTarget) {
       const r = ev.currentTarget.getBoundingClientRect();
@@ -691,6 +693,7 @@
   aria-labelledby="integration-wizard-title"
   @click="onWizardClick"
   @cancel="onWizardCancel"
+  @keydown="onWizardKeydown"
 >
   <div class="sheet-grab" aria-hidden="true" @pointerdown="onWizardDrag"><span class="sheet-handle"></span></div>
   <div class="modal-head" @pointerdown="onWizardDrag">
@@ -734,10 +737,6 @@
       </div>
 
       <div :elseif="wizStep === 2">
-        <div class="wizard-type-chip" :if="!editingGh">
-          <span class="badge admin">{{ PROVIDERS[provider].name }}</span>
-          <button type="button" class="link" @click="goToStep(1)">Change provider</button>
-        </div>
 
         <!-- GitHub -->
         <div :if="provider === 'github'">
