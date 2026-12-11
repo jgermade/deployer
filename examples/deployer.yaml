@@ -109,6 +109,11 @@ projects:
           prefix: site/
           region: eu-west-1
           cloudfront_distribution_id: E2ABCDEF123456
+          # Optional: Cache-Control for every file, except the no_cache globs
+          # (default *.html, *.htm), which get no-cache. acl: private |
+          # public-read | bucket-owner-full-control (omit for ACL-disabled buckets).
+          cache_control: public, max-age=31536000, immutable
+          no_cache: ["*.html", "*.htm", sw.js]
 
 # Additional supported target types (uncomment and attach under an environment):
 #

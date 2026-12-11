@@ -313,6 +313,22 @@ fn s3_target_validation() {
         invalid_paths(&target("          region: Europe\n")),
         ["projects.app.environments.prod.target.region"]
     );
+    Config::from_yaml(&target(
+        "          cache_control: public, max-age=31536000, immutable\n          no_cache: ['*.html', sw.js, 'docs/**']\n          acl: public-read\n",
+    ))
+    .expect("valid s3 cache settings");
+    assert_eq!(
+        invalid_paths(&target(
+            "          cache_control: \"max-age=60\\r\\nX-Evil: 1\"\n          no_cache: [/abs.html, '../up.html', 'a//b', '*.js']\n"
+        )),
+        [
+            "projects.app.environments.prod.target.cache_control",
+            "projects.app.environments.prod.target.no_cache[0]",
+            "projects.app.environments.prod.target.no_cache[1]",
+            "projects.app.environments.prod.target.no_cache[2]",
+        ]
+    );
+    assert_parse_error(&target("          acl: authenticated-read\n"));
     let yaml = with(
         "          type: script\n          command: [/usr/local/bin/deploy, app]",
         "          type: s3\n          bucket: My_Bucket",

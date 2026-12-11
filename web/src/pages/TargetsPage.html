@@ -39,6 +39,16 @@
   let s3Prefix = "";
   let s3Region = "eu-west-1";
   let s3Cloudfront = "";
+  let s3CacheControl = "";
+  let s3NoCache = "*.html, *.htm";
+  let s3Acl = "";
+  // Canned ACLs the S3 target accepts; "" sends none.
+  const S3_ACLS = [
+    { id: "", label: "None (recommended)" },
+    { id: "private", label: "private" },
+    { id: "public-read", label: "public-read" },
+    { id: "bucket-owner-full-control", label: "bucket-owner-full-control" },
+  ];
   let k8sNamespace = "prod";
   let k8sWorkload = "deployment/app";
   let k8sContainer = "app";
@@ -124,6 +134,12 @@
           prefix: s3Prefix.trim(),
           region: s3Region.trim(),
           cloudfront_distribution_id: s3Cloudfront.trim() || null,
+          cache_control: s3CacheControl.trim() || null,
+          no_cache: s3NoCache
+            .split(",")
+            .map((g) => g.trim())
+            .filter(Boolean),
+          acl: s3Acl || null,
         };
       case "kubernetes":
         return {
@@ -228,6 +244,9 @@
     s3Prefix = "";
     s3Region = "eu-west-1";
     s3Cloudfront = "";
+    s3CacheControl = "";
+    s3NoCache = "*.html, *.htm";
+    s3Acl = "";
     k8sNamespace = "prod";
     k8sWorkload = "deployment/app";
     k8sContainer = "app";
@@ -272,6 +291,9 @@
       s3Prefix = c.prefix || "";
       s3Region = c.region || "";
       s3Cloudfront = c.cloudfront_distribution_id || "";
+      s3CacheControl = c.cache_control || "";
+      s3NoCache = Array.isArray(c.no_cache) ? c.no_cache.join(", ") : "*.html, *.htm";
+      s3Acl = c.acl || "";
     } else if (t.kind === "kubernetes") {
       k8sNamespace = c.namespace || "";
       k8sWorkload = c.workload || "";
@@ -634,8 +656,27 @@
             <input id="s3-r" type="text" required :value="s3Region" @input="s3Region = $event.target.value" />
           </div>
           <div>
-            <label for="s3-cf">CloudFront Distribution ID (optional)</label>
+            <label for="s3-cf">CloudFront ID to invalidate (optional)</label>
             <input id="s3-cf" type="text" placeholder="E2ABCDEF123456" :value="s3Cloudfront" @input="s3Cloudfront = $event.target.value" />
+            <p class="field-hint">After each deploy, the prefix is invalidated so the CDN serves the new files.</p>
+          </div>
+          <div>
+            <label for="s3-cc">Cache-Control (optional)</label>
+            <input id="s3-cc" type="text" class="mono" placeholder="public, max-age=31536000, immutable" :value="s3CacheControl" @input="s3CacheControl = $event.target.value" />
+            <p class="field-hint">Sent with every file except the No-Cache ones. Empty: no header.</p>
+          </div>
+          <div>
+            <label for="s3-nc">No-Cache files</label>
+            <input id="s3-nc" type="text" class="mono" placeholder="*.html, sw.js, docs/**" :value="s3NoCache" @input="s3NoCache = $event.target.value" />
+            <p class="field-hint">Comma-separated patterns uploaded with <code>no-cache</code>. <code>*.html</code> matches at any depth; <code>docs/**</code> a whole folder.</p>
+          </div>
+          <div>
+            <label for="s3-acl">Object ACL</label>
+            <select id="s3-acl" class="cselect" :value="s3Acl" @change="s3Acl = $event.target.value">
+              <button type="button"><selectedcontent></selectedcontent></button>
+              <option :each="a in S3_ACLS" :value="a.id">{{ a.label }}</option>
+            </select>
+            <p class="field-hint">Buckets with ACLs disabled (the default since 2023) reject any ACL; grant access with a bucket policy or CloudFront OAC instead.</p>
           </div>
         </div>
 

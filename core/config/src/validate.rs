@@ -56,6 +56,25 @@ static S3_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("static regex is valid")
 });
 
+const MAX_NO_CACHE_GLOBS: usize = 32;
+
+/// A `Cache-Control` value: printable ASCII, so it cannot split the header.
+fn is_valid_cache_control(value: &str) -> bool {
+    (1..=256).contains(&value.len())
+        && value.trim() == value
+        && value.bytes().all(|b| (0x20..0x7f).contains(&b))
+}
+
+/// A relative file glob: no leading `/`, no `.`/`..` segments, no empty segments.
+fn is_valid_file_glob(glob: &str) -> bool {
+    (1..=256).contains(&glob.len())
+        && glob.bytes().all(|b| b.is_ascii_graphic())
+        && !glob.contains('\\')
+        && glob
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
 static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\z")
         .expect("static regex is valid")
@@ -624,6 +643,9 @@ fn check_target(errors: &mut Errors, path: &str, target: &Target) {
             prefix,
             region,
             cloudfront_distribution_id,
+            cache_control,
+            no_cache,
+            acl: _,
         } => {
             if !BUCKET_RE.is_match(bucket) {
                 errors.push(format!("{path}.bucket"), "must be a valid S3 bucket name");
@@ -652,6 +674,28 @@ fn check_target(errors: &mut Errors, path: &str, target: &Target) {
                     format!("{path}.cloudfront_distribution_id"),
                     "must be an uppercase alphanumeric distribution ID",
                 );
+            }
+            if let Some(value) = cache_control
+                && !is_valid_cache_control(value)
+            {
+                errors.push(
+                    format!("{path}.cache_control"),
+                    "must be 1-256 printable ASCII characters, e.g. public, max-age=31536000, immutable",
+                );
+            }
+            if no_cache.len() > MAX_NO_CACHE_GLOBS {
+                errors.push(
+                    format!("{path}.no_cache"),
+                    format!("must list at most {MAX_NO_CACHE_GLOBS} patterns"),
+                );
+            }
+            for (i, glob) in no_cache.iter().enumerate() {
+                if !is_valid_file_glob(glob) {
+                    errors.push(
+                        format!("{path}.no_cache[{i}]"),
+                        "must be a relative file pattern like *.html or docs/**/*.json",
+                    );
+                }
             }
         }
         Target::Script { command } => {

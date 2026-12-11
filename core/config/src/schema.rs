@@ -405,6 +405,31 @@ pub struct AllowRule {
     pub claims: BTreeMap<String, String>,
 }
 
+/// Pages are revalidated on every request unless configured otherwise.
+pub fn default_no_cache() -> Vec<String> {
+    vec!["*.html".to_owned(), "*.htm".to_owned()]
+}
+
+/// Canned ACLs the `s3` target may set on uploaded objects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum S3Acl {
+    Private,
+    PublicRead,
+    BucketOwnerFullControl,
+}
+
+impl S3Acl {
+    /// The value S3 expects in `x-amz-acl`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Private => "private",
+            Self::PublicRead => "public-read",
+            Self::BucketOwnerFullControl => "bucket-owner-full-control",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Target {
@@ -432,6 +457,19 @@ pub enum Target {
         region: Option<String>,
         #[serde(default)]
         cloudfront_distribution_id: Option<String>,
+        /// `Cache-Control` for every object that `no_cache` does not match.
+        /// Unset: no header, so browsers and CDNs apply their own heuristics.
+        #[serde(default)]
+        cache_control: Option<String>,
+        /// Globs of files uploaded with `Cache-Control: no-cache` instead. A glob
+        /// without `/` matches the file name at any depth; `*` stays within one
+        /// path segment and `**` crosses them. Matching ignores ASCII case.
+        #[serde(default = "default_no_cache")]
+        no_cache: Vec<String>,
+        /// Canned ACL sent with every object. Unset: none, which is what buckets
+        /// with ACLs disabled ("bucket owner enforced") require.
+        #[serde(default)]
+        acl: Option<S3Acl>,
     },
     /// Escape hatch: run a fixed local program; the digest and version are
     /// appended as validated arguments.

@@ -139,7 +139,9 @@ pub struct Object<'a> {
     pub key: &'a str,
     pub bytes: &'a [u8],
     pub content_type: &'static str,
-    pub cache_control: Option<&'static str>,
+    pub cache_control: Option<&'a str>,
+    /// Canned ACL (`x-amz-acl`), if any.
+    pub acl: Option<&'static str>,
 }
 
 /// Placeholder used when S3 support is not wired in (e.g. in tests of other targets).
@@ -197,6 +199,44 @@ pub fn key_prefix(prefix: Option<&str>) -> String {
 fn is_html(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     lower.ends_with(".html") || lower.ends_with(".htm")
+}
+
+/// Matches an artifact path against a file glob, ignoring ASCII case. A glob
+/// without `/` is matched against the file name only, at any depth. `*` and `?`
+/// stay within one path segment; `**` matches across segments.
+pub fn glob_matches(glob: &str, path: &str) -> bool {
+    let glob = glob.to_ascii_lowercase();
+    let path = path.to_ascii_lowercase();
+    let subject = if glob.contains('/') {
+        path.as_str()
+    } else {
+        path.rsplit('/').next().unwrap_or_default()
+    };
+    match_bytes(glob.as_bytes(), subject.as_bytes())
+}
+
+fn match_bytes(glob: &[u8], text: &[u8]) -> bool {
+    match glob {
+        [] => text.is_empty(),
+        [b'*', b'*', b'/', rest @ ..] => {
+            // `**/` also matches zero directories.
+            match_bytes(rest, text)
+                || text
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, b)| **b == b'/')
+                    .any(|(i, _)| match_bytes(rest, &text[i + 1..]))
+        }
+        [b'*', b'*', rest @ ..] => (0..=text.len()).any(|i| match_bytes(rest, &text[i..])),
+        [b'*', rest @ ..] => {
+            let segment = text.iter().position(|b| *b == b'/').unwrap_or(text.len());
+            (0..=segment).any(|i| match_bytes(rest, &text[i..]))
+        }
+        [b'?', rest @ ..] => {
+            matches!(text, [c, tail @ ..] if *c != b'/' && match_bytes(rest, tail))
+        }
+        [g, rest @ ..] => matches!(text, [c, tail @ ..] if c == g && match_bytes(rest, tail)),
+    }
 }
 
 /// Content type by file extension; unknown types are served as bytes.
@@ -273,6 +313,11 @@ pub struct Bucket<'a> {
     pub prefix: Option<&'a str>,
     pub region: Option<&'a str>,
     pub cloudfront_distribution_id: Option<&'a str>,
+    /// `Cache-Control` for objects that `no_cache` does not match.
+    pub cache_control: Option<&'a str>,
+    /// Globs of files uploaded with `Cache-Control: no-cache`.
+    pub no_cache: &'a [String],
+    pub acl: Option<deployer_config::S3Acl>,
 }
 
 /// Publishes the artifact's files to the bucket (see the module docs for the order).
@@ -315,7 +360,12 @@ pub async fn sync<A: ArtifactSource, S: ObjectStore>(
             key: &key,
             bytes: &file.bytes,
             content_type: content_type(&file.path),
-            cache_control: is_html(&file.path).then_some("no-cache"),
+            cache_control: if bucket.no_cache.iter().any(|g| glob_matches(g, &file.path)) {
+                Some("no-cache")
+            } else {
+                bucket.cache_control
+            },
+            acl: bucket.acl.map(deployer_config::S3Acl::as_str),
         };
         store
             .put(region, bucket.bucket, object)
@@ -568,6 +618,7 @@ impl ObjectStore for AwsObjectStore {
             .body(object.bytes.to_vec().into())
             .content_type(object.content_type)
             .set_cache_control(object.cache_control.map(str::to_owned))
+            .set_acl(object.acl.map(aws_sdk_s3::types::ObjectCannedAcl::from))
             .send()
             .await
             .map_err(aws_error)?;
