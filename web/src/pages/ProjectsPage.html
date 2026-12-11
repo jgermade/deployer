@@ -82,6 +82,8 @@
   // 02 // Fetches
   let fetches = [];
   let newFetchSource = "oci";
+  // GitHub Release only: minutes a missing asset (HTTP 404) is retried.
+  let newFetchAssetWait = "";
   let newFetchRef = "";
   let newFetchPattern = "^v\\d+\\.\\d+\\.\\d+$";
   let newFetchCosignId = "";
@@ -619,6 +621,7 @@
     }
 
     newFetchSource = "oci";
+    newFetchAssetWait = "";
     newFetchRef = "";
     newFetchPattern = "^v\\d+\\.\\d+\\.\\d+$";
     newFetchCosignId = "";
@@ -1182,6 +1185,9 @@
       {
         source: newFetchSource,
         image: newFetchRef.trim(),
+        ...(newFetchSource === "github_release" && Number(newFetchAssetWait) > 0
+          ? { asset_wait_secs: Math.min(30, Math.round(Number(newFetchAssetWait))) * 60 }
+          : {}),
         version_pattern: newFetchPattern.trim() || "^v\\d+\\.\\d+\\.\\d+$",
         cosign:
           newFetchSource === "oci"
@@ -1209,7 +1215,8 @@
   const fetchDetail = (f) => {
     const ref = f.image || f.url || "—";
     const pat = f.version_pattern ? ` · ${f.version_pattern}` : "";
-    return `${ref}${pat}`;
+    const wait = f.asset_wait_secs ? ` · waits ${Math.round(f.asset_wait_secs / 60)} min for the asset` : "";
+    return `${ref}${pat}${wait}`;
   };
 
   // --- Stage 03: Transforms --------------------------------------------------
@@ -2362,6 +2369,14 @@
               <span class="badge queued" :elseif="patternState.fetch.status === 'unknown'">{{ patternState.fetch.message }}</span>
               <span class="badge err field-error" :else>✕ {{ patternState.fetch.message }}</span>
             </div>
+          </div>
+        </div>
+
+        <div class="form-row" :if="newFetchSource === 'github_release'">
+          <div>
+            <label for="ft-wait">Wait for the asset (minutes, optional)</label>
+            <input id="ft-wait" type="number" min="0" max="30" step="1" placeholder="0" :value="newFetchAssetWait" @input="newFetchAssetWait = $event.target.value" />
+            <p class="field-hint">A release can be published before CI uploads its files. While the asset returns 404, the fetch retries for up to this long (max 30).</p>
           </div>
         </div>
 

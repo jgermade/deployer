@@ -610,6 +610,7 @@ async fn sync_fetches_github_release_zip_verifies_sha256_transforms_and_delivers
         asset_template: "site-{{version}}.zip".into(),
         base_url: Some(format!("http://{addr}")),
         expected_sha256: Some(expected_sha),
+        asset_wait_secs: 0,
     });
     j.transforms = vec![
         deployer_targets::TransformStep::ExtractZip {
@@ -654,6 +655,7 @@ async fn sync_fetches_github_release_zip_verifies_sha256_transforms_and_delivers
         expected_sha256: Some(
             "sha256:0000000000000000000000000000000000000000000000000000000000000000".into(),
         ),
+        asset_wait_secs: 0,
     });
     let err = s3::sync(
         &deployer_targets::Unavailable,

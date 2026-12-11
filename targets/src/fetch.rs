@@ -35,8 +35,18 @@ pub enum FetchSource {
         base_url: Option<String>,
         /// Optional expected `sha256:<64-hex>` (or bare 64-hex) digest.
         expected_sha256: Option<String>,
+        /// How long a missing asset (HTTP 404) is retried, in seconds; 0 fails
+        /// at once. A `release: published` webhook can arrive before CI has
+        /// uploaded the release's assets.
+        asset_wait_secs: u64,
     },
 }
+
+/// Upper bound for [`FetchSource::GitHubRelease::asset_wait_secs`].
+pub const MAX_ASSET_WAIT_SECS: u64 = 1800;
+/// First retry delay while waiting for a release asset; doubles up to [`ASSET_RETRY_MAX`].
+const ASSET_RETRY_START: Duration = Duration::from_secs(1);
+const ASSET_RETRY_MAX: Duration = Duration::from_secs(30);
 
 /// Result of a verified Stage 2 archive fetch.
 #[derive(Debug, Clone)]
@@ -91,6 +101,7 @@ pub fn resolve_fetch_target(
             asset_template,
             base_url,
             expected_sha256,
+            ..
         } => {
             let clean_repo = TriggerContext::clean(Some(repo))
                 .ok_or_else(|| format!("invalid GitHub repository {repo:?}"))?;
@@ -124,16 +135,42 @@ pub async fn fetch_archive(
         .build()
         .map_err(|e| format!("cannot build fetch HTTP client: {e}"))?;
 
-    let mut res = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| format!("fetch request to {url:?} failed: {e}"))?;
-
-    let status = res.status();
-    if !status.is_success() {
-        return Err(format!("fetch from {url:?} returned HTTP {status}"));
-    }
+    let wait = match source {
+        FetchSource::GitHubRelease {
+            asset_wait_secs, ..
+        } => Duration::from_secs((*asset_wait_secs).min(MAX_ASSET_WAIT_SECS)),
+        FetchSource::Https { .. } => Duration::ZERO,
+    };
+    let started = tokio::time::Instant::now();
+    let mut delay = ASSET_RETRY_START;
+    let mut res = loop {
+        let res = client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| format!("fetch request to {url:?} failed: {e}"))?;
+        let status = res.status();
+        if status.is_success() {
+            break res;
+        }
+        let waited = started.elapsed();
+        if status != reqwest::StatusCode::NOT_FOUND || waited >= wait {
+            return Err(
+                if status == reqwest::StatusCode::NOT_FOUND && !wait.is_zero() {
+                    format!(
+                        "fetch from {url:?} still returned HTTP {status} after waiting {}s for the release asset",
+                        waited.as_secs()
+                    )
+                } else {
+                    format!("fetch from {url:?} returned HTTP {status}")
+                },
+            );
+        }
+        let pause = delay.min(wait - waited);
+        tracing::info!(%url, retry_in_ms = pause.as_millis() as u64, "release asset not there yet; waiting");
+        tokio::time::sleep(pause).await;
+        delay = (delay * 2).min(ASSET_RETRY_MAX);
+    };
 
     let mut bytes = Vec::new();
     let mut hasher = Sha256::new();

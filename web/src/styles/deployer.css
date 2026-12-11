@@ -3631,8 +3631,9 @@ dialog.modal-dialog.confirm-dialog {
   align-items: center;
   gap: var(--space-1);
   padding: var(--space-2) var(--space-4);
-  background: var(--surface-subtle);
-  border-bottom: 1px solid var(--border);
+  /* A shade darker than --surface-subtle, so the strip reads apart from the head. */
+  background: #e7ecf2;
+  border-bottom: 1px solid var(--border-strong);
 }
 
 .step-btn {
@@ -3649,6 +3650,15 @@ dialog.modal-dialog.confirm-dialog {
   font-weight: var(--weight-semibold);
   white-space: nowrap;
   cursor: pointer;
+}
+
+/* On the darker strip, --muted falls under 4.5:1; slate-600 keeps ~6.5:1. */
+.modal-stepper .step-btn:not(.active) {
+  color: #475569;
+}
+
+.modal-stepper .step-btn:not(.active):hover {
+  color: var(--fg);
 }
 
 /* The stepper strip is grey, so hover lifts to the page white. */
@@ -3693,7 +3703,7 @@ dialog.modal-dialog.confirm-dialog {
   min-width: var(--space-2);
   height: 2px;
   border-radius: 1px;
-  background: var(--border);
+  background: var(--border-strong);
 }
 
 .step-line.done {

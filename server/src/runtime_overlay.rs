@@ -154,11 +154,18 @@ fn extract_fetch_source(val: &Value) -> Option<FetchSource> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
+            // Seconds a missing asset (HTTP 404) is retried; capped, 0 or absent fails at once.
+            let asset_wait_secs = primary
+                .get("asset_wait_secs")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(deployer_targets::fetch::MAX_ASSET_WAIT_SECS);
             Some(FetchSource::GitHubRelease {
                 repo,
                 asset_template,
                 base_url,
                 expected_sha256,
+                asset_wait_secs,
             })
         }
         _ => None,
@@ -911,5 +918,28 @@ projects:
         let pat = tag.ref_pattern.as_ref().expect("pattern");
         assert!(pat.is_match("v1"));
         assert!(!pat.is_match("main"));
+    }
+
+    #[test]
+    fn github_release_fetch_carries_a_capped_asset_wait() {
+        let fetch = |extra: Value| {
+            let mut f = json!({ "source": "github_release", "image": "acme/site" });
+            f.as_object_mut()
+                .expect("object")
+                .extend(extra.as_object().expect("object").clone());
+            match extract_fetch_source(&json!({ "fetches": [f] })) {
+                Some(FetchSource::GitHubRelease {
+                    asset_wait_secs, ..
+                }) => asset_wait_secs,
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        assert_eq!(fetch(json!({})), 0);
+        assert_eq!(fetch(json!({ "asset_wait_secs": 600 })), 600);
+        assert_eq!(
+            fetch(json!({ "asset_wait_secs": 999_999 })),
+            deployer_targets::fetch::MAX_ASSET_WAIT_SECS
+        );
+        assert_eq!(fetch(json!({ "asset_wait_secs": "10" })), 0);
     }
 }
