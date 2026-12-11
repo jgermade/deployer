@@ -189,11 +189,18 @@
     return slug;
   };
 
+  const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+  $: nameInvalid = !editing && name.trim() !== "" && !NAME_RE.test(name.trim());
+
   const saveTarget = async () => {
+    if (nameInvalid) {
+      notify("err", "Name must be lowercase letters, digits, '-' or '_' (max 48).");
+      return;
+    }
     busy = true;
     try {
       const res = await apiPost("/api/admin/targets", {
-        name: editing ? name : autoSlug(),
+        name: editing ? name : name.trim() || autoSlug(),
         kind,
         config: buildConfig(),
         ssh_key_name: kind === "ssh" && sshKeyName ? sshKeyName : null,
@@ -671,11 +678,31 @@
           <label for="sc-cmd">Command argv (comma-separated, absolute path first)</label>
           <input id="sc-cmd" type="text" required :value="scriptCommand" @input="scriptCommand = $event.target.value" />
         </div>
+        <div class="form-row target-name-row">
+          <div>
+            <label for="t-name">Name <span class="muted">(optional)</span></label>
+            <input
+              id="t-name"
+              type="text"
+              class="mono"
+              autocomplete="off"
+              spellcheck="false"
+              pattern="[a-z0-9][a-z0-9_\-]{0,47}"
+              :placeholder="autoSlug()"
+              :readonly="editing"
+              :value="name"
+              :aria-invalid="nameInvalid ? 'true' : 'false'"
+              @input="name = $event.target.value.toLowerCase()"
+            />
+            <p class="field-hint">{{ editing ? "The name can't be changed once the target exists." : "Leave empty to use the suggested name. Deploys reference the target by it." }}</p>
+          </div>
+        </div>
       </div>
 
       <div :else class="wizard-review">
         <dl class="review-list">
           <div><dt>Type</dt><dd>{{ TARGET_TYPES[kind].name }}</dd></div>
+          <div><dt>Name</dt><dd class="mono">{{ editing ? name : (name.trim() || autoSlug()) }}</dd></div>
           <div><dt>Endpoint</dt><dd class="mono">{{ draftSummary }}</dd></div>
           <div :if="kind === 'ssh'"><dt>SSH key</dt><dd class="mono">{{ sshKeyName || "Host default agent / key" }}</dd></div>
         </dl>
