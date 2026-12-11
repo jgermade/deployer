@@ -8,7 +8,7 @@
     EntityIcon,
     { highlightYaml },
     { afterSubModalExit, focusSubModal, handleDialogEscape },
-    { TYPE_LIST, newTargetForm, targetPayload, nameInvalid },
+    { TARGET_TYPES, TYPE_LIST, newTargetForm, targetPayload, nameInvalid },
     TargetFields,
   ] = await $importAll([
     "../lib/api.js",
@@ -106,16 +106,15 @@
 
   $: isOwner = store.user?.role === "owner";
 
-  // Step 4 can create a target on the spot (owners): the "+ New target…"
-  // option swaps the picker for the shared target fields.
-  const NEW_TARGET = "__new__";
+  // Step 4 cards: "Existing target" picks one; a type card (owners) creates a
+  // target of that type on the spot with the shared target fields.
   let newTargetMode = false;
   let tForm = newTargetForm();
   let sshKeys = [];
 
-  const enterNewTarget = async () => {
+  const enterNewTarget = async (kind = "ssh") => {
     newTargetMode = true;
-    tForm = newTargetForm();
+    tForm = newTargetForm(kind);
     try {
       sshKeys = (await apiGet("/api/admin/ssh-keys")).keys || [];
     } catch {
@@ -123,14 +122,17 @@
     }
   };
 
-  const onDelivTargetChange = (value) => {
-    if (value === NEW_TARGET) {
-      enterNewTarget();
-      return;
+  const openTargetCard = (kind) => {
+    if (kind) {
+      enterNewTarget(kind);
+    } else {
+      newTargetMode = false;
+      if (!targets.some((t) => t.name === newDelivTarget)) newDelivTarget = targets[0]?.name || "";
     }
-    newTargetMode = false;
-    newDelivTarget = value;
+    markClean("deliveries");
+    openAdd();
   };
+
 
   // Creates the ad-hoc target; returns its name, or "" when it is not valid yet.
   const createAdHocTarget = async () => {
@@ -805,8 +807,6 @@
     addOpener = document.activeElement;
     addClosing = false;
     addOpen = true;
-    // Nothing to pick yet: an owner goes straight to creating the target.
-    if (activeTab === "deliveries" && targets.length === 0 && isOwner && !newTargetMode) enterNewTarget();
     focusSubModal(getDialog());
   };
 
@@ -1873,7 +1873,26 @@
           </div>
           <p class="muted" :if="deliveries.length === 0">No targets yet. Add one, with the environment it deploys.</p>
 
-          <button type="button" class="btn secondary sm stage-add-open" @click="openAdd">+ Add target</button>
+          <p class="stage-add-label" id="tgt-add-label">Add a target</p>
+          <div class="provider-cards stage-add-cards" role="group" aria-labelledby="tgt-add-label">
+            <button type="button" class="provider-card" :if="targets.length > 0" @click="openTargetCard('')">
+              <span class="provider-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg></span>
+              <span class="provider-card-text">
+                <span class="provider-card-name">Existing target</span>
+                <span class="provider-card-desc">{{ targets.length }} defined</span>
+              </span>
+            </button>
+            <button type="button" class="provider-card" :each="tt in (isOwner ? TYPE_LIST : [])" @click="openTargetCard(tt.id)">
+              <EntityIcon :kind="tt.id" />
+              <span class="provider-card-text">
+                <span class="provider-card-name">{{ tt.name }}</span>
+                <span class="provider-card-desc">New target</span>
+              </span>
+            </button>
+          </div>
+          <p class="muted" :if="targets.length === 0 && !isOwner">
+            No targets defined yet. An owner can create one in <a class="link" href="/targets/" @click.prevent="goTargets">Targets</a>.
+          </p>
 
         </div>
       </div>
@@ -2354,10 +2373,11 @@
         <div class="modal-head">
           <div class="modal-head-title">
           <button type="button" class="icon-btn sub-modal-back" aria-label="Back" @click="cancelAdd"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"/></svg></button>
-            <span class="modal-head-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"> <line x1="22" y1="2" x2="11" y2="13"/> <polygon points="22 2 15 22 11 13 2 9 22 2"/> </svg></span>
+            <EntityIcon :kind="tForm.kind" :if="newTargetMode" />
+            <span class="modal-head-icon" aria-hidden="true" :else><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg></span>
             <div>
-              <h2 id="stage-add-title">Add target</h2>
-              <div class="modal-head-sub">Where and for which environment the digest is deployed</div>
+              <h2 id="stage-add-title">{{ newTargetMode ? `New ${TARGET_TYPES[tForm.kind].name} target` : "Existing target" }}</h2>
+              <div class="modal-head-sub">{{ newTargetMode ? "Saved as a reusable target, then added to this deploy" : "Where and for which environment the digest is deployed" }}</div>
             </div>
           </div>
           <button type="button" class="icon-btn sub-modal-close" aria-label="Close" @click="cancelAdd"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
@@ -2366,13 +2386,12 @@
 
 
         <div class="form-row">
-          <div>
+          <div :if="!newTargetMode">
             <label for="dl-tgt">Target</label>
-            <select id="dl-tgt" class="cselect" :value="newTargetMode ? NEW_TARGET : newDelivTarget" @change="onDelivTargetChange($event.target.value)">
+            <select id="dl-tgt" class="cselect" :value="newDelivTarget" @change="newDelivTarget = $event.target.value">
               <button type="button"><selectedcontent></selectedcontent></button>
               <option value=""><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>Select target…</option>
               <option :each="t in targets" :value="t.name"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>{{ t.name }} ({{ t.kind }})</option>
-              <option :if="isOwner" :value="NEW_TARGET"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New target…</option>
             </select>
           </div>
           <div class="typeahead">
@@ -2408,19 +2427,8 @@
               </div>
         </div>
         <div class="adhoc-target" :if="newTargetMode">
-          <div class="adhoc-target-head">
-            <label for="adhoc-type">New target type</label>
-            <select id="adhoc-type" class="cselect" :value="tForm.kind" @change="tForm.kind = $event.target.value">
-              <button type="button"><selectedcontent></selectedcontent></button>
-              <option :each="tt in TYPE_LIST" :value="tt.id">{{ tt.name }}</option>
-            </select>
-            <p class="field-hint">Saved as a reusable target when you add it; it also shows in Targets.</p>
-          </div>
           <TargetFields :form="tForm" :targets="targets" :ssh-keys="sshKeys" :editing="false" />
         </div>
-        <p class="muted" :elseif="targets.length === 0 && !isOwner">
-          No targets defined yet. An owner can create one in <a class="link" href="/targets/" @click.prevent="goTargets">Targets</a>.
-        </p>
         </div>
         <div class="modal-foot">
           <button type="button" class="btn ghost" @click="cancelAdd">Cancel</button>

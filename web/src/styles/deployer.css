@@ -1985,15 +1985,19 @@ option:checked .opt-icon:not(.ok):not(.err):not(.run) {
 
 /* Ad-hoc target in the deploy modal's Targets step. */
 .adhoc-target {
-  margin-top: var(--space-3);
-  padding: var(--space-4);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  background: var(--surface-subtle);
+  margin-top: var(--space-2);
 }
 
-.adhoc-target-head {
-  margin-bottom: var(--space-3);
+/* Target-type cards reuse the provider cards with the entity tile as icon. */
+.provider-card .entity-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius);
+}
+
+.provider-card .entity-icon svg {
+  width: 20px;
+  height: 20px;
 }
 
 /* The optional target name closes the configure step, apart from the endpoint fields. */
