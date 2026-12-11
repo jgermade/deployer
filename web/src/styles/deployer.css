@@ -4051,7 +4051,9 @@ dialog.modal-dialog.confirm-dialog {
    in the same soft-background scheme as the target icons. */
 .provider-card-icon.tone-github { background: #eef0f3; color: #1f2328; }
 .provider-card-icon.tone-gitlab { background: #fdeee9; color: #d93f1e; }
-.provider-card-icon.tone-webhook { background: #fbeef2; color: #c73a63; }
+.provider-card-icon.tone-webhook { background: #fbeef2; color: #4b4b4b; }
+.provider-card-icon.tone-webhook .hook-pink { stroke: #c73a63; }
+.provider-card-icon.tone-webhook .hook-grey { stroke: #4b4b4b; }
 .provider-card-icon.tone-manual { background: var(--accent-soft); color: var(--brand); }
 .provider-card-icon.tone-oci { background: #eaf1ff; color: #2f62d9; }
 .provider-card-icon.tone-https { background: #e8f5ec; color: #137333; }
