@@ -2926,6 +2926,150 @@ async fn spa_favicon_is_served_and_allowed_by_csp() {
 }
 
 #[tokio::test]
+async fn github_app_without_org_is_public_and_records_the_installed_account() {
+    use axum::extract::Path as AxumPath;
+    use axum::http::HeaderMap as AxumHeaders;
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use base64::Engine as _;
+
+    let der = include_bytes!("../../core/oidc/tests/fixtures/test-only-rsa-a.der");
+    let pem = format!(
+        "-----BEGIN RSA PRIVATE KEY-----\n{}\n-----END RSA PRIVATE KEY-----\n",
+        base64::engine::general_purpose::STANDARD.encode(der)
+    );
+
+    // Mock GitHub: the manifest conversion hands out a real test key, and only
+    // installation 777, asked with an App JWT, lives on the "acme-org" account.
+    let mock_gh = Router::new()
+        .route(
+            "/app-manifests/{code}/conversions",
+            post(move || {
+                let pem = pem.clone();
+                async move {
+                    Json(json!({
+                        "id": 77001,
+                        "slug": "deployer-public",
+                        "name": "Deployer (public)",
+                        "html_url": "https://github.com/apps/deployer-public",
+                        "pem": pem,
+                        "webhook_secret": "whsec_public",
+                        "owner": { "login": "octocat" }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/app/installations/{id}",
+            get(
+                |AxumPath(id): AxumPath<u64>, headers: AxumHeaders| async move {
+                    let bearer = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|v| v.starts_with("Bearer ey"));
+                    if id == 777 && bearer {
+                        (
+                            StatusCode::OK,
+                            Json(json!({ "id": 777, "account": { "login": "acme-org" } })),
+                        )
+                    } else {
+                        (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({ "message": "Not Found" })),
+                        )
+                    }
+                },
+            ),
+        );
+    let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock github");
+    let mock_addr = mock_listener.local_addr().expect("mock addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(mock_listener, mock_gh).await;
+    });
+    let mock_api_base = format!("http://{mock_addr}");
+
+    let h = start_admin(0).await;
+    let (owner_cookie, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
+
+    let manifest: Value = h
+        .http
+        .post(format!("{}/api/admin/integrations/github/manifest", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({ "org": "", "api_base": mock_api_base }))
+        .send()
+        .await
+        .expect("manifest post")
+        .json()
+        .await
+        .expect("manifest json");
+    let action_url = manifest["action_url"].as_str().expect("action_url");
+    assert!(
+        action_url.starts_with("https://github.com/settings/apps/new?state="),
+        "unexpected action_url: {action_url}"
+    );
+    let manifest_json: Value =
+        serde_json::from_str(manifest["manifest"].as_str().expect("manifest str"))
+            .expect("valid manifest json");
+    // Public, so GitHub's install page offers every account the operator can use.
+    assert_eq!(manifest_json["public"], true);
+    let state = manifest["state"].as_str().expect("state");
+
+    let cb = h
+        .http
+        .get(format!(
+            "{}/admin/github/callback?code=pubcode1&state={state}",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("callback");
+    assert_eq!(
+        cb.headers()
+            .get(reqwest::header::LOCATION)
+            .expect("location header"),
+        "https://github.com/apps/deployer-public/installations/new"
+    );
+
+    let inst = h
+        .http
+        .get(format!(
+            "{}/admin/github/install-callback?installation_id=777&setup_action=install",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("install callback");
+    assert_eq!(
+        inst.headers()
+            .get(reqwest::header::LOCATION)
+            .expect("location header"),
+        "/integrations/?github=connected"
+    );
+
+    let integ: Value = h
+        .http
+        .get(format!("{}/api/admin/integrations", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("get integrations")
+        .json()
+        .await
+        .expect("integrations json");
+    let apps = integ["github_apps"].as_array().expect("github_apps array");
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0]["installation_id"], 777);
+    assert_eq!(apps[0]["owner_login"], "octocat");
+    assert_eq!(apps[0]["account_login"], "acme-org");
+    assert_eq!(apps[0]["connected"], true);
+}
+
+#[tokio::test]
 async fn github_app_manifest_connect_install_and_disconnect_lifecycle() {
     use axum::extract::Path as AxumPath;
     use axum::routing::post;
@@ -2995,6 +3139,8 @@ async fn github_app_manifest_connect_install_and_disconnect_lifecycle() {
         manifest_json["default_events"],
         json!(["push", "release", "deployment"])
     );
+    // An App created inside an organization stays private to it.
+    assert_eq!(manifest_json["public"], false);
 
     // 2. Callback with invalid state is rejected safely.
     let bad_cb = h

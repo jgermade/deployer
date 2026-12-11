@@ -593,7 +593,7 @@
 
         <div class="entity-meta" :if="c.kind === 'github'">
           <div class="entity-title">
-            <strong>{{ c.ref.owner_login || c.ref.app_name || c.ref.app_slug || ("App #" + c.ref.app_id) }}</strong>
+            <strong>{{ c.ref.account_login || c.ref.owner_login || c.ref.app_name || c.ref.app_slug || ("App #" + c.ref.app_id) }}</strong>
             <span class="badge ok" :if="c.ref.connected">Connected</span>
             <span class="badge accent" :else>Pending install</span>
           </div>
@@ -701,7 +701,7 @@
         <div class="modal-head-sub">{{ wizStep === 1 ? "Choose a provider" : PROVIDERS[provider].desc }}</div>
       </div>
     </div>
-    <button type="button" class="icon-btn" aria-label="Close" @click="closeWizard">×</button>
+    <button type="button" class="icon-btn" aria-label="Close" @click="closeWizard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
   </div>
 
   <div class="modal-stepper" role="tablist" aria-label="Integration wizard steps">
@@ -746,13 +746,14 @@
             <button type="button" role="tab" class="tab-btn" :class.active="ghMethod === 'manual'" :aria-selected="ghMethod === 'manual' ? 'true' : 'false'" @click="ghMethod = 'manual'">Manual / Enterprise</button>
           </div>
           <div :if="ghMethod === 'oneclick'">
-            <label for="gh-org">GitHub organization</label>
-            <input id="gh-org" type="text" placeholder="Leave blank for your personal account" :value="ghOrg" @input="ghOrg = $event.target.value" />
             <ul class="wizard-notes">
-              <li>Creates a private GitHub App on your account or organization.</li>
+              <li>Creates a GitHub App on your account; GitHub then lists your account and the organizations you belong to, so you pick where to install it.</li>
               <li>Registers the <code>push</code>, <code>release</code> and <code>deployment</code> webhooks and stores the signing secret; nothing to copy by hand.</li>
-              <li>Repeat for each personal account or organization you need.</li>
+              <li>Repeat for each account or organization you need.</li>
             </ul>
+            <label for="gh-org">Own the App in an organization (optional)</label>
+            <input id="gh-org" type="text" placeholder="Leave blank to choose on GitHub" :value="ghOrg" @input="ghOrg = $event.target.value" />
+            <p class="field-hint">Only if the App itself must belong to an organization. It is then private to it and can only be installed there.</p>
           </div>
           <div :else>
             <div class="form-row">
@@ -921,7 +922,8 @@
       <div :elseif="wizStep === 3" class="wizard-review">
         <dl class="review-list" :if="provider === 'github' && ghMethod === 'oneclick'">
           <div><dt>Provider</dt><dd>GitHub · 1-click app</dd></div>
-          <div><dt>Account</dt><dd class="mono">{{ ghOrg.trim() || "Personal account" }}</dd></div>
+          <div :if="ghOrg.trim()"><dt>App owner</dt><dd class="mono">{{ ghOrg.trim() }} (private App)</dd></div>
+          <div :else><dt>Install on</dt><dd>Chosen on GitHub: your account or one of your organizations</dd></div>
         </dl>
         <dl class="review-list" :elseif="provider === 'github'">
           <div><dt>Provider</dt><dd>GitHub · manual app</dd></div>

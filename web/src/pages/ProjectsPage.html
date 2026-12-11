@@ -1326,7 +1326,7 @@
         <div class="modal-head-sub mono">{{ configFile || "config file" }} · read-only</div>
       </div>
     </div>
-    <button type="button" class="icon-btn" aria-label="Close" @click="closeYaml">×</button>
+    <button type="button" class="icon-btn" aria-label="Close" @click="closeYaml"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
   </div>
   <div class="modal-body">
     <pre class="code-block yaml" tabindex="0" aria-label="Project YAML"><code><span class="code-line" :each="line in yamlLines"><span :each="tok in line" :class="tok.c">{{ tok.t }}</span></span></code></pre>
@@ -1372,7 +1372,7 @@
           </div>
         </div>
       </div>
-      <button type="button" class="icon-btn" aria-label="Close" @click="closeModal">×</button>
+      <button type="button" class="icon-btn" aria-label="Close" @click="closeModal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
     </div>
 
     <div class="modal-stepper" role="tablist" aria-label="Deploy pipeline stages" :inert="addOpen">
@@ -1666,7 +1666,7 @@
               <div class="modal-head-sub">{{ TRIGGER_PROVIDERS[newTrigProvider].desc }}</div>
             </div>
           </div>
-          <button type="button" class="icon-btn sub-modal-close" aria-label="Close" @click="cancelAdd">×</button>
+          <button type="button" class="icon-btn sub-modal-close" aria-label="Close" @click="cancelAdd"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
         <div class="modal-body" @input="markDirty('triggers')" @change="markDirty('triggers')">
 
@@ -1966,7 +1966,7 @@
               <div class="modal-head-sub">Variables available from Stage 1: <code class="mono">{{ triggerVarsHint }}</code></div>
             </div>
           </div>
-          <button type="button" class="icon-btn sub-modal-close" aria-label="Close" @click="cancelAdd">×</button>
+          <button type="button" class="icon-btn sub-modal-close" aria-label="Close" @click="cancelAdd"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
         <div class="modal-body" @input="markDirty('fetches')" @change="markDirty('fetches')">
 
@@ -2033,7 +2033,7 @@
               <div class="modal-head-sub">Sandboxed, no shell. Path arguments support Stage 1 variables (<code class="mono">{{ triggerVarsHint }}</code>)</div>
             </div>
           </div>
-          <button type="button" class="icon-btn sub-modal-close" aria-label="Close" @click="cancelAdd">×</button>
+          <button type="button" class="icon-btn sub-modal-close" aria-label="Close" @click="cancelAdd"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
         <div class="modal-body" @input="markDirty('transforms')" @change="markDirty('transforms')">
 
@@ -2093,7 +2093,7 @@
               <div class="modal-head-sub">Map environments to digest-pinned targets</div>
             </div>
           </div>
-          <button type="button" class="icon-btn sub-modal-close" aria-label="Close" @click="cancelAdd">×</button>
+          <button type="button" class="icon-btn sub-modal-close" aria-label="Close" @click="cancelAdd"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
         <div class="modal-body" @input="markDirty('deliveries')" @change="markDirty('deliveries')">
 

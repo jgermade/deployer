@@ -1686,6 +1686,12 @@ button {
   flex-shrink: 0;
 }
 
+/* Glyphs are SVG so they sit in the optical centre (a "×" character does not). */
+.icon-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
 .icon-btn:hover {
   background: var(--surface-subtle);
   border-color: var(--border-control);
@@ -3601,6 +3607,7 @@ dialog.modal-dialog.confirm-dialog {
   align-items: center;
   gap: var(--space-1);
   padding: var(--space-2) var(--space-4);
+  background: var(--surface-subtle);
   border-bottom: 1px solid var(--border);
 }
 
@@ -3620,8 +3627,9 @@ dialog.modal-dialog.confirm-dialog {
   cursor: pointer;
 }
 
+/* The stepper strip is grey, so hover lifts to the page white. */
 .step-btn:hover {
-  background: var(--surface-subtle);
+  background: var(--surface);
   color: var(--fg);
 }
 
@@ -3637,6 +3645,10 @@ dialog.modal-dialog.confirm-dialog {
 
 .step-btn.active .step-label {
   display: inline;
+}
+
+.step-btn .step-num {
+  background: var(--surface);
 }
 
 .step-btn.active .step-num {
@@ -4320,6 +4332,12 @@ dialog.modal-dialog.wizard-dialog {
 .sub-modal .modal-head {
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4);
+  background: var(--surface-subtle);
+}
+
+/* On the grey header the GitHub tile, grey itself, needs the white of the page. */
+.sub-modal .modal-head-icon.trig-github {
+  background: var(--surface);
 }
 
 .sub-modal .modal-head-icon {

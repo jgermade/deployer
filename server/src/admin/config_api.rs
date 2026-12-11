@@ -32,7 +32,8 @@ use serde_json::json;
 use tokio::process::Command;
 
 use crate::github::{
-    exchange_app_manifest, is_valid_github_segment, list_installation_repos, list_repo_branches,
+    exchange_app_manifest, installation_account, is_valid_github_segment, list_installation_repos,
+    list_repo_branches,
 };
 use crate::gitlab::{
     GitLabAuth, exchange_oauth_code, fetch_gitlab_username, is_valid_gitlab_project_path,
@@ -754,12 +755,25 @@ struct StoredGithubIntegration {
     html_url: Option<String>,
     #[serde(default)]
     owner_login: Option<String>,
+    /// Account (user or organization) the App is installed on, as GitHub
+    /// reported it. Differs from `owner_login` for a public App installed on an
+    /// organization the owner chose on GitHub's install page.
+    #[serde(default)]
+    account_login: Option<String>,
 }
 
 impl StoredGithubIntegration {
     fn install_url(&self) -> Option<String> {
         let slug = self.app_slug.as_deref().filter(|s| !s.is_empty())?;
         Some(format!("https://github.com/apps/{slug}/installations/new"))
+    }
+
+    /// Account the installation's repositories belong to, best known first.
+    fn repo_account(&self) -> Option<&str> {
+        self.account_login
+            .as_deref()
+            .or(self.owner_login.as_deref())
+            .filter(|s| !s.is_empty())
     }
 
     fn effective_api_base(&self) -> &str {
@@ -805,6 +819,7 @@ fn github_integration_json(g: &StoredGithubIntegration) -> serde_json::Value {
         "app_name": g.app_name.as_deref().unwrap_or(""),
         "html_url": g.html_url.as_deref().unwrap_or(""),
         "owner_login": g.owner_login.as_deref().unwrap_or(""),
+        "account_login": g.account_login.as_deref().unwrap_or(""),
         "install_url": g.install_url().unwrap_or_default(),
         "connected": g.is_connected(),
         "has_private_key": g.private_key_pem.as_deref().is_some_and(|v| !v.is_empty()),
@@ -1082,6 +1097,7 @@ async fn integrations_github_post<B: Backends>(
         app_name: existing.as_ref().and_then(|e| e.app_name.clone()),
         html_url: existing.as_ref().and_then(|e| e.html_url.clone()),
         owner_login: existing.as_ref().and_then(|e| e.owner_login.clone()),
+        account_login: existing.as_ref().and_then(|e| e.account_login.clone()),
     };
 
     let audit_app_id = stored.app_id;
@@ -1211,7 +1227,11 @@ async fn integrations_github_manifest_post<B: Backends>(
         "redirect_url": format!("{public_url}/admin/github/callback"),
         "setup_url": format!("{public_url}/admin/github/install-callback"),
         "setup_on_update": true,
-        "public": false,
+        // Without an organization the App is created on the operator's account
+        // and made public, so GitHub's install page lists every account and
+        // organization they can install it on. Webhooks from installations
+        // elsewhere name repositories no project maps to, so policy denies them.
+        "public": org.is_empty(),
         "default_permissions": {
             "metadata": "read",
             "contents": "read",
@@ -1326,6 +1346,7 @@ async fn github_manifest_callback<B: Backends>(
         app_name: (!converted.name.is_empty()).then_some(converted.name.clone()),
         html_url: (!converted.html_url.is_empty()).then_some(converted.html_url.clone()),
         owner_login: converted.owner_login.clone(),
+        account_login: None,
     };
     let install_url = stored.install_url();
     let audit_app_id = stored.app_id;
@@ -1414,18 +1435,49 @@ async fn github_install_callback<B: Backends>(
         );
     }
 
-    // Attach installation_id to the most recently added pending app (installation_id == 0),
-    // or if already installed (e.g. "Manage repositories" update), keep the existing entry
-    // or update the last app.
-    let target_idx = list
-        .iter()
-        .rposition(|g| g.installation_id == 0)
-        .or_else(|| {
-            list.iter()
-                .position(|g| g.installation_id == q.installation_id)
-        })
-        .unwrap_or(list.len() - 1);
+    // Ask GitHub, with each App's own key, which App the installation belongs to
+    // and on which account it lives (the operator may have picked an
+    // organization on GitHub's install page). Pending Apps are asked first.
+    let mut order: Vec<usize> = (0..list.len()).collect();
+    order.sort_by_key(|&i| (list[i].installation_id != 0, std::cmp::Reverse(i)));
+    let mut verified: Option<(usize, String)> = None;
+    for i in order {
+        let g = &list[i];
+        let Some(pem) = g
+            .private_key_pem
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+        else {
+            continue;
+        };
+        match installation_account(g.app_id, q.installation_id, pem, g.effective_api_base()).await {
+            Ok(login) => {
+                verified = Some((i, login));
+                break;
+            }
+            Err(e) => {
+                tracing::debug!(app_id = g.app_id, error = %e, "installation lookup failed");
+            }
+        }
+    }
+
+    // Without an answer from GitHub, attach installation_id to the most recently
+    // added pending app (installation_id == 0), or if already installed (e.g.
+    // "Manage repositories" update), keep the existing entry or update the last app.
+    let target_idx = verified.as_ref().map(|(i, _)| *i).unwrap_or_else(|| {
+        list.iter()
+            .rposition(|g| g.installation_id == 0)
+            .or_else(|| {
+                list.iter()
+                    .position(|g| g.installation_id == q.installation_id)
+            })
+            .unwrap_or(list.len() - 1)
+    });
     list[target_idx].installation_id = q.installation_id;
+    let account_login = verified.map(|(_, login)| login);
+    if account_login.is_some() {
+        list[target_idx].account_login = account_login.clone();
+    }
     let updated_app_id = list[target_idx].app_id;
 
     let serialized = match serde_json::to_string(&list) {
@@ -1457,6 +1509,7 @@ async fn github_install_callback<B: Backends>(
         json!({
             "app_id": updated_app_id,
             "installation_id": q.installation_id,
+            "account": account_login,
             "setup_action": q.setup_action,
         }),
     )
@@ -1640,8 +1693,7 @@ async fn integrations_github_branches_get<B: Backends>(
 
     // Try matching owner_login first so we avoid extra API calls when multiple orgs are connected.
     connected_apps.sort_by_key(|g| {
-        !g.owner_login
-            .as_deref()
+        !g.repo_account()
             .is_some_and(|login| login.eq_ignore_ascii_case(&owner))
     });
 
