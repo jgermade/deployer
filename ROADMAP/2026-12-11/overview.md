@@ -44,6 +44,9 @@ an explicit **4-stage pipeline**:
   (`script-src 'self'; style-src 'self'`).
 - Every configuration mutation is recorded in the append-only `admin_audit_log`. This
   includes targets that are deleted automatically.
+- Managed secrets (Keys → Secrets) live in the SQLite store (file mode `0600`). Their
+  values are never returned by the API, shown in the UI, logged or audited; config only
+  holds references, resolved at runtime sync.
 
 ## Status (2026-12-11)
 
@@ -66,6 +69,16 @@ an explicit **4-stage pipeline**:
   - Targets belong to their deploy and are created and edited in step 4.
   - Targets no deploy uses are deleted, and shared targets are flagged.
   - The Targets page became Keys (SSH keypairs).
+- **Secrets (done, 2026-12-11)**:
+  - Keys → Secrets: named values stored server-side, write-only from the UI.
+  - Used as the bearer access token of an HTTPS fetch and as the signing secret of a
+    webhook target. A secret in use cannot be deleted.
+- **Passkey sign-in without email (done, 2026-12-11)**:
+  - Discoverable (resident) passkeys: the browser offers the saved passkeys and the
+    server finds the account from the credential.
+  - Older passkeys and security keys without resident credentials still work by typing
+    the email first.
+  - A corrupt stored passkey is skipped instead of blocking the account.
 - **Next**:
   - Webhook target options (headers, method, payload template). Pending user approval,
     because they change the config schema.
@@ -84,6 +97,8 @@ gantt
     4-stage pipeline, fetchers, runtime sync        :done, p4, 2026-12-05, 5d
     Admin UI redesign (DeployMatic)                 :done, p5, 2026-12-10, 2d
     Target ownership in deploys, Keys page          :done, p5b, 2026-12-11, 1d
+    Secrets in Keys (fetch token, webhook signing)  :done, p5c, 2026-12-11, 1d
+    Passkey sign-in without email                   :done, p5d, 2026-12-11, 1d
     section Next
     Webhook target options (needs approval)         :p6a, 2026-12-12, 2d
     Shared-target policy decision                   :p6b, 2026-12-12, 1d
