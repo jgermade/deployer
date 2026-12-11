@@ -3969,3 +3969,41 @@ async fn passkey_sign_in_without_email_reveals_no_account() {
         .expect("finish again");
     assert_eq!(again.status(), StatusCode::BAD_REQUEST);
 }
+
+/// A corrupt stored passkey does not break sign-in for the account: it is
+/// skipped, so an account with nothing else gets the usual 400, not a 500.
+#[tokio::test]
+async fn corrupt_stored_passkey_is_skipped_at_sign_in() {
+    let store = Store::open_in_memory().expect("store");
+    let smtp_json =
+        r#"{"host":"smtp.example.com","port":587,"from":"deployer@example.com","tls":"starttls"}"#;
+    store
+        .complete_initial_setup("ops@example.com", smtp_json, 1)
+        .expect("seed owner");
+    store
+        .insert_admin_passkey(
+            "ops@example.com",
+            "00000000-0000-0000-0000-000000000000",
+            "AAAA",
+            "broken",
+            r#"{"cred":{}}"#,
+            1,
+        )
+        .expect("seed corrupt passkey");
+    let h = start_admin_with_store(0, store).await;
+    let start = h
+        .http
+        .post(format!("{}/auth/passkey/start", h.base))
+        .json(&json!({ "email": "ops@example.com" }))
+        .send()
+        .await
+        .expect("start");
+    assert_eq!(start.status(), StatusCode::BAD_REQUEST);
+    let body: Value = start.json().await.expect("json");
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|m| m.contains("No passkey is registered")),
+        "{body}"
+    );
+}

@@ -1242,24 +1242,26 @@ async fn passkey_login_start<B: Backends>(
             return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
         }
     };
-    if stored.is_empty() {
+    // A corrupt row must not lock the account out of its other passkeys:
+    // skip it, log it, and let the owner delete it from the Admins page.
+    let passkeys: Vec<Passkey> = stored
+        .iter()
+        .filter_map(
+            |row| match serde_json::from_str::<Passkey>(&row.passkey_json) {
+                Ok(passkey) => Some(passkey),
+                Err(e) => {
+                    tracing::warn!(passkey_id = row.id, error = %e, "skipping corrupt stored passkey");
+                    None
+                }
+            },
+        )
+        .collect();
+    if passkeys.is_empty() {
         return json_error(
             StatusCode::BAD_REQUEST,
             "No passkey is registered for this account yet. Sign in with an email code first.",
         );
     }
-
-    let passkeys: Vec<Passkey> = match stored
-        .iter()
-        .map(|row| serde_json::from_str::<Passkey>(&row.passkey_json))
-        .collect()
-    {
-        Ok(list) => list,
-        Err(e) => {
-            tracing::error!(error = %e, "corrupt stored passkey");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
-        }
-    };
 
     let (options, auth_state) = match admin_state.webauthn.start_passkey_authentication(&passkeys) {
         Ok(pair) => pair,
@@ -1403,8 +1405,8 @@ async fn finish_discoverable<B: Backends>(
         return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
     };
     let passkey: Passkey = serde_json::from_str(&record.passkey_json).map_err(|e| {
-        tracing::error!(error = %e, "corrupt stored passkey");
-        json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+        tracing::warn!(passkey_id = record.id, error = %e, "rejecting corrupt stored passkey");
+        rejected()
     })?;
     // The `_v2` variant needs `Credential`, which webauthn-rs only exposes
     // behind a `danger-*` feature; this one checks the same single key.
