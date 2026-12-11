@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use deployer_config::SecretRef;
 use sha2::{Digest as _, Sha256};
 
 use crate::TriggerContext;
@@ -24,6 +25,10 @@ pub enum FetchSource {
         url_template: String,
         /// Optional expected `sha256:<64-hex>` (or bare 64-hex) digest.
         expected_sha256: Option<String>,
+        /// Optional stored secret sent as `Authorization: Bearer <value>`.
+        /// Only the configured origin gets it: the HTTP client drops the
+        /// header when a redirect leads to another host, port or scheme.
+        auth_token: Option<SecretRef>,
     },
     /// Download a GitHub Release asset (`<base>/<repo>/releases/download/<tag>/<asset>`).
     GitHubRelease {
@@ -82,6 +87,7 @@ pub fn resolve_fetch_target(
         FetchSource::Https {
             url_template,
             expected_sha256,
+            ..
         } => {
             let url = ctx.render_template(url_template, version);
             validate_fetch_url(&url)?;
@@ -141,11 +147,25 @@ pub async fn fetch_archive(
         } => Duration::from_secs((*asset_wait_secs).min(MAX_ASSET_WAIT_SECS)),
         FetchSource::Https { .. } => Duration::ZERO,
     };
+    let token = match source {
+        FetchSource::Https {
+            auth_token: Some(secret),
+            ..
+        } => Some(
+            secret
+                .resolve()
+                .map_err(|e| format!("fetch access token: {e}"))?,
+        ),
+        _ => None,
+    };
     let started = tokio::time::Instant::now();
     let mut delay = ASSET_RETRY_START;
     let mut res = loop {
-        let res = client
-            .get(&url)
+        let mut req = client.get(&url);
+        if let Some(token) = token {
+            req = req.bearer_auth(token);
+        }
+        let res = req
             .send()
             .await
             .map_err(|e| format!("fetch request to {url:?} failed: {e}"))?;

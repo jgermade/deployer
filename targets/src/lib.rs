@@ -302,12 +302,24 @@ impl<A: ArtifactSource, S: ObjectStore> TargetRunner for Runner<A, S> {
             Target::Webhook {
                 url,
                 secret_env,
+                signing_secret,
                 timeout_secs,
             } => {
                 let timeout = timeout_secs
                     .map(Duration::from_secs)
                     .unwrap_or(self.timeouts.webhook);
-                webhook::run(url, secret_env.as_deref(), job, timeout).await
+                let secret = match signing_secret {
+                    Some(stored) => webhook::Secret::Stored(
+                        stored
+                            .resolve()
+                            .map_err(|e| format!("webhook target {e}"))?,
+                    ),
+                    None => match secret_env.as_deref() {
+                        Some(var) => webhook::Secret::Env(var),
+                        None => webhook::Secret::None,
+                    },
+                };
+                webhook::run(url, secret, job, timeout).await
             }
             Target::Kubernetes {
                 namespace,

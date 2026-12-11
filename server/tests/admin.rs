@@ -3772,3 +3772,128 @@ async fn managed_targets_no_deploy_uses_are_deleted() {
     assert_eq!(r.status(), StatusCode::OK);
     assert!(names().is_empty(), "left: {:?}", names());
 }
+
+/// Keys → Secrets: values are write-only, references must exist, a secret in
+/// use cannot be deleted, and no value reaches the audit log.
+#[tokio::test]
+async fn managed_secrets_are_write_only_and_guarded_while_in_use() {
+    let h = start_admin(0).await;
+    let (cookie, csrf) = login_with_otp(&h, "ops@example.com").await;
+    let post = |path: &str, body: Value| {
+        h.http
+            .post(format!("{}{path}", h.base))
+            .header(reqwest::header::COOKIE, &cookie)
+            .header("x-csrf-token", &csrf)
+            .json(&body)
+            .send()
+    };
+    let get = |path: &str| {
+        h.http
+            .get(format!("{}{path}", h.base))
+            .header(reqwest::header::COOKIE, &cookie)
+            .send()
+    };
+    let value = "tok-very-secret-123";
+
+    // Line breaks could inject headers: refused.
+    let r = post(
+        "/api/admin/secrets",
+        json!({ "name": "artifact-token", "value": "a\r\nX-Evil: 1" }),
+    )
+    .await
+    .expect("bad value");
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = post(
+        "/api/admin/secrets",
+        json!({ "name": "artifact-token", "value": value }),
+    )
+    .await
+    .expect("create secret");
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let listed = get("/api/admin/secrets")
+        .await
+        .expect("list")
+        .text()
+        .await
+        .expect("text");
+    assert!(listed.contains("artifact-token"));
+    assert!(!listed.contains(value), "the value must never be listed");
+
+    // References to unknown secrets are refused.
+    let r = post(
+        "/api/admin/targets",
+        json!({ "name": "hook", "kind": "webhook", "config": { "url": "https://hooks.example.com/d", "secret_ref": "nope" } }),
+    )
+    .await
+    .expect("target");
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = post(
+        "/api/admin/targets",
+        json!({ "name": "hook", "kind": "webhook", "config": { "url": "https://hooks.example.com/d", "secret_ref": "artifact-token" } }),
+    )
+    .await
+    .expect("target");
+    assert_eq!(r.status(), StatusCode::OK);
+    let deploy = |secret: &str| {
+        json!({
+            "name": "site",
+            "config": {
+                "default_environment": "production",
+                "triggers": [{ "kind": "manual" }],
+                "fetches": [{ "source": "https", "url": "https://dl.example.com/site.tgz", "auth_secret": secret }],
+                "deliveries": [{ "environment": "production", "target": "hook" }],
+            }
+        })
+    };
+    let r = post("/api/admin/projects", deploy("nope"))
+        .await
+        .expect("deploy");
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = post("/api/admin/projects", deploy("artifact-token"))
+        .await
+        .expect("deploy");
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let listed: Value = get("/api/admin/secrets")
+        .await
+        .expect("list")
+        .json()
+        .await
+        .expect("json");
+    let used_by = listed["secrets"][0]["used_by"].as_array().expect("used_by");
+    assert_eq!(used_by.len(), 2, "{listed}");
+
+    // In use: deleting is refused.
+    let r = post("/api/admin/secrets/artifact-token/delete", json!({}))
+        .await
+        .expect("delete");
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+
+    // Replacing the value keeps the references; deleting the deploy (which
+    // also deletes its target) frees the secret.
+    let r = post(
+        "/api/admin/secrets",
+        json!({ "name": "artifact-token", "value": "tok-2" }),
+    )
+    .await
+    .expect("replace");
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = post("/api/admin/projects/site/delete", json!({}))
+        .await
+        .expect("delete deploy");
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = post("/api/admin/secrets/artifact-token/delete", json!({}))
+        .await
+        .expect("delete");
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let audit = get("/api/admin/audit")
+        .await
+        .expect("audit")
+        .text()
+        .await
+        .expect("text");
+    assert!(audit.contains("secret.upsert") && audit.contains("secret.delete"));
+    assert!(!audit.contains(value) && !audit.contains("tok-2"));
+}

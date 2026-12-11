@@ -21,9 +21,81 @@
 
   $: isOwner = store.user?.role === "owner";
 
+  // Secrets: names and usage only; a value is typed once and never shown.
+  let secrets = [];
+  let secretName = "";
+  let secretValue = "";
+  let secretReplacing = false;
+  let secretReveal = false;
+
   const load = async () => {
     try {
       sshKeys = (await apiGet("/api/admin/ssh-keys")).keys || [];
+    } catch (e) {
+      notify("err", e.message);
+    }
+    if (isOwner) {
+      try {
+        secrets = (await apiGet("/api/admin/secrets")).secrets || [];
+      } catch (e) {
+        notify("err", e.message);
+      }
+    }
+  };
+
+  const secretDialog = () => document.getElementById("secret-dialog");
+
+  const openSecret = (existing) => {
+    secretReplacing = Boolean(existing);
+    secretName = existing ? existing.name : "";
+    secretValue = "";
+    secretReveal = false;
+    const dlg = secretDialog();
+    if (dlg && !dlg.open) dlg.showModal();
+  };
+
+  const closeSecret = () => {
+    secretValue = "";
+    const dlg = secretDialog();
+    if (dlg && dlg.open) dlg.close();
+  };
+
+  const onSecretCancel = (ev) => {
+    ev.preventDefault();
+    closeSecret();
+  };
+
+  const onSecretClick = (ev) => {
+    if (ev.target === ev.currentTarget) {
+      const r = ev.currentTarget.getBoundingClientRect();
+      const inside = ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
+      if (!inside) closeSecret();
+    }
+  };
+
+  const onSecretDrag = (ev) => startSheetDrag(ev, () => closeSecret());
+
+  const saveSecret = async () => {
+    busy = true;
+    try {
+      // Pasted values often carry a trailing newline.
+      const res = await apiPost("/api/admin/secrets", { name: secretName.trim(), value: secretValue.trim() });
+      notify("ok", res.message || "Secret saved.");
+      closeSecret();
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      busy = false;
+    }
+  };
+
+  const deleteSecret = async (sec) => {
+    if (!(await confirmAction({ title: `Delete secret ${sec.name}?`, body: "Its value is deleted. Nothing uses it now.", confirmLabel: "Delete secret" }))) return;
+    try {
+      const res = await apiPost(`/api/admin/secrets/${encodeURIComponent(sec.name)}/delete`);
+      notify("ok", res.message || `Deleted ${sec.name}.`);
+      await load();
     } catch (e) {
       notify("err", e.message);
     }
@@ -105,7 +177,7 @@
     <div>
       <h1>Keys</h1>
       <p class="lede">
-        Dedicated ed25519 SSH keypairs for SSH targets. Targets themselves are set up in each deploy.
+        SSH keypairs for SSH targets, and secrets that deploys use: access tokens for fetches and signing secrets for webhooks.
       </p>
     </div>
   </header>
@@ -142,7 +214,113 @@
     </ul>
     <div class="empty-state" :else>No SSH keypairs yet. Private keys are generated on, and never leave, the DeployMatic host.</div>
   </div>
+
+  <div class="section-bar section-bar-action" :if="isOwner">
+    <div class="section-bar-title">
+      <h2>Secrets</h2>
+      <span class="muted">{{ secrets.length }} {{ secrets.length === 1 ? "secret" : "secrets" }}</span>
+    </div>
+    <button type="button" class="btn sm" @click="openSecret(null)">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      New secret
+    </button>
+  </div>
+  <div class="card" :if="isOwner">
+    <ul class="entity-list" :if="secrets.length > 0">
+      <li class="entity-item" :each="sec in secrets">
+        <EntityIcon :kind="'secret'" />
+        <div class="entity-meta">
+          <div class="entity-title">
+            <strong>{{ sec.name }}</strong>
+            <span class="badge muted" :if="sec.used_by.length === 0">Not used</span>
+          </div>
+          <div class="entity-sub">
+            <span :if="sec.used_by.length > 0">Used by {{ sec.used_by.join(", ") }} · </span>
+            <span :title="fmt.fmtTime(sec.updated_at)">updated {{ fmt.relTime(sec.updated_at) }} by {{ sec.updated_by }}</span>
+          </div>
+        </div>
+        <div class="row-actions">
+          <button type="button" class="btn secondary sm" @click="openSecret(sec)">Replace value</button>
+          <button
+            type="button"
+            class="btn danger sm"
+            :disabled="sec.used_by.length > 0"
+            :title="sec.used_by.length > 0 ? 'In use: remove it from those deploys first' : null"
+            @click="deleteSecret(sec)"
+          >Delete</button>
+        </div>
+      </li>
+    </ul>
+    <div class="empty-state" :else>No secrets yet. Values are stored on the DeployMatic host and are never shown again once saved.</div>
+  </div>
 </main>
+
+<!-- New secret / replace a secret's value -->
+<dialog
+  id="secret-dialog"
+  class="modal-dialog wizard-dialog"
+  aria-labelledby="secret-dialog-title"
+  @click="onSecretClick"
+  @cancel="onSecretCancel"
+>
+  <div class="sheet-grab" aria-hidden="true" @pointerdown="onSecretDrag"><span class="sheet-handle"></span></div>
+  <div class="modal-head" @pointerdown="onSecretDrag">
+    <div class="modal-head-title">
+      <EntityIcon :kind="'secret'" />
+      <div>
+        <h2 id="secret-dialog-title">{{ secretReplacing ? "Replace secret value" : "New secret" }}</h2>
+        <div class="modal-head-sub mono" :if="secretReplacing">{{ secretName }}</div>
+        <div class="modal-head-sub" :else>Write-only: the value is never shown again</div>
+      </div>
+    </div>
+    <button type="button" class="icon-btn" aria-label="Close" @click="closeSecret"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+  </div>
+  <form class="wizard-form" @submit.prevent="saveSecret">
+    <div class="modal-body">
+      <div :if="!secretReplacing">
+        <label for="sec-name">Name</label>
+        <input
+          id="sec-name"
+          type="text"
+          class="mono"
+          required
+          maxlength="48"
+          pattern="[a-z0-9][a-z0-9_\-]{0,47}"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="artifact-token"
+          :value="secretName"
+          @input="secretName = $event.target.value.toLowerCase()"
+        />
+        <p class="field-hint">Lowercase letters, digits, '-' or '_'. Deploys refer to the secret by this name.</p>
+      </div>
+      <label for="sec-value">{{ secretReplacing ? "New value" : "Value" }}</label>
+      <div class="secret-input">
+        <input
+          id="sec-value"
+          :type="secretReveal ? 'text' : 'password'"
+          class="mono"
+          required
+          maxlength="8192"
+          autocomplete="new-password"
+          spellcheck="false"
+          :value="secretValue"
+          @input="secretValue = $event.target.value"
+        />
+        <button type="button" class="btn ghost sm" :aria-pressed="secretReveal ? 'true' : 'false'" @click="secretReveal = !secretReveal">{{ secretReveal ? "Hide" : "Show" }}</button>
+      </div>
+      <p class="field-hint">Stored in the server database (readable only by the service). Single line, up to 8 KiB.</p>
+    </div>
+    <div class="modal-foot">
+      <div class="row-actions">
+        <button type="button" class="btn ghost" @click="closeSecret">Cancel</button>
+      </div>
+      <div class="row-actions">
+        <button type="submit" class="btn" :disabled="busy">{{ busy ? "Saving…" : (secretReplacing ? "Replace value" : "Save secret") }}</button>
+      </div>
+    </div>
+  </form>
+</dialog>
 
 <!-- New SSH keypair wizard: Name → Install -->
 <dialog

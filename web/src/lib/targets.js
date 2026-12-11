@@ -49,6 +49,7 @@ export const newTargetForm = (kind = "ssh") => ({
   helmSetImage: "image.repository",
   helmSetDigest: "image.digest",
   webhookUrl: "",
+  webhookSecret: "",
   scriptCommand: "/usr/local/bin/deploy",
 });
 
@@ -92,6 +93,7 @@ export const formFromTarget = (t) => {
     f.helmSetDigest = c.set_digest || "image.digest";
   } else if (t.kind === "webhook") {
     f.webhookUrl = c.url || "";
+    f.webhookSecret = c.secret_ref || "";
   } else {
     f.scriptCommand = words(c.command);
   }
@@ -135,7 +137,9 @@ export const buildConfig = (f) => {
         set_digest: f.helmSetDigest.trim(),
       };
     case "webhook":
-      return { url: f.webhookUrl.trim() };
+      return f.webhookSecret
+        ? { url: f.webhookUrl.trim(), secret_ref: f.webhookSecret }
+        : { url: f.webhookUrl.trim() };
     default:
       return { command: list(f.scriptCommand) };
   }

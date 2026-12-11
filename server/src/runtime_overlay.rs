@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use deployer_config::{
     AdminRole, AllowRule, Artifact, Config, CosignIdentity, Environment, GitHubAppConfig,
-    GitHubDeploymentRule, Name, Project, Target, VersionPattern,
+    GitHubDeploymentRule, Name, Project, SecretRef, SecretValue, Target, VersionPattern,
 };
 use deployer_store::{ManagedProjectRecord, ManagedTargetRecord, Store};
 use deployer_targets::{FetchSource, TransformStep};
@@ -41,10 +41,17 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
     let github_webhook_secrets = apply_github_overlay(&mut cfg, store);
     let gitlab_webhook_secrets = load_gitlab_webhook_secrets(store);
 
-    // 2. Managed targets lookup map (including optional SSH private key paths).
-    let (targets, target_ssh_keys) = load_managed_targets(store);
+    // 2. Stored secrets (Keys → Secrets), resolved here so values reach the
+    //    pipeline without going through the admin API.
+    let secrets = store.managed_secret_values().unwrap_or_else(|e| {
+        tracing::error!(error = %e, "cannot load managed secrets");
+        HashMap::new()
+    });
 
-    // 3. Managed projects overlay (4-stage JSON -> typed deployer_config::Project + transforms + fetches + SSH keys + GitLab triggers).
+    // 3. Managed targets lookup map (including optional SSH private key paths).
+    let (targets, target_ssh_keys) = load_managed_targets(store, &secrets);
+
+    // 4. Managed projects overlay (4-stage JSON -> typed deployer_config::Project + transforms + fetches + SSH keys + GitLab triggers).
     let mut transforms = HashMap::new();
     let mut ssh_identities = HashMap::new();
     let mut fetches = HashMap::new();
@@ -62,7 +69,7 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
                 if !steps.is_empty() {
                     transforms.insert(rec.name.clone(), steps);
                 }
-                if let Some(fetch_src) = extract_fetch_source(&val) {
+                if let Some(fetch_src) = extract_fetch_source(&val, &secrets) {
                     fetches.insert(rec.name.clone(), fetch_src);
                 }
                 let deliveries = extract_deliveries(&val);
@@ -100,7 +107,15 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
     }
 }
 
-fn extract_fetch_source(val: &Value) -> Option<FetchSource> {
+/// A reference to the stored secret `name`, with its value when it exists.
+fn secret_ref(name: &str, secrets: &HashMap<String, String>) -> SecretRef {
+    SecretRef {
+        name: name.to_owned(),
+        value: secrets.get(name).cloned().map(SecretValue::new),
+    }
+}
+
+fn extract_fetch_source(val: &Value, secrets: &HashMap<String, String>) -> Option<FetchSource> {
     let primary = val
         .get("fetches")
         .and_then(Value::as_array)
@@ -127,9 +142,16 @@ fn extract_fetch_source(val: &Value) -> Option<FetchSource> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())?
                 .to_owned();
+            let auth_token = primary
+                .get("auth_secret")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|name| secret_ref(name, secrets));
             Some(FetchSource::Https {
                 url_template,
                 expected_sha256,
+                auth_token,
             })
         }
         "github_release" => {
@@ -315,14 +337,17 @@ fn apply_github_overlay(cfg: &mut Config, store: &Store) -> Vec<Vec<u8>> {
     secrets
 }
 
-fn load_managed_targets(store: &Store) -> (HashMap<String, Target>, HashMap<String, PathBuf>) {
+fn load_managed_targets(
+    store: &Store,
+    secrets: &HashMap<String, String>,
+) -> (HashMap<String, Target>, HashMap<String, PathBuf>) {
     let mut map = HashMap::new();
     let mut ssh_keys = HashMap::new();
     let Ok(records) = store.list_managed_targets() else {
         return (map, ssh_keys);
     };
     for rec in records {
-        if let Some(target) = convert_managed_target(&rec) {
+        if let Some(target) = convert_managed_target(&rec, secrets) {
             if rec.kind == "ssh"
                 && let Some(ref key_name) = rec.ssh_key_name
                 && let Ok(Some(key_rec)) = store.get_ssh_key(key_name)
@@ -338,10 +363,19 @@ fn load_managed_targets(store: &Store) -> (HashMap<String, Target>, HashMap<Stri
     (map, ssh_keys)
 }
 
-fn convert_managed_target(rec: &ManagedTargetRecord) -> Option<Target> {
+fn convert_managed_target(
+    rec: &ManagedTargetRecord,
+    secrets: &HashMap<String, String>,
+) -> Option<Target> {
     let mut val: Value = serde_json::from_str(&rec.config_json).ok()?;
     let obj = val.as_object_mut()?;
     obj.insert("type".to_owned(), Value::String(rec.kind.clone()));
+    // A stored signing secret is not part of the YAML schema: taken out here
+    // and set on the parsed target below.
+    let signing_secret = obj
+        .remove("secret_ref")
+        .and_then(|v| v.as_str().map(str::trim).map(str::to_owned))
+        .filter(|s| !s.is_empty());
 
     // Normalize string command into argv array if the UI saved a whitespace-split string.
     if matches!(rec.kind.as_str(), "ssh" | "script")
@@ -358,7 +392,19 @@ fn convert_managed_target(rec: &ManagedTargetRecord) -> Option<Target> {
     }
 
     match serde_json::from_value::<Target>(val) {
-        Ok(target) => Some(target),
+        Ok(mut target) => {
+            if let (
+                Target::Webhook {
+                    signing_secret: slot,
+                    ..
+                },
+                Some(name),
+            ) = (&mut target, signing_secret)
+            {
+                *slot = Some(secret_ref(&name, secrets));
+            }
+            Some(target)
+        }
         Err(e) => {
             tracing::warn!(
                 target = %rec.name,
@@ -927,7 +973,7 @@ projects:
             f.as_object_mut()
                 .expect("object")
                 .extend(extra.as_object().expect("object").clone());
-            match extract_fetch_source(&json!({ "fetches": [f] })) {
+            match extract_fetch_source(&json!({ "fetches": [f] }), &HashMap::new()) {
                 Some(FetchSource::GitHubRelease {
                     asset_wait_secs, ..
                 }) => asset_wait_secs,
@@ -941,5 +987,59 @@ projects:
             deployer_targets::fetch::MAX_ASSET_WAIT_SECS
         );
         assert_eq!(fetch(json!({ "asset_wait_secs": "10" })), 0);
+    }
+
+    #[test]
+    fn stored_secrets_resolve_for_https_fetch_and_webhook_targets() {
+        let secrets = HashMap::from([("artifact-token".to_owned(), "tok-123".to_owned())]);
+        let token = |name: &str| {
+            let val = json!({ "fetches": [{ "source": "https", "url": "https://dl.example.com/a.tgz", "auth_secret": name }] });
+            match extract_fetch_source(&val, &secrets) {
+                Some(FetchSource::Https { auth_token, .. }) => auth_token,
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        let found = token("artifact-token").expect("reference");
+        assert_eq!(found.resolve(), Ok("tok-123"));
+        // A reference to a secret that is gone stays, so the deploy fails
+        // instead of downloading without credentials.
+        let gone = token("deleted").expect("reference");
+        assert!(
+            gone.resolve()
+                .expect_err("secret is gone")
+                .contains("does not exist")
+        );
+        assert!(token("").is_none());
+
+        let hook = |config: Value| {
+            convert_managed_target(
+                &ManagedTargetRecord {
+                    name: "hook".into(),
+                    kind: "webhook".into(),
+                    config_json: config.to_string(),
+                    ssh_key_name: None,
+                    updated_at: 0,
+                    updated_by: "t".into(),
+                },
+                &HashMap::from([("hook-key".to_owned(), "k".to_owned())]),
+            )
+        };
+        match hook(json!({ "url": "https://hooks.example.com/d", "secret_ref": "hook-key" })) {
+            Some(Target::Webhook {
+                signing_secret: Some(s),
+                secret_env: None,
+                ..
+            }) => {
+                assert_eq!(s.resolve(), Ok("k"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        match hook(json!({ "url": "https://hooks.example.com/d" })) {
+            Some(Target::Webhook {
+                signing_secret: None,
+                ..
+            }) => {}
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }

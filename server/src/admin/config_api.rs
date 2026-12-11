@@ -68,6 +68,14 @@ pub(super) fn router<B: Backends>() -> Router<Arc<App<B>>> {
             "/api/admin/targets/{name}/delete",
             post(targets_delete::<B>),
         )
+        .route(
+            "/api/admin/secrets",
+            get(secrets_list::<B>).post(secrets_upsert::<B>),
+        )
+        .route(
+            "/api/admin/secrets/{name}/delete",
+            post(secrets_delete::<B>),
+        )
         .route("/api/admin/integrations", get(integrations_get::<B>))
         .route(
             "/api/admin/integrations/github",
@@ -661,6 +669,16 @@ async fn targets_upsert<B: Backends>(
                 return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
             }
         }
+    }
+    let secret_ref = body.config.get("secret_ref").and_then(|v| v.as_str());
+    if secret_ref.is_some() && kind != "webhook" {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "secret_ref is only valid for webhook targets.",
+        );
+    }
+    if let Err(resp) = require_secrets(&app, secret_ref.into_iter().map(str::to_owned)).await {
+        return resp;
     }
 
     let config_json = body.config.to_string();
@@ -2973,6 +2991,9 @@ async fn projects_upsert<B: Backends>(
     if let Err(msg) = validate_project_config(&body.config) {
         return json_error(StatusCode::BAD_REQUEST, &msg);
     }
+    if let Err(resp) = require_secrets(&app, fetch_secrets(&body.config)).await {
+        return resp;
+    }
 
     let rec = ManagedProjectRecord {
         name: name.clone(),
@@ -3084,6 +3105,271 @@ async fn projects_delete<B: Backends>(
         Ok(None) => json_error(StatusCode::NOT_FOUND, "Project not found."),
         Err(e) => {
             tracing::error!(error = %e, "cannot delete project");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.")
+        }
+    }
+}
+
+// --- Managed secrets (Keys → Secrets) ----------------------------------------
+
+/// Upper bound for a stored secret value.
+const MAX_SECRET_BYTES: usize = 8 * 1024;
+
+#[derive(Deserialize)]
+struct UpsertSecretBody {
+    name: String,
+    value: String,
+}
+
+/// Secrets a deploy config's fetches reference (`auth_secret`).
+fn fetch_secrets(config: &serde_json::Value) -> Vec<String> {
+    config
+        .get("fetches")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f.get("auth_secret").and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Fails with a 400 response naming the first secret that does not exist.
+async fn require_secrets<B: Backends>(
+    app: &Arc<App<B>>,
+    names: impl IntoIterator<Item = String>,
+) -> Result<(), Response> {
+    let names: Vec<String> = names.into_iter().collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    let known = app
+        .with_store(|s| s.list_managed_secrets())
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "cannot list managed secrets");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.")
+        })?;
+    match names.iter().find(|n| !known.iter().any(|k| &k.name == *n)) {
+        Some(missing) => Err(json_error(
+            StatusCode::BAD_REQUEST,
+            &format!("Secret '{missing}' does not exist."),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Where each secret is used: `secret name -> ["deploy web-app (fetch)", ...]`.
+fn secret_usage(
+    projects: &[ManagedProjectRecord],
+    targets: &[ManagedTargetRecord],
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut usage: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for p in projects {
+        if let Ok(cfg) = serde_json::from_str::<serde_json::Value>(&p.config_json) {
+            for name in fetch_secrets(&cfg) {
+                usage
+                    .entry(name)
+                    .or_default()
+                    .push(format!("{} (fetch)", p.name));
+            }
+        }
+    }
+    for t in targets {
+        if let Ok(cfg) = serde_json::from_str::<serde_json::Value>(&t.config_json)
+            && let Some(name) = cfg
+                .get("secret_ref")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            usage
+                .entry(name.to_owned())
+                .or_default()
+                .push(format!("{} (target)", t.name));
+        }
+    }
+    usage
+}
+
+async fn secrets_list<B: Backends>(State(app): State<Arc<App<B>>>, headers: HeaderMap) -> Response {
+    if is_setup_mode(&app) {
+        return json_error(StatusCode::CONFLICT, "setup required");
+    }
+    match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(_) => {}
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "owner role required"),
+    }
+    let listed = app
+        .with_store(|s| {
+            Ok((
+                s.list_managed_secrets()?,
+                s.list_managed_projects()?,
+                s.list_managed_targets()?,
+            ))
+        })
+        .await;
+    match listed {
+        Ok((secrets, projects, targets)) => {
+            let usage = secret_usage(&projects, &targets);
+            // Values never leave the server: names and metadata only.
+            let items: Vec<serde_json::Value> = secrets
+                .into_iter()
+                .map(|m| {
+                    json!({
+                        "name": m.name,
+                        "updated_at": m.updated_at,
+                        "updated_by": m.updated_by,
+                        "used_by": usage.get(&m.name).cloned().unwrap_or_default(),
+                    })
+                })
+                .collect();
+            json_ok(json!({ "secrets": items }))
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "cannot list managed secrets");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.")
+        }
+    }
+}
+
+async fn secrets_upsert<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Json(body): Json<UpsertSecretBody>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "owner role required"),
+    };
+    if !check_csrf_header(&headers, &auth.session.csrf_token) {
+        return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
+    }
+    let name = body.name.trim().to_ascii_lowercase();
+    if !is_valid_slug(&name) {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Secret name must be 1–48 lowercase letters, digits, '-' or '_'.",
+        );
+    }
+    let value = body.value;
+    if value.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "The secret value is empty.");
+    }
+    if value.len() > MAX_SECRET_BYTES {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "The secret value is longer than 8 KiB.",
+        );
+    }
+    // Values end up in HTTP headers: no control characters (CR/LF would let a
+    // value inject extra headers).
+    if value.chars().any(char::is_control) {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "The secret value must not contain line breaks or other control characters.",
+        );
+    }
+
+    let actor = auth.session.email.clone();
+    let stored_name = name.clone();
+    let replaced = app
+        .with_store(move |s| {
+            let existed = s
+                .list_managed_secrets()?
+                .iter()
+                .any(|m| m.name == stored_name);
+            s.upsert_managed_secret(&stored_name, &value, db_time(now()), &actor)?;
+            Ok(existed)
+        })
+        .await;
+    let replaced = match replaced {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot save managed secret");
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+        }
+    };
+
+    record_audit_event(
+        &app,
+        &auth.session.email,
+        auth.role.as_str(),
+        "secret.upsert",
+        "secret",
+        &name,
+        json!({ "replaced": replaced }),
+    )
+    .await;
+    app.sync_managed_overlay().await;
+
+    json_ok(json!({
+        "ok": true,
+        "message": if replaced {
+            format!("Replaced the value of secret '{name}'.")
+        } else {
+            format!("Saved secret '{name}'.")
+        },
+    }))
+}
+
+async fn secrets_delete<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    AxumPath(name): AxumPath<String>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "owner role required"),
+    };
+    if !check_csrf_header(&headers, &auth.session.csrf_token) {
+        return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
+    }
+
+    // Checked and deleted in one store call: nothing can start using the
+    // secret in between.
+    let lookup = name.clone();
+    let outcome = app
+        .with_store(move |s| {
+            let usage = secret_usage(&s.list_managed_projects()?, &s.list_managed_targets()?);
+            if let Some(users) = usage.get(&lookup) {
+                return Ok(Err(users.clone()));
+            }
+            Ok(Ok(s.delete_managed_secret(&lookup)?))
+        })
+        .await;
+    match outcome {
+        Ok(Ok(true)) => {
+            record_audit_event(
+                &app,
+                &auth.session.email,
+                auth.role.as_str(),
+                "secret.delete",
+                "secret",
+                &name,
+                json!({}),
+            )
+            .await;
+            app.sync_managed_overlay().await;
+            json_ok(json!({ "ok": true, "message": format!("Deleted secret '{name}'.") }))
+        }
+        Ok(Ok(false)) => json_error(StatusCode::NOT_FOUND, "Secret not found."),
+        Ok(Err(users)) => json_error(
+            StatusCode::CONFLICT,
+            &format!("Secret '{name}' is in use by {}.", users.join(", ")),
+        ),
+        Err(e) => {
+            tracing::error!(error = %e, "cannot delete secret");
             json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.")
         }
     }

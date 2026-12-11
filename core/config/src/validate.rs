@@ -705,6 +705,7 @@ fn check_target(errors: &mut Errors, path: &str, target: &Target) {
             url,
             secret_env,
             timeout_secs,
+            ..
         } => {
             if !is_valid_notification_url(url) {
                 errors.push(

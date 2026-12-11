@@ -430,6 +430,45 @@ impl S3Acl {
     }
 }
 
+/// A secret value. `Debug` never prints it, so it cannot leak into logs.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretValue(String);
+
+impl SecretValue {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretValue(<redacted>)")
+    }
+}
+
+/// A reference to a stored secret by name, with the value the server found
+/// for it (`None` when the secret no longer exists: using it must fail).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretRef {
+    pub name: String,
+    pub value: Option<SecretValue>,
+}
+
+impl SecretRef {
+    /// The value, or an error naming the missing secret.
+    pub fn resolve(&self) -> Result<&str, String> {
+        match &self.value {
+            Some(v) if !v.expose().is_empty() => Ok(v.expose()),
+            Some(_) => Err(format!("secret {:?} is empty", self.name)),
+            None => Err(format!("secret {:?} does not exist", self.name)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Target {
@@ -485,6 +524,11 @@ pub enum Target {
         /// (sent in `X-Deployer-Signature: sha256=<hex>`).
         #[serde(default)]
         secret_env: Option<String>,
+        /// Signing secret stored in the admin UI (Keys → Secrets), resolved by
+        /// the server for UI-managed targets. Never read from YAML; when set it
+        /// takes the place of `secret_env`.
+        #[serde(skip)]
+        signing_secret: Option<SecretRef>,
         /// Optional request timeout in seconds (defaults to 60, max 3600).
         #[serde(default)]
         timeout_secs: Option<u64>,

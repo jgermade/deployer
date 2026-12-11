@@ -10,7 +10,7 @@ use deployer_config::AdminRole;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE deploys (
@@ -105,6 +105,17 @@ const SCHEMA_V5: &str = "
 ALTER TABLE admin_passkeys ADD COLUMN aaguid TEXT;
 ALTER TABLE admin_passkeys ADD COLUMN created_device TEXT;
 ALTER TABLE admin_passkeys ADD COLUMN last_used_device TEXT;
+";
+
+/// Named secrets that UI-managed deploys reference (fetch tokens, webhook
+/// signing secrets). Values never leave the server through the admin API.
+const SCHEMA_V6: &str = "
+CREATE TABLE managed_secrets (
+    name        TEXT    PRIMARY KEY,
+    value       TEXT    NOT NULL,
+    updated_at  INTEGER NOT NULL,
+    updated_by  TEXT    NOT NULL
+);
 ";
 
 const SCHEMA_V4: &str = "
@@ -433,30 +444,35 @@ impl Store {
         match version {
             0 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} \
+                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             1 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} \
+                    "BEGIN; {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             2 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} \
+                    "BEGIN; {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             3 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V4} {SCHEMA_V5} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             4 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V5} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V5} {SCHEMA_V6} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                ))?;
+            }
+            5 => {
+                conn.execute_batch(&format!(
+                    "BEGIN; {SCHEMA_V6} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             SCHEMA_VERSION => {}
@@ -1381,6 +1397,65 @@ impl Store {
         Ok(n > 0)
     }
 
+    // --- Managed secrets ---------------------------------------------------
+
+    pub fn upsert_managed_secret(
+        &self,
+        name: &str,
+        value: &str,
+        updated_at: i64,
+        updated_by: &str,
+    ) -> Result<(), StoreError> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO managed_secrets (name, value, updated_at, updated_by)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![name, value, updated_at, updated_by],
+        )?;
+        Ok(())
+    }
+
+    /// Secret names and metadata, without their values.
+    pub fn list_managed_secrets(&self) -> Result<Vec<ManagedSecretMeta>, StoreError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT name, updated_at, updated_by FROM managed_secrets ORDER BY name ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ManagedSecretMeta {
+                name: r.get(0)?,
+                updated_at: r.get(1)?,
+                updated_by: r.get(2)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Every secret value by name, for resolving references at deploy time.
+    pub fn managed_secret_values(
+        &self,
+    ) -> Result<std::collections::HashMap<String, String>, StoreError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT name, value FROM managed_secrets")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (name, value) = row?;
+            out.insert(name, value);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_managed_secret(&self, name: &str) -> Result<bool, StoreError> {
+        let n = self
+            .conn()
+            .execute("DELETE FROM managed_secrets WHERE name = ?1", params![name])?;
+        Ok(n > 0)
+    }
+
     // --- Managed projects & triggers ---------------------------------------
 
     pub fn upsert_managed_project(&self, project: &ManagedProjectRecord) -> Result<(), StoreError> {
@@ -1487,6 +1562,14 @@ pub struct ManagedTargetRecord {
     pub kind: String,
     pub config_json: String,
     pub ssh_key_name: Option<String>,
+    pub updated_at: i64,
+    pub updated_by: String,
+}
+
+/// A managed secret's name and metadata; the value is never part of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ManagedSecretMeta {
+    pub name: String,
     pub updated_at: i64,
     pub updated_by: String,
 }

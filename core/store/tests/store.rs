@@ -683,7 +683,8 @@ fn schema_v4_database_gains_passkey_detail_columns() {
     {
         let conn = rusqlite::Connection::open(&path).expect("raw open");
         conn.execute_batch(
-            "ALTER TABLE admin_passkeys DROP COLUMN aaguid;
+            "DROP TABLE managed_secrets;
+             ALTER TABLE admin_passkeys DROP COLUMN aaguid;
              ALTER TABLE admin_passkeys DROP COLUMN created_device;
              ALTER TABLE admin_passkeys DROP COLUMN last_used_device;
              INSERT INTO admin_passkeys (email, user_uuid, credential_id, name, passkey_json, created_at)
@@ -702,6 +703,60 @@ fn schema_v4_database_gains_passkey_detail_columns() {
     store
         .set_admin_passkey_details(list[0].id, None, Some("Firefox on Linux"))
         .expect("details after migration");
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// v5 databases gain the `managed_secrets` table; secret values are only
+/// reachable through `managed_secret_values`.
+#[test]
+fn v5_database_migrates_and_stores_secrets() {
+    let dir = std::env::temp_dir().join(format!(
+        "deployer-store-v5-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("deployer.db");
+    drop(Store::open(&path).expect("create"));
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw open");
+        conn.execute_batch("DROP TABLE managed_secrets; PRAGMA user_version = 5;")
+            .expect("downgrade");
+    }
+
+    let store = Store::open(&path).expect("migrate");
+    store
+        .upsert_managed_secret("artifact-token", "v1", 10, "ops@example.com")
+        .expect("insert");
+    store
+        .upsert_managed_secret("artifact-token", "v2", 20, "ops@example.com")
+        .expect("replace");
+    let meta = store.list_managed_secrets().expect("list");
+    assert_eq!(meta.len(), 1);
+    assert_eq!(meta[0].name, "artifact-token");
+    assert_eq!(meta[0].updated_at, 20);
+    assert_eq!(
+        store
+            .managed_secret_values()
+            .expect("values")
+            .get("artifact-token")
+            .map(String::as_str),
+        Some("v2")
+    );
+    assert!(
+        store
+            .delete_managed_secret("artifact-token")
+            .expect("delete")
+    );
+    assert!(
+        !store
+            .delete_managed_secret("artifact-token")
+            .expect("delete again")
+    );
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }

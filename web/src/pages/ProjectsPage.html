@@ -115,6 +115,8 @@
   // GitHub Release only: minutes a missing asset (HTTP 404) is retried.
   let newFetchAssetWait = "";
   let newFetchRef = "";
+  // HTTPS only: stored secret sent as a bearer token.
+  let newFetchAuthSecret = "";
   let newFetchPattern = "^v\\d+\\.\\d+\\.\\d+$";
   let newFetchCosignId = "";
   let newFetchCosignIssuer = "https://token.actions.githubusercontent.com";
@@ -206,6 +208,15 @@
   let tEditing = false;
   let editDelivIdx = -1;
   let sshKeys = [];
+  // Keys → Secrets (names only), for the fetch token and webhook signing.
+  let secrets = [];
+  const loadSecrets = async () => {
+    try {
+      secrets = (await apiGet("/api/admin/secrets")).secrets || [];
+    } catch {
+      secrets = [];
+    }
+  };
 
   // Targets other deploys deliver to (the one being edited excluded).
   const targetsUsedElsewhere = () => {
@@ -765,6 +776,7 @@
 
     newFetchSource = "oci";
     newFetchAssetWait = "";
+    newFetchAuthSecret = "";
     newFetchRef = "";
     newFetchPattern = "^v\\d+\\.\\d+\\.\\d+$";
     newFetchCosignId = "";
@@ -791,6 +803,7 @@
     const dlg = getDialog();
     if (dlg && !dlg.open) dlg.showModal();
     ensureGithubRepos();
+    if (isOwner) loadSecrets();
   };
 
   const openNewModal = () => {
@@ -1352,6 +1365,7 @@
       {
         source: newFetchSource,
         image: newFetchRef.trim(),
+        ...(newFetchSource === "https" && newFetchAuthSecret ? { auth_secret: newFetchAuthSecret } : {}),
         ...(newFetchSource === "github_release" && Number(newFetchAssetWait) > 0
           ? { asset_wait_secs: Math.min(30, Math.round(Number(newFetchAssetWait))) * 60 }
           : {}),
@@ -1383,7 +1397,8 @@
     const ref = f.image || f.url || "—";
     const pat = f.version_pattern ? ` · ${f.version_pattern}` : "";
     const wait = f.asset_wait_secs ? ` · waits ${Math.round(f.asset_wait_secs / 60)} min for the asset` : "";
-    return `${ref}${pat}${wait}`;
+    const token = f.auth_secret ? ` · token ${f.auth_secret}` : "";
+    return `${ref}${pat}${wait}${token}`;
   };
 
   // --- Stage 03: Transforms --------------------------------------------------
@@ -2612,6 +2627,18 @@
           </div>
         </div>
 
+        <div class="form-row" :if="newFetchSource === 'https'">
+          <div>
+            <label for="ft-auth">Access token</label>
+            <select id="ft-auth" class="cselect" :value="newFetchAuthSecret" @change="newFetchAuthSecret = $event.target.value">
+              <button type="button"><selectedcontent></selectedcontent></button>
+              <option value="">None (public URL)</option>
+              <option :each="s in secrets" :value="s.name">{{ s.name }}</option>
+            </select>
+            <p class="field-hint">Sent as <code>Authorization: Bearer …</code> to this URL's host only, never to a host it redirects to. Secrets are added in Keys.</p>
+          </div>
+        </div>
+
         <div class="form-row" :if="newFetchSource === 'github_release'">
           <div>
             <label for="ft-wait">Wait for the asset (minutes, optional)</label>
@@ -2773,7 +2800,7 @@
               </div>
         </div>
         <div class="adhoc-target" :if="newTargetMode">
-          <TargetFields :form="tForm" :targets="knownTargets()" :ssh-keys="sshKeys" :editing="tEditing" />
+          <TargetFields :form="tForm" :targets="knownTargets()" :ssh-keys="sshKeys" :secrets="secrets" :editing="tEditing" />
         </div>
         </div>
         <div class="modal-foot">

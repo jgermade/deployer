@@ -4848,6 +4848,22 @@ c79-entity-icon {
 .entity-icon.kubernetes { background: #eaf1ff; color: #326ce5; }
 .entity-icon.helm { background: #e6f4f8; color: #0f6c8e; }
 .entity-icon.key { background: #fdf6e3; color: #a16207; }
+.entity-icon.secret { background: #eef2ff; color: #4338ca; }
+
+/* Secret value with a show/hide toggle beside it. */
+.secret-input {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  /* The input's own bottom margin, which .field-hint tucks under. */
+  margin-bottom: var(--space-4);
+}
+
+.secret-input input {
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 0;
+}
 /* Webhook: the usual webhook mark colours, pink hook with two grey ones. */
 .entity-icon.webhook { background: #fbeef2; color: #4b4b4b; }
 .entity-icon.webhook .hook-pink { stroke: #c73a63; }

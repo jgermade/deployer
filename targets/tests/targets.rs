@@ -378,6 +378,7 @@ async fn webhook_target_posts_digest_payload_and_handles_errors() {
     let ok_target = Target::Webhook {
         url: format!("http://{addr}/ok"),
         secret_env: None,
+        signing_secret: None,
         timeout_secs: Some(5),
     };
     runner(Tools::default())
@@ -401,6 +402,7 @@ async fn webhook_target_posts_digest_payload_and_handles_errors() {
     let fail_target = Target::Webhook {
         url: format!("http://{addr}/fail"),
         secret_env: None,
+        signing_secret: None,
         timeout_secs: Some(5),
     };
     let err = runner(Tools::default())
@@ -414,6 +416,7 @@ async fn webhook_target_posts_digest_payload_and_handles_errors() {
     let missing_secret = Target::Webhook {
         url: format!("http://{addr}/ok"),
         secret_env: Some("DEPLOYER_TEST_UNSET_WEBHOOK_SECRET_9999".into()),
+        signing_secret: None,
         timeout_secs: Some(5),
     };
     let err = runner(Tools::default())
@@ -421,6 +424,24 @@ async fn webhook_target_posts_digest_payload_and_handles_errors() {
         .await
         .expect_err("must fail when secret_env missing");
     assert!(err.contains("is not set"), "{err}");
+
+    // A stored secret that no longer exists fails before sending anything.
+    let gone = Target::Webhook {
+        url: format!("http://{addr}/ok"),
+        secret_env: None,
+        signing_secret: Some(deployer_config::SecretRef {
+            name: "hook-key".into(),
+            value: None,
+        }),
+        timeout_secs: Some(5),
+    };
+    let sent_before = received.lock().expect("lock").len();
+    let err = runner(Tools::default())
+        .run(&gone, &job())
+        .await
+        .expect_err("must fail when the stored secret is gone");
+    assert!(err.contains("\"hook-key\" does not exist"), "{err}");
+    assert_eq!(received.lock().expect("lock").len(), sent_before);
 
     // Verify RFC 4231 HMAC-SHA256 test vector.
     assert_eq!(
@@ -549,4 +570,60 @@ async fn helm_without_binary_fails() {
         .await
         .expect_err("no helm");
     assert!(err.contains("helm not found"), "{err}");
+}
+
+/// A stored signing secret signs the body like `secret_env` does, and never
+/// shows up in `Debug` output.
+#[tokio::test]
+async fn webhook_signs_with_a_stored_secret() {
+    use axum::Router;
+    use axum::body::Bytes;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::post;
+    use std::sync::{Arc, Mutex};
+
+    // (signature header, body) of each request.
+    type Seen = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+    let seen: Seen = Arc::default();
+    let captured = Arc::clone(&seen);
+    let app = Router::new().route(
+        "/hook",
+        post(move |headers: HeaderMap, body: Bytes| {
+            let captured = Arc::clone(&captured);
+            async move {
+                let sig = headers
+                    .get("x-deployer-signature")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned();
+                captured.lock().expect("lock").push((sig, body.to_vec()));
+                StatusCode::NO_CONTENT
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let target = Target::Webhook {
+        url: format!("http://{addr}/hook"),
+        secret_env: None,
+        signing_secret: Some(deployer_config::SecretRef {
+            name: "hook-key".into(),
+            value: Some(deployer_config::SecretValue::new("s3cr3t-value")),
+        }),
+        timeout_secs: Some(5),
+    };
+    assert!(!format!("{target:?}").contains("s3cr3t-value"));
+    runner(Tools::default())
+        .run(&target, &job())
+        .await
+        .expect("webhook signed");
+
+    let items = seen.lock().expect("lock");
+    assert_eq!(items.len(), 1);
+    let expected = deployer_targets::webhook::hmac_sha256_hex(b"s3cr3t-value", &items[0].1);
+    assert_eq!(items[0].0, format!("sha256={expected}"));
 }
