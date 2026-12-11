@@ -21,7 +21,13 @@
   // Project list tabs: "managed" (UI) or "yaml" (read-only config file).
   // Deploy identity
   let deployName = "";
-  let defaultEnv = "production";
+  // The environment comes from step 4: the first target's.
+  const primaryEnv = () => deliveries[0]?.environment || "production";
+
+  const targetKindLabel = (d) => {
+    const kind = targets.find((t) => t.name === d.target)?.kind || d.target_kind;
+    return kind ? `${kind} target · digest-pinned` : "Unknown target · digest-pinned";
+  };
 
   // 01 // Triggers (Provider -> Type)
   let triggers = [];
@@ -130,7 +136,7 @@
 
   const syncGithubOidcSub = () => {
     const repo = newTrigRepo.trim() || "org/app";
-    const env = defaultEnv.trim() || "production";
+    const env = primaryEnv();
     newTrigSub = `repo:${repo}:environment:${env}`;
   };
 
@@ -169,7 +175,6 @@
   let envField = null;
   let envIdx = 0;
   const ENV_FIELDS = {
-    "d-env": { get: () => defaultEnv, set: (v) => (defaultEnv = v) },
     "dl-env": { get: () => newDelivEnv, set: (v) => (newDelivEnv = v), stage: "deliveries" },
   };
 
@@ -524,7 +529,7 @@
     newTrigRepo = "";
     newTrigGitlabProject = "";
     newTrigBranch = "main";
-    newTrigSub = `repo:${newTrigRepo || "org/app"}:environment:${defaultEnv || "production"}`;
+    newTrigSub = `repo:${newTrigRepo || "org/app"}:environment:${primaryEnv()}`;
     newTrigCreators = "";
     newTrigRefPattern = "^v\\d+\\.\\d+\\.\\d+$";
     if (ghConnected && ghRepos.length > 0) {
@@ -542,7 +547,7 @@
     newTransformStrip = "1";
     newTransformTo = "";
 
-    newDelivEnv = defaultEnv || "production";
+    newDelivEnv = "production";
     newDelivTarget = targets.length > 0 ? targets[0].name : "";
   };
 
@@ -560,7 +565,6 @@
     editingExisting = false;
     activeTab = "triggers";
     deployName = "";
-    defaultEnv = "production";
     // No default trigger: the operator picks one from the provider cards.
     triggers = [];
     // No placeholder fetch: a deploy must point at a real artifact.
@@ -622,7 +626,6 @@
     editingExisting = true;
     activeTab = "triggers";
     deployName = project.name;
-    defaultEnv = cfg.default_environment || cfg.delivery?.environment || "production";
     triggers = normalizeTriggers(cfg);
     fetches = normalizeFetches(cfg);
     transforms = normalizeTransforms(cfg);
@@ -837,6 +840,41 @@
   // digits joined by '-'. Patterns are checked by the server's regex engine
   // (the browser's accepts syntax the server rejects).
   const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/;
+  // Without a typed name, the deploy is named after its source: the first
+  // trigger's repository, else the first fetch's artifact; "-2", "-3"… if taken.
+  const slugPart = (v) =>
+    String(v || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+
+  const sourceName = () => {
+    const trig = triggers.find((t) => t.github_repo || t.gitlab_project);
+    if (trig) return String(trig.github_repo || trig.gitlab_project).split("/").pop();
+    const ref = fetches[0]?.image || "";
+    if (!ref) return "";
+    if (ref.includes("://")) {
+      try {
+        const parts = new URL(ref).pathname.split("/").filter(Boolean);
+        // https://github.com/<owner>/<repo>/… names the repository.
+        return parts.length >= 2 ? parts[1] : parts[0] || "";
+      } catch {
+        return "";
+      }
+    }
+    return ref.split("@")[0].split("/").pop().split(":")[0];
+  };
+
+  const autoDeploySlug = () => {
+    const base = (slugPart(sourceName()) || "deploy").slice(0, 44).replace(/-+$/, "");
+    const taken = new Set([...yamlProjects, ...managedProjects].map((p) => p.name));
+    let slug = base;
+    for (let n = 2; taken.has(slug); n += 1) slug = `${base}-${n}`;
+    return slug;
+  };
+
+  const effectiveSlug = () => deployName.trim() || autoDeploySlug();
+
   $: slugError =
     deployName && !SLUG_RE.test(deployName.trim())
       ? "Use lowercase letters and digits, joined by single '-' (e.g. web-api)."
@@ -976,8 +1014,8 @@
       }
       triggers = [...triggers, entry];
     } else if (newTrigKind === "custom_webhook") {
-      const slug = deployName.trim() || "<deploy>";
-      const env = defaultEnv.trim() || "production";
+      const slug = effectiveSlug();
+      const env = primaryEnv();
       triggers = [
         ...triggers,
         {
@@ -1038,7 +1076,7 @@
       return `${t.gitlab_project || "—"} · ${t.ref_pattern || "*"}`;
     }
     if (t.kind === "custom_webhook") {
-      return t.endpoint || `/v1/webhooks/custom/${deployName || "<deploy>"}/${defaultEnv || "production"}`;
+      return `/v1/webhooks/custom/${effectiveSlug()}/${primaryEnv()}`;
     }
     // Triggers saved before roles existed mean admins and owners.
     return `Dispatched from the dashboard · ${dispatchRoleLabel(t.min_role || "admin")}`;
@@ -1185,13 +1223,9 @@
 
   // --- Save & Delete ---------------------------------------------------------
   const saveDeploy = async () => {
-    const slug = deployName.trim();
-    if (!slug) {
-      notify("err", "Deploy slug is required.");
-      return;
-    }
+    const slug = effectiveSlug();
     if (!SLUG_RE.test(slug)) {
-      notify("err", `Deploy slug: ${slugError}`);
+      notify("err", `Name: ${slugError}`);
       return;
     }
     if (fetches.length === 0) {
@@ -1201,7 +1235,7 @@
     }
     if (deliveries.length === 0) {
       activeTab = "deliveries";
-      notify("err", "Add at least one delivery in step 4: without one the deploy never runs.");
+      notify("err", "Add at least one target in step 4: without one the deploy never runs.");
       return;
     }
     busy = true;
@@ -1210,8 +1244,13 @@
       const res = await apiPost("/api/admin/projects", {
         name: slug,
         config: {
-          default_environment: defaultEnv.trim() || "production",
-          triggers,
+          default_environment: primaryEnv(),
+          // The custom webhook endpoint carries the final name.
+          triggers: triggers.map((t) =>
+            t.kind === "custom_webhook"
+              ? { ...t, endpoint: `/v1/webhooks/custom/${slug}/${primaryEnv()}` }
+              : t,
+          ),
           fetches,
           transforms,
           deliveries,
@@ -1317,7 +1356,7 @@
     <div>
       <h1>Deployments</h1>
       <p class="lede">
-        Configure deployment pipelines: Triggers → Fetches → Transforms → Deliveries.
+        Configure deployment pipelines: Triggers → Fetches → Transforms → Targets.
       </p>
     </div>
   </header>
@@ -1524,8 +1563,23 @@
         </span>
         <div>
           <h2 id="deploy-modal-title">{{ editingExisting ? "Edit deploy" : "New deploy" }}</h2>
-          <div class="modal-head-sub">
-            {{ editingExisting ? (deployName || "Update the pipeline") : "Configure a four-stage pipeline" }}
+          <div class="modal-head-sub mono" :if="editingExisting">{{ deployName }}</div>
+          <div class="modal-head-name" :else>
+            <input
+              id="d-slug"
+              type="text"
+              class="mono"
+              aria-label="Deploy name (optional)"
+              title="Name (optional). Leave empty to use the suggested one."
+              autocomplete="off"
+              spellcheck="false"
+              :placeholder="autoDeploySlug()"
+              :aria-invalid="Boolean(slugError)"
+              aria-describedby="d-slug-hint"
+              :value="deployName"
+              @input="deployName = $event.target.value.toLowerCase()"
+            />
+            <p class="field-error-text" id="d-slug-hint" :if="slugError">{{ slugError }}</p>
           </div>
         </div>
       </div>
@@ -1584,71 +1638,18 @@
         class="step-btn"
         :class.active="activeTab === 'deliveries'"
         :aria-selected="activeTab === 'deliveries'"
-        :aria-label="`Step 4: Deliveries`"
+        :aria-label="`Step 4: Targets`"
         :class.has-items="deliveries.length > 0"
         @click="selectTab('deliveries')"
       >
         <span class="step-num">4</span>
-        <span class="step-label">Deliveries</span>
+        <span class="step-label">Targets</span>
         <span class="count" :if="deliveries.length > 0">{{ deliveries.length }}</span>
       </button>
     </div>
 
   <div class="modal-stack">
       <div class="modal-body" :inert="addOpen">
-        <div class="modal-identity">
-          <div class="form-row">
-            <div>
-              <label for="d-slug">Deploy slug</label>
-              <input
-                id="d-slug"
-                type="text"
-                required
-                placeholder="web-api"
-                autocomplete="off"
-                spellcheck="false"
-                :disabled="editingExisting"
-                :aria-invalid="Boolean(slugError)"
-                aria-describedby="d-slug-hint"
-                :value="deployName"
-                @input="deployName = $event.target.value"
-              />
-              <p class="field-error-text" id="d-slug-hint" :if="slugError">{{ slugError }}</p>
-            </div>
-            <div class="typeahead">
-              <label for="d-env">Environment</label>
-              <input
-                id="d-env"
-                type="text"
-                autocomplete="off"
-                role="combobox"
-                aria-autocomplete="list"
-                aria-controls="d-env-list"
-                :aria-expanded="envField === 'd-env' ? 'true' : 'false'"
-                placeholder="production"
-                :value="defaultEnv"
-                @focus="focusEnv('d-env')"
-                @blur="envField = null"
-                @input="onEnvInput('d-env', $event.target.value)"
-                @keydown="onEnvKey($event, 'd-env')"
-              />
-              <ul class="typeahead-list" id="d-env-list" role="listbox" :if="envField === 'd-env' && envOptions(defaultEnv).length > 0">
-                <li
-                  class="typeahead-opt"
-                  role="option"
-                  :each="(o, idx) in envOptions(defaultEnv)"
-                  :class.active="idx === envIdx"
-                  :aria-selected="idx === envIdx ? 'true' : 'false'"
-                  @mousedown.prevent="pickEnv('d-env', o.name)"
-                >
-                  <span class="mono">{{ o.name }}</span>
-                  <span class="badge accent" :if="o.isNew">New environment</span>
-                </li>
-              </ul>
-            </div>
-          </div>
-        </div>
-
         <!-- TAB 1: TRIGGERS -->
         <div :if="activeTab === 'triggers'">
           <div class="stage-item-list" :if="triggers.length > 0">
@@ -1778,20 +1779,20 @@
 
         </div>
 
-        <!-- TAB 4: DELIVERIES -->
+        <!-- TAB 4: TARGETS (deliveries: environment → target) -->
         <div :else>
           <div class="stage-item-list" :if="deliveries.length > 0">
             <div class="stage-item" :each="(d, idx) in deliveries">
               <div class="stage-item-meta">
                 <div class="stage-item-title">{{ d.environment }} → {{ d.target }}</div>
-                <div class="stage-item-sub">{{ d.target_kind ? `Target kind: ${d.target_kind}` : "Digest-pinned delivery" }}</div>
+                <div class="stage-item-sub">{{ targetKindLabel(d) }}</div>
               </div>
               <button type="button" class="btn danger sm" @click="removeDelivery(idx)">Remove</button>
             </div>
           </div>
-          <p class="muted" :if="deliveries.length === 0">No delivery destinations attached yet.</p>
+          <p class="muted" :if="deliveries.length === 0">No targets yet. Add one, with the environment it deploys.</p>
 
-          <button type="button" class="btn secondary sm stage-add-open" @click="openAdd">+ Add delivery</button>
+          <button type="button" class="btn secondary sm stage-add-open" @click="openAdd">+ Add target</button>
 
         </div>
       </div>
@@ -2119,7 +2120,7 @@
           </div>
 
           <p class="muted" :elseif="newTrigKind === 'custom_webhook'">
-            Endpoint: <code class="mono">/v1/webhooks/custom/{{ deployName || "&lt;deploy&gt;" }}/{{ defaultEnv || "production" }}</code>.
+            Endpoint: <code class="mono">/v1/webhooks/custom/{{ effectiveSlug() }}/{{ primaryEnv() }}</code>.
             Manage signing secrets in <a class="link" href="/integrations/" @click.prevent="goIntegrations">Integrations → Inbound Webhooks</a>.
           </p>
         </div>
@@ -2274,8 +2275,8 @@
           <button type="button" class="icon-btn sub-modal-back" aria-label="Back" @click="cancelAdd"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"/></svg></button>
             <span class="modal-head-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"> <line x1="22" y1="2" x2="11" y2="13"/> <polygon points="22 2 15 22 11 13 2 9 22 2"/> </svg></span>
             <div>
-              <h2 id="stage-add-title">Add delivery destination</h2>
-              <div class="modal-head-sub">Map environments to digest-pinned targets</div>
+              <h2 id="stage-add-title">Add target</h2>
+              <div class="modal-head-sub">Where and for which environment the digest is deployed</div>
             </div>
           </div>
           <button type="button" class="icon-btn sub-modal-close" aria-label="Close" @click="cancelAdd"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
@@ -2284,6 +2285,14 @@
 
 
         <div class="form-row">
+          <div>
+            <label for="dl-tgt">Target</label>
+            <select id="dl-tgt" class="cselect" :value="newDelivTarget" @change="newDelivTarget = $event.target.value">
+              <button type="button"><selectedcontent></selectedcontent></button>
+              <option value=""><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>Select target…</option>
+              <option :each="t in targets" :value="t.name"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>{{ t.name }} ({{ t.kind }})</option>
+            </select>
+          </div>
           <div class="typeahead">
                 <label for="dl-env">Environment</label>
                 <input
@@ -2315,14 +2324,6 @@
                   </li>
                 </ul>
               </div>
-          <div>
-            <label for="dl-tgt">Target destination</label>
-            <select id="dl-tgt" class="cselect" :value="newDelivTarget" @change="newDelivTarget = $event.target.value">
-              <button type="button"><selectedcontent></selectedcontent></button>
-              <option value=""><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>Select target…</option>
-              <option :each="t in targets" :value="t.name"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>{{ t.name }} ({{ t.kind }})</option>
-            </select>
-          </div>
         </div>
         <p class="muted" :if="targets.length === 0">
           No targets defined yet. Create one in <a class="link" href="/targets/" @click.prevent="goTargets">Targets</a>.
@@ -2330,7 +2331,7 @@
         </div>
         <div class="modal-foot">
           <button type="button" class="btn ghost" @click="cancelAdd">Cancel</button>
-          <button type="button" class="btn" @click="submitAdd">Add delivery</button>
+          <button type="button" class="btn" @click="submitAdd">Add target</button>
         </div>
       </section>
     </div>

@@ -3696,8 +3696,35 @@ dialog.modal-dialog.confirm-dialog {
 
 }
 
-.modal-identity {
-  margin-bottom: var(--space-2);
+/* Optional deploy name, inline under the modal title: reads as the subtitle
+   until hovered or focused. */
+.modal-head-name {
+  margin-top: 0.15rem;
+}
+
+.modal-head-name input {
+  width: min(22rem, 100%);
+  min-height: 0;
+  padding: 0.15rem var(--space-2);
+  margin-left: calc(-1 * var(--space-2));
+  font-size: var(--text-sm);
+  background: transparent;
+  border: 1px dashed transparent;
+  border-radius: var(--radius-sm);
+  box-shadow: none;
+}
+
+.modal-head-name input:hover {
+  border-color: var(--border-strong);
+}
+
+.modal-head-name input:focus-visible {
+  background: var(--surface);
+  border-style: solid;
+}
+
+.modal-head-name .field-error-text {
+  margin: 0.15rem 0 0;
 }
 
 .modal-body {
