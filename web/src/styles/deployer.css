@@ -3713,6 +3713,21 @@ dialog.modal-dialog.confirm-dialog {
 
 }
 
+/* Deploy stepper: labels and counters, no step numbers. Labels show on
+   phones too; the active step is a white pill. */
+.stepper-plain .step-label {
+  display: inline;
+}
+
+.stepper-plain .step-btn.active {
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.stepper-plain .step-btn.has-items:not(.active) {
+  color: var(--fg);
+}
+
 /* Optional deploy name, inline under the modal title: reads as the subtitle
    until hovered or focused. */
 .modal-head-name {
