@@ -4273,18 +4273,79 @@ dialog.modal-dialog.wizard-dialog {
   height: fit-content;
 }
 
-/* Sub-modal stacked over the deploy dialog (a stage's add form): content height,
-   narrower than its parent, and a little lower so the parent's head stays visible. */
-dialog.modal-dialog.sub-dialog {
-  height: fit-content;
+/* Body + footer of a dialog: the area a sub-modal's overlay covers. */
+.modal-stack {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Sub-modal: a panel inside the dialog (e.g. a deploy stage's add form). The
+   overlay covers the body and footer only; the dialog header stays in view. */
+.sub-modal-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: var(--space-2) var(--space-2) 0;
+  background: rgba(15, 23, 42, 0.34);
+  backdrop-filter: blur(2px);
+  animation: sub-modal-fade 0.18s var(--ease) both;
+}
+
+.sub-modal {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 720px;
+  max-height: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  box-shadow: 0 -8px 30px rgba(15, 23, 42, 0.16);
+  overflow: hidden;
+  outline: none;
+  animation: sub-modal-rise 0.22s var(--ease) both;
+}
+
+.sub-modal .modal-body {
+  flex: 1 1 auto;
+}
+
+.sub-modal-layer.closing {
+  animation: sub-modal-fade 0.18s var(--ease) reverse both;
+}
+
+.sub-modal-layer.closing .sub-modal {
+  animation: sub-modal-rise 0.18s var(--ease) reverse both;
 }
 
 @media (min-width: 640px) {
-  dialog.modal-dialog.sub-dialog {
-    max-width: 760px;
-    max-height: min(84vh, 760px);
-    margin-top: clamp(2.5rem, 9vh, 6rem);
+  .sub-modal-layer {
+    align-items: flex-start;
+    padding: var(--space-5) var(--space-5);
   }
+
+  .sub-modal {
+    border-bottom: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-lg);
+  }
+}
+
+@keyframes sub-modal-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes sub-modal-rise {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: none; }
 }
 
 /* "+ Add …" under a stage's list. */
