@@ -163,6 +163,81 @@
     loadGitlabBranches(val);
   };
 
+  // Environment typeahead (deploy environment and a delivery's environment):
+  // suggests every environment already in use and offers the typed name as a
+  // new one. `envField` is the input whose list is open.
+  let envField = null;
+  let envIdx = 0;
+  const ENV_FIELDS = {
+    "d-env": { get: () => defaultEnv, set: (v) => (defaultEnv = v) },
+    "dl-env": { get: () => newDelivEnv, set: (v) => (newDelivEnv = v), stage: "deliveries" },
+  };
+
+  const knownEnvironments = () => {
+    const names = new Set(["production", "staging"]);
+    for (const p of yamlProjects) for (const e of p.environments || []) names.add(e);
+    for (const p of managedProjects) {
+      const cfg = p.config || {};
+      if (cfg.default_environment) names.add(cfg.default_environment);
+      for (const d of normalizeDeliveries(cfg)) if (d.environment) names.add(d.environment);
+    }
+    // Not the value being typed: it is only "known" once something uses it.
+    for (const d of deliveries) if (d.environment) names.add(d.environment);
+    return [...names].sort();
+  };
+
+  const envOptions = (value) => {
+    const q = (value || "").trim().toLowerCase();
+    const known = knownEnvironments();
+    const list = (q ? known.filter((e) => e.toLowerCase().includes(q)) : known)
+      .slice(0, 20)
+      .map((name) => ({ name, isNew: false }));
+    if (q && !known.some((e) => e.toLowerCase() === q)) list.push({ name: value.trim(), isNew: true });
+    return list;
+  };
+
+  const onEnvInput = (field, value) => {
+    ENV_FIELDS[field].set(value);
+    envField = field;
+    envIdx = 0;
+  };
+
+  const pickEnv = (field, name) => {
+    ENV_FIELDS[field].set(name);
+    if (ENV_FIELDS[field].stage) markDirty(ENV_FIELDS[field].stage);
+    envField = null;
+  };
+
+  const onEnvKey = (ev, field) => {
+    const opts = envOptions(ENV_FIELDS[field].get());
+    if (envField !== field) {
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        envField = field;
+        envIdx = 0;
+        ev.preventDefault();
+      }
+      return;
+    }
+    if (ev.key === "Escape") {
+      // Close the list only, not the sub-modal or the dialog.
+      ev.preventDefault();
+      ev.stopPropagation();
+      envField = null;
+      return;
+    }
+    if (opts.length === 0) return;
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      envIdx = (envIdx + 1) % opts.length;
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      envIdx = (envIdx - 1 + opts.length) % opts.length;
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      pickEnv(field, opts[Math.min(envIdx, opts.length - 1)].name);
+    }
+  };
+
   // Typeahead state for GitHub / GitLab repos & branches
   let ghRepoOpen = false;
   let ghRepoIdx = 0;
@@ -1535,15 +1610,36 @@
               />
               <p class="field-error-text" id="d-slug-hint" :if="slugError">{{ slugError }}</p>
             </div>
-            <div>
+            <div class="typeahead">
               <label for="d-env">Environment</label>
               <input
                 id="d-env"
                 type="text"
+                autocomplete="off"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-controls="d-env-list"
+                :aria-expanded="envField === 'd-env' ? 'true' : 'false'"
                 placeholder="production"
                 :value="defaultEnv"
-                @input="defaultEnv = $event.target.value"
+                @focus="envField = 'd-env'; envIdx = 0"
+                @blur="envField = null"
+                @input="onEnvInput('d-env', $event.target.value)"
+                @keydown="onEnvKey($event, 'd-env')"
               />
+              <ul class="typeahead-list" id="d-env-list" role="listbox" :if="envField === 'd-env' && envOptions(defaultEnv).length > 0">
+                <li
+                  class="typeahead-opt"
+                  role="option"
+                  :each="(o, idx) in envOptions(defaultEnv)"
+                  :class.active="idx === envIdx"
+                  :aria-selected="idx === envIdx ? 'true' : 'false'"
+                  @mousedown.prevent="pickEnv('d-env', o.name)"
+                >
+                  <span class="mono">{{ o.name }}</span>
+                  <span class="badge accent" :if="o.isNew">New environment</span>
+                </li>
+              </ul>
             </div>
           </div>
         </div>
@@ -2183,10 +2279,37 @@
 
 
         <div class="form-row">
-          <div>
-            <label for="dl-env">Environment</label>
-            <input id="dl-env" type="text" placeholder="production" :value="newDelivEnv" @input="newDelivEnv = $event.target.value" />
-          </div>
+          <div class="typeahead">
+                <label for="dl-env">Environment</label>
+                <input
+                  id="dl-env"
+                  type="text"
+                  autocomplete="off"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-controls="dl-env-list"
+                  :aria-expanded="envField === 'dl-env' ? 'true' : 'false'"
+                  placeholder="production"
+                  :value="newDelivEnv"
+                  @focus="envField = 'dl-env'; envIdx = 0"
+                  @blur="envField = null"
+                  @input="onEnvInput('dl-env', $event.target.value)"
+                  @keydown="onEnvKey($event, 'dl-env')"
+                />
+                <ul class="typeahead-list" id="dl-env-list" role="listbox" :if="envField === 'dl-env' && envOptions(newDelivEnv).length > 0">
+                  <li
+                    class="typeahead-opt"
+                    role="option"
+                    :each="(o, idx) in envOptions(newDelivEnv)"
+                    :class.active="idx === envIdx"
+                    :aria-selected="idx === envIdx ? 'true' : 'false'"
+                    @mousedown.prevent="pickEnv('dl-env', o.name)"
+                  >
+                    <span class="mono">{{ o.name }}</span>
+                    <span class="badge accent" :if="o.isNew">New environment</span>
+                  </li>
+                </ul>
+              </div>
           <div>
             <label for="dl-tgt">Target destination</label>
             <select id="dl-tgt" class="cselect" :value="newDelivTarget" @change="newDelivTarget = $event.target.value">
