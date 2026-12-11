@@ -151,11 +151,49 @@
     }
   };
 
+  // The target's id is derived from its type and main field, so nobody has to
+  // invent one: lowercase [a-z0-9-], at most 48 chars, unique among targets.
+  const slugPart = (v) =>
+    String(v || "")
+      .toLowerCase()
+      .replace(/^[a-z][a-z0-9+.-]*:\/\//, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+
+  const lastSegment = (v) => String(v || "").split("/").filter(Boolean).pop() || "";
+
+  const autoSlug = () => {
+    const main = {
+      ssh: sshHost,
+      compose: lastSegment(composeDir),
+      s3: s3Bucket,
+      kubernetes: `${k8sNamespace}-${lastSegment(k8sWorkload)}`,
+      helm: `${helmNamespace}-${helmRelease}`,
+      webhook: (() => {
+        try {
+          return new URL(webhookUrl.trim()).hostname;
+        } catch {
+          return webhookUrl;
+        }
+      })(),
+      script: lastSegment(scriptCommand.split(",")[0]),
+    }[kind];
+    const base = [kind === "kubernetes" ? "k8s" : kind, slugPart(main)]
+      .filter(Boolean)
+      .join("-")
+      .slice(0, 44)
+      .replace(/-+$/, "");
+    const taken = new Set(targets.map((t) => t.name));
+    let slug = base;
+    for (let n = 2; taken.has(slug); n += 1) slug = `${base}-${n}`;
+    return slug;
+  };
+
   const saveTarget = async () => {
     busy = true;
     try {
       const res = await apiPost("/api/admin/targets", {
-        name,
+        name: editing ? name : autoSlug(),
         kind,
         config: buildConfig(),
         ssh_key_name: kind === "ssh" && sshKeyName ? sshKeyName : null,
@@ -539,20 +577,6 @@
       </div>
 
       <div :elseif="wizardStep === 2">
-        <div class="form-row">
-          <div>
-            <label for="t-name">Target slug</label>
-            <input
-              id="t-name"
-              type="text"
-              required
-              placeholder="prod-eu-ssh"
-              :readonly="editing"
-              :value="name"
-              @input="name = $event.target.value"
-            />
-          </div>
-        </div>
         <div :if="kind === 'ssh'">
           <div class="form-row">
             <div>
@@ -652,7 +676,6 @@
       <div :else class="wizard-review">
         <dl class="review-list">
           <div><dt>Type</dt><dd>{{ TARGET_TYPES[kind].name }}</dd></div>
-          <div><dt>Slug</dt><dd class="mono">{{ name }}</dd></div>
           <div><dt>Endpoint</dt><dd class="mono">{{ draftSummary }}</dd></div>
           <div :if="kind === 'ssh'"><dt>SSH key</dt><dd class="mono">{{ sshKeyName || "Host default agent / key" }}</dd></div>
         </dl>
