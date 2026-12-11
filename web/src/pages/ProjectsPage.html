@@ -10,6 +10,7 @@
     { afterSubModalExit, focusSubModal, handleDialogEscape },
     { TARGET_TYPES, TYPE_LIST, newTargetForm, targetPayload, nameInvalid },
     TargetFields,
+    { varMatches, insertVar },
   ] = await $importAll([
     "../lib/api.js",
     "../lib/format.js",
@@ -19,6 +20,7 @@
     "../lib/submodal.js",
     "../lib/targets.js",
     "../components/TargetFields.html",
+    "../lib/var-suggest.js",
   ]);
 
   let yamlProjects = [];
@@ -39,7 +41,34 @@
   // Deploy identity
   let deployName = "";
   // The environment comes from step 4: the first target's.
-  const primaryEnv = () => deliveries[0]?.environment || "production";
+  // The deploy's default environment, picked in the modal header. New targets
+  // start in it, and targets still in the old one follow when it changes.
+  let deployEnv = "production";
+  const primaryEnv = () => deployEnv.trim() || deliveries[0]?.environment || "production";
+  // What the header field held when it was focused: on commit (pick or
+  // blur) targets in that environment move to the new one.
+  let deployEnvBase = "production";
+  const commitDeployEnv = () => {
+    const prev = deployEnvBase.trim();
+    const next = deployEnv.trim();
+    if (!next) deployEnv = prev || "production";
+    else if (prev && prev !== next) {
+      if (deliveries.some((d) => d.environment === prev)) {
+        deliveries = deliveries.map((d) => (d.environment === prev ? { ...d, environment: next } : d));
+      }
+      if (newDelivEnv.trim() === prev) newDelivEnv = next;
+    }
+    deployEnvBase = deployEnv;
+  };
+  const focusDeployEnv = () => {
+    deployEnvBase = deployEnv;
+    envField = "d-env";
+    envIdx = 0;
+  };
+  const blurDeployEnv = () => {
+    envField = null;
+    commitDeployEnv();
+  };
 
   const targetKindLabel = (d) => {
     const kind = targets.find((t) => t.name === d.target)?.kind || d.target_kind;
@@ -107,6 +136,62 @@
 
 
   $: isOwner = store.user?.role === "owner";
+
+  // Template-variable suggestions: typing "{{" in one of these inputs lists
+  // the Stage 1 variables; arrows move, Enter/Tab insert, Esc closes the list.
+  const VAR_FIELDS = {
+    "ft-ref": (v) => (newFetchRef = v),
+    "tf-path": (v) => (newTransformPath = v),
+    "tf-to": (v) => (newTransformTo = v),
+  };
+  let varField = null;
+  let varItems = [];
+  let varIdx = 0;
+
+  const refreshVars = (el) => {
+    varItems = varMatches(el.value, el.selectionStart ?? el.value.length);
+    varField = varItems.length > 0 ? el.id : null;
+    if (varIdx >= varItems.length) varIdx = 0;
+  };
+
+  const onVarInput = (ev) => {
+    VAR_FIELDS[ev.target.id](ev.target.value);
+    varIdx = 0;
+    refreshVars(ev.target);
+  };
+
+  const pickVar = (id, name) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const next = insertVar(el.value, el.selectionStart ?? el.value.length, name);
+    VAR_FIELDS[id](next.value);
+    el.value = next.value;
+    el.setSelectionRange(next.caret, next.caret);
+    el.focus();
+    varField = null;
+    varItems = [];
+  };
+
+  const onVarKey = (ev) => {
+    if (varField !== ev.target.id || varItems.length === 0) return;
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      ev.preventDefault();
+      const step = ev.key === "ArrowDown" ? 1 : -1;
+      varIdx = (varIdx + step + varItems.length) % varItems.length;
+    } else if (ev.key === "Enter" || ev.key === "Tab") {
+      ev.preventDefault();
+      pickVar(ev.target.id, varItems[varIdx].name);
+    } else if (ev.key === "Escape") {
+      // Close the list only, not the panel or the dialog.
+      ev.preventDefault();
+      ev.stopPropagation();
+      varField = null;
+    }
+  };
+
+  const onVarBlur = () => {
+    varField = null;
+  };
 
   // Step 4 cards: "Existing target" picks one; a type card (owners) creates a
   // target of that type on the spot with the shared target fields.
@@ -259,6 +344,7 @@
   let envField = null;
   let envIdx = 0;
   const ENV_FIELDS = {
+    "d-env": { get: () => deployEnv, set: (v) => (deployEnv = v), stage: null },
     "dl-env": { get: () => newDelivEnv, set: (v) => (newDelivEnv = v), stage: "deliveries" },
   };
 
@@ -299,6 +385,7 @@
   const pickEnv = (field, name) => {
     ENV_FIELDS[field].set(name);
     if (ENV_FIELDS[field].stage) markDirty(ENV_FIELDS[field].stage);
+    if (field === "d-env") commitDeployEnv();
     envField = null;
   };
 
@@ -632,7 +719,7 @@
     newTransformStrip = "1";
     newTransformTo = "";
 
-    newDelivEnv = "production";
+    newDelivEnv = primaryEnv();
     newDelivTarget = targets.length > 0 ? targets[0].name : "";
     newTargetMode = false;
     tForm = newTargetForm();
@@ -652,6 +739,8 @@
     editingExisting = false;
     activeTab = "triggers";
     deployName = "";
+    deployEnv = "production";
+    deployEnvBase = deployEnv;
     // No default trigger: the operator picks one from the provider cards.
     triggers = [];
     // No placeholder fetch: a deploy must point at a real artifact.
@@ -717,6 +806,8 @@
     fetches = normalizeFetches(cfg);
     transforms = normalizeTransforms(cfg);
     deliveries = normalizeDeliveries(cfg);
+    deployEnv = cfg.default_environment || deliveries[0]?.environment || "production";
+    deployEnvBase = deployEnv;
     resetDraftFields();
     showModal();
   };
@@ -1684,7 +1775,7 @@
             <path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/>
           </svg>
         </span>
-        <div>
+        <div class="modal-head-text">
           <h2 id="deploy-modal-title">{{ editingExisting ? "Edit deploy" : "New deploy" }}</h2>
           <div class="modal-head-sub mono" :if="editingExisting">{{ deployName }}</div>
           <div class="modal-head-name" :else>
@@ -1706,7 +1797,43 @@
           </div>
         </div>
       </div>
-      <button type="button" class="icon-btn" aria-label="Close" @click="closeModal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      <div class="modal-head-actions">
+        <div class="typeahead head-env">
+          <label for="d-env" class="head-env-label">Environment</label>
+          <input
+            id="d-env"
+            type="text"
+            class="mono"
+            autocomplete="off"
+            spellcheck="false"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-controls="d-env-list"
+            title="Default environment: new targets start in it"
+            :aria-expanded="envField === 'd-env' ? 'true' : 'false'"
+            placeholder="production"
+            :value="deployEnv"
+            @focus="focusDeployEnv()"
+            @blur="blurDeployEnv()"
+            @input="onEnvInput('d-env', $event.target.value)"
+            @keydown="onEnvKey($event, 'd-env')"
+          />
+          <ul class="typeahead-list" id="d-env-list" role="listbox" :if="envField === 'd-env' && envOptions(deployEnv).length > 0">
+            <li
+              class="typeahead-opt"
+              role="option"
+              :each="(o, idx) in envOptions(deployEnv)"
+              :class.active="idx === envIdx"
+              :aria-selected="idx === envIdx ? 'true' : 'false'"
+              @mousedown.prevent="pickEnv('d-env', o.name)"
+            >
+              <span class="mono">{{ o.name }}</span>
+              <span class="badge accent" :if="o.isNew">New environment</span>
+            </li>
+          </ul>
+        </div>
+        <button type="button" class="icon-btn" aria-label="Close" @click="closeModal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      </div>
     </div>
 
     <div class="modal-stepper stepper-plain" role="tablist" aria-label="Deploy pipeline stages">
@@ -2356,7 +2483,7 @@
 <span class="modal-head-icon" aria-hidden="true" :elseif="newFetchSource === 'https'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 4 10 15 15 0 0 1-4 10 15 15 0 0 1-4-10 15 15 0 0 1 4-10Z"/></svg></span>
             <div>
               <h2 id="stage-add-title">Fetch · {{ FETCH_SOURCES[newFetchSource] }}</h2>
-              <div class="modal-head-sub">Variables available from Stage 1: <code class="mono">{{ triggerVarsHint }}</code></div>
+              <div class="modal-head-sub">Type <code class="mono">{{ "{{" }}</code> for Stage 1 variables: <code class="mono">{{ triggerVarsHint }}</code></div>
             </div>
           </div>
           <button type="button" class="icon-btn sub-modal-close" aria-label="Close" @click="cancelAdd"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
@@ -2365,9 +2492,22 @@
 
 
         <div class="form-row">
-          <div>
+          <div class="typeahead">
             <label for="ft-ref">Image / Repo / URL</label>
-            <input id="ft-ref" type="text" placeholder="ghcr.io/org/app" required :value="newFetchRef" @input="newFetchRef = $event.target.value" />
+            <input id="ft-ref" type="text" placeholder="ghcr.io/org/app" required autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="ft-ref-vars" :aria-expanded="varField === 'ft-ref' ? 'true' : 'false'" @keydown="onVarKey" @blur="onVarBlur" @click="refreshVars($event.target)" :value="newFetchRef" @input="onVarInput" />
+            <ul class="typeahead-list" id="ft-ref-vars" role="listbox" :if="varField === 'ft-ref'">
+              <li
+                class="typeahead-opt"
+                role="option"
+                :each="(v, idx) in varItems"
+                :class.active="idx === varIdx"
+                :aria-selected="idx === varIdx ? 'true' : 'false'"
+                @mousedown.prevent="pickVar('ft-ref', v.name)"
+              >
+                <span class="mono">{{ v.token }}</span>
+                <span class="muted">{{ v.desc }}</span>
+              </li>
+            </ul>
           </div>
           <div>
             <label for="ft-pat">Version pattern (regex)</label>
@@ -2427,7 +2567,7 @@
 <span class="modal-head-icon" aria-hidden="true" :elseif="newTransformType === 'js'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg></span>
             <div>
               <h2 id="stage-add-title">Transform · {{ TRANSFORM_TYPES[newTransformType] }}</h2>
-              <div class="modal-head-sub">Sandboxed, no shell. Path arguments support Stage 1 variables (<code class="mono">{{ triggerVarsHint }}</code>)</div>
+              <div class="modal-head-sub">Sandboxed, no shell. Paths take Stage 1 variables: type <code class="mono">{{ "{{" }}</code> for the list</div>
             </div>
           </div>
           <button type="button" class="icon-btn sub-modal-close" aria-label="Close" @click="cancelAdd"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
@@ -2442,14 +2582,40 @@
             <input id="tf-strip" type="number" min="0" max="8" :value="newTransformStrip" @input="newTransformStrip = $event.target.value" />
           </div>
 
-          <div :if="newTransformType === 'subdir' || newTransformType === 'strip_prefix' || newTransformType === 'rename'">
+          <div class="typeahead" :if="newTransformType === 'subdir' || newTransformType === 'strip_prefix' || newTransformType === 'rename'">
             <label for="tf-path">{{ newTransformType === "rename" ? "From path" : "Path / Prefix" }}</label>
-            <input id="tf-path" type="text" placeholder="dist" :value="newTransformPath" @input="newTransformPath = $event.target.value" />
+            <input id="tf-path" type="text" placeholder="dist" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="tf-path-vars" :aria-expanded="varField === 'tf-path' ? 'true' : 'false'" @keydown="onVarKey" @blur="onVarBlur" @click="refreshVars($event.target)" :value="newTransformPath" @input="onVarInput" />
+            <ul class="typeahead-list" id="tf-path-vars" role="listbox" :if="varField === 'tf-path'">
+              <li
+                class="typeahead-opt"
+                role="option"
+                :each="(v, idx) in varItems"
+                :class.active="idx === varIdx"
+                :aria-selected="idx === varIdx ? 'true' : 'false'"
+                @mousedown.prevent="pickVar('tf-path', v.name)"
+              >
+                <span class="mono">{{ v.token }}</span>
+                <span class="muted">{{ v.desc }}</span>
+              </li>
+            </ul>
           </div>
 
-          <div :if="newTransformType === 'rename'">
+          <div class="typeahead" :if="newTransformType === 'rename'">
             <label for="tf-to">To path</label>
-            <input id="tf-to" type="text" placeholder="index.html" :value="newTransformTo" @input="newTransformTo = $event.target.value" />
+            <input id="tf-to" type="text" placeholder="index.html" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="tf-to-vars" :aria-expanded="varField === 'tf-to' ? 'true' : 'false'" @keydown="onVarKey" @blur="onVarBlur" @click="refreshVars($event.target)" :value="newTransformTo" @input="onVarInput" />
+            <ul class="typeahead-list" id="tf-to-vars" role="listbox" :if="varField === 'tf-to'">
+              <li
+                class="typeahead-opt"
+                role="option"
+                :each="(v, idx) in varItems"
+                :class.active="idx === varIdx"
+                :aria-selected="idx === varIdx ? 'true' : 'false'"
+                @mousedown.prevent="pickVar('tf-to', v.name)"
+              >
+                <span class="mono">{{ v.token }}</span>
+                <span class="muted">{{ v.desc }}</span>
+              </li>
+            </ul>
           </div>
 
           <div :if="newTransformType === 'js'">
