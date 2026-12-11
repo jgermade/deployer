@@ -4432,6 +4432,23 @@ dialog.modal-dialog.wizard-dialog {
   to { opacity: 1; transform: none; }
 }
 
+/* Triggers step: the provider cards are the add buttons. */
+.stage-add-label {
+  margin: var(--space-4) 0 var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.stage-add-cards .provider-card {
+  cursor: pointer;
+}
+
+.stage-add-cards .provider-card:hover {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 1px var(--brand);
+}
+
 /* "+ Add …" under a stage's list. */
 .stage-add-open {
   margin-top: var(--space-3);

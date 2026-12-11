@@ -645,7 +645,10 @@
   let addClosing = false;
   const ADDERS = { triggers: () => addTrigger(), fetches: () => addFetch(), transforms: () => addTransform(), deliveries: () => addDelivery() };
 
+  let addOpener = null;
+
   const openAdd = () => {
+    addOpener = document.activeElement;
     addClosing = false;
     addOpen = true;
     window.requestAnimationFrame(() =>
@@ -667,8 +670,23 @@
     window.setTimeout(() => {
       addOpen = false;
       addClosing = false;
-      document.querySelector("#deploy-modal .stage-add-open")?.focus();
+      (addOpener && addOpener.isConnected ? addOpener : document.querySelector("#deploy-modal .stage-add-open"))?.focus();
     }, 180);
+  };
+
+  // Triggers: the step shows the provider cards; picking one opens the add form
+  // for that provider (nothing typed yet, so not a draft).
+  const TRIGGER_PROVIDERS = {
+    github: { title: "Add GitHub trigger", desc: "Release, tag or push events from a repository" },
+    gitlab: { title: "Add GitLab trigger", desc: "Release, tag or push events from a project" },
+    custom: { title: "Add webhook trigger", desc: "Signed custom webhook or OIDC token" },
+    manual: { title: "Add manual trigger", desc: "Dispatch from the dashboard" },
+  };
+
+  const openTrigger = (provider) => {
+    selectTrigProvider(provider);
+    markClean("triggers");
+    openAdd();
   };
 
   const submitAdd = () => {
@@ -1458,7 +1476,80 @@
           </div>
           <p class="muted" :if="triggers.length === 0">No triggers attached yet. Add at least one trigger below.</p>
 
-          <button type="button" class="btn secondary sm stage-add-open" @click="openAdd">+ Add trigger</button>
+          <p class="stage-add-label" id="trig-add-label">Add a trigger</p>
+          <div class="provider-cards stage-add-cards" role="group" aria-labelledby="trig-add-label">
+          <button
+            type="button"
+            class="provider-card"
+            @click="openTrigger('github')"
+          >
+            <span class="provider-card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
+              </svg>
+            </span>
+            <span class="provider-card-text">
+              <span class="provider-card-name">GitHub</span>
+              <span class="provider-card-desc">GitHub App integration</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class="provider-card"
+            @click="openTrigger('gitlab')"
+          >
+            <span class="provider-card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none">
+                <path d="M22.65 14.39 12 22.13 1.35 14.39a.84.84 0 0 1-.3-.94l1.22-3.78 2.44-7.51a.42.42 0 0 1 .82 0l2.44 7.51h8.06l2.44-7.51a.42.42 0 0 1 .82 0l2.44 7.51 1.22 3.78a.84.84 0 0 1-.3.94z" fill="#fc6d26"/>
+                <path d="M12 22.13 16.03 9.67H7.97L12 22.13z" fill="#e24329"/>
+                <path d="M12 22.13 7.97 9.67H2.27L12 22.13z" fill="#fc6d26"/>
+                <path d="M2.27 9.67 1.05 13.45a.84.84 0 0 0 .3.94L12 22.13 2.27 9.67z" fill="#fca326"/>
+                <path d="M12 22.13 16.03 9.67h5.7L12 22.13z" fill="#fc6d26"/>
+                <path d="m21.73 9.67 1.22 3.78a.84.84 0 0 1-.3.94L12 22.13l9.73-12.46z" fill="#fca326"/>
+              </svg>
+            </span>
+            <span class="provider-card-text">
+              <span class="provider-card-name">GitLab</span>
+              <span class="provider-card-desc">GitLab integration</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class="provider-card"
+            @click="openTrigger('custom')"
+          >
+            <span class="provider-card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/>
+                <path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/>
+                <path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/>
+              </svg>
+            </span>
+            <span class="provider-card-text">
+              <span class="provider-card-name">Webhook</span>
+              <span class="provider-card-desc">Custom webhook / OIDC</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class="provider-card"
+            @click="openTrigger('manual')"
+          >
+            <span class="provider-card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m4 4 7.07 17 2.51-7.39L21 11.07z"/>
+                <path d="m13.58 13.61 4.42 4.39"/>
+              </svg>
+            </span>
+            <span class="provider-card-text">
+              <span class="provider-card-name">Manual</span>
+              <span class="provider-card-desc">UI dispatch</span>
+            </span>
+          </button>
+        </div>
 
         </div>
 
@@ -1558,100 +1649,14 @@
           <button type="button" class="icon-btn sub-modal-back" aria-label="Back" @click="cancelAdd"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"/></svg></button>
             <span class="modal-head-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"> <path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/> </svg></span>
             <div>
-              <h2 id="stage-add-title">Add trigger</h2>
-              <div class="modal-head-sub">Select the event provider</div>
+              <h2 id="stage-add-title">{{ TRIGGER_PROVIDERS[newTrigProvider].title }}</h2>
+              <div class="modal-head-sub">{{ TRIGGER_PROVIDERS[newTrigProvider].desc }}</div>
             </div>
           </div>
           <button type="button" class="icon-btn sub-modal-close" aria-label="Close" @click="cancelAdd">×</button>
         </div>
         <div class="modal-body" @input="markDirty('triggers')" @change="markDirty('triggers')">
 
-
-        <div class="provider-cards" role="group" aria-label="Trigger provider">
-          <button
-            type="button"
-            class="provider-card"
-            :class.active="newTrigProvider === 'github'"
-            :aria-pressed="newTrigProvider === 'github'"
-            @click="selectTrigProvider('github')"
-          >
-            <span class="provider-card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="currentColor">
-                <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
-              </svg>
-            </span>
-            <span class="provider-card-text">
-              <span class="provider-card-name">GitHub</span>
-              <span class="provider-card-desc">GitHub App integration</span>
-            </span>
-            <span class="provider-card-check" :if="newTrigProvider === 'github'" aria-hidden="true">✓</span>
-          </button>
-
-          <button
-            type="button"
-            class="provider-card"
-            :class.active="newTrigProvider === 'gitlab'"
-            :aria-pressed="newTrigProvider === 'gitlab'"
-            @click="selectTrigProvider('gitlab')"
-          >
-            <span class="provider-card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none">
-                <path d="M22.65 14.39 12 22.13 1.35 14.39a.84.84 0 0 1-.3-.94l1.22-3.78 2.44-7.51a.42.42 0 0 1 .82 0l2.44 7.51h8.06l2.44-7.51a.42.42 0 0 1 .82 0l2.44 7.51 1.22 3.78a.84.84 0 0 1-.3.94z" fill="#fc6d26"/>
-                <path d="M12 22.13 16.03 9.67H7.97L12 22.13z" fill="#e24329"/>
-                <path d="M12 22.13 7.97 9.67H2.27L12 22.13z" fill="#fc6d26"/>
-                <path d="M2.27 9.67 1.05 13.45a.84.84 0 0 0 .3.94L12 22.13 2.27 9.67z" fill="#fca326"/>
-                <path d="M12 22.13 16.03 9.67h5.7L12 22.13z" fill="#fc6d26"/>
-                <path d="m21.73 9.67 1.22 3.78a.84.84 0 0 1-.3.94L12 22.13l9.73-12.46z" fill="#fca326"/>
-              </svg>
-            </span>
-            <span class="provider-card-text">
-              <span class="provider-card-name">GitLab</span>
-              <span class="provider-card-desc">GitLab integration</span>
-            </span>
-            <span class="provider-card-check" :if="newTrigProvider === 'gitlab'" aria-hidden="true">✓</span>
-          </button>
-
-          <button
-            type="button"
-            class="provider-card"
-            :class.active="newTrigProvider === 'custom'"
-            :aria-pressed="newTrigProvider === 'custom'"
-            @click="selectTrigProvider('custom')"
-          >
-            <span class="provider-card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/>
-                <path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/>
-                <path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/>
-              </svg>
-            </span>
-            <span class="provider-card-text">
-              <span class="provider-card-name">Webhook</span>
-              <span class="provider-card-desc">Custom webhook / OIDC</span>
-            </span>
-            <span class="provider-card-check" :if="newTrigProvider === 'custom'" aria-hidden="true">✓</span>
-          </button>
-
-          <button
-            type="button"
-            class="provider-card"
-            :class.active="newTrigProvider === 'manual'"
-            :aria-pressed="newTrigProvider === 'manual'"
-            @click="selectTrigProvider('manual')"
-          >
-            <span class="provider-card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="m4 4 7.07 17 2.51-7.39L21 11.07z"/>
-                <path d="m13.58 13.61 4.42 4.39"/>
-              </svg>
-            </span>
-            <span class="provider-card-text">
-              <span class="provider-card-name">Manual</span>
-              <span class="provider-card-desc">UI dispatch</span>
-            </span>
-            <span class="provider-card-check" :if="newTrigProvider === 'manual'" aria-hidden="true">✓</span>
-          </button>
-        </div>
 
         <!-- Provider: GitHub -->
         <div :if="newTrigProvider === 'github'">
