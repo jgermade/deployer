@@ -2800,6 +2800,13 @@ async fn projects_list_includes_yaml_source_of_config_file() {
     // Without a recorded source there is no path and no YAML.
     let before = get_projects().await;
     assert!(before["config_file"].is_null());
+    // What the GitHub Actions snippet needs: the audience UI-made OIDC
+    // triggers expect, and the declared issuers.
+    assert_eq!(before["oidc_audience"], "http://localhost:8080");
+    assert_eq!(
+        before["oidc_issuers"]["github"],
+        "https://token.actions.githubusercontent.com"
+    );
     assert!(before["yaml_projects"][0]["yaml"].is_null());
 
     // A file with a comment above the project: the YAML keeps it, as written.

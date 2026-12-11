@@ -57,11 +57,7 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
     let mut fetches = HashMap::new();
     let mut gitlab_triggers = Vec::new();
     if let Ok(managed_projects) = store.list_managed_projects() {
-        let default_aud = cfg
-            .admin
-            .as_ref()
-            .map(|a| a.public_url.clone())
-            .unwrap_or_else(|| "https://deployer.local".to_owned());
+        let default_aud = default_oidc_audience(&cfg);
 
         for rec in managed_projects {
             if let Ok(val) = serde_json::from_str::<Value>(&rec.config_json) {
@@ -798,6 +794,15 @@ fn extract_gitlab_triggers(
         });
     }
     out
+}
+
+/// The `aud` an OIDC trigger made in the UI expects when it sets none: the
+/// server's public URL. The deploy builder shows it in the workflow snippet.
+pub(crate) fn default_oidc_audience(cfg: &Config) -> String {
+    cfg.admin
+        .as_ref()
+        .map(|a| a.public_url.clone())
+        .unwrap_or_else(|| "https://deployer.local".to_owned())
 }
 
 #[cfg(test)]

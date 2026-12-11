@@ -2948,6 +2948,14 @@ async fn projects_list<B: Backends>(
     json_ok(json!({
         "yaml_projects": yaml_projects,
         "managed_projects": ui_projects,
+        // For the CI snippet of OIDC triggers: the audience UI-made triggers
+        // expect and the issuers the config file declares (name → URL).
+        "oidc_audience": crate::runtime_overlay::default_oidc_audience(&cfg),
+        "oidc_issuers": cfg
+            .issuers
+            .iter()
+            .map(|(name, issuer)| (name.to_string(), issuer.url.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>(),
         // File name only: the panel must not reveal the server's directory layout.
         "config_file": source
             .as_ref()

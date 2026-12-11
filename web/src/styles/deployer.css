@@ -5341,3 +5341,43 @@ c79-entity-icon {
     color: #15803d;
   }
 }
+
+/* GitHub Actions workflow shown under an OIDC trigger (ProjectsPage). */
+.oidc-snippet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.oidc-snippet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.oidc-snippet-title {
+  font-weight: 600;
+  font-size: var(--text-sm);
+}
+
+.oidc-snippet-help {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.oidc-snippet .code-block {
+  max-height: 320px;
+  font-size: var(--text-xs, 12px);
+}
+
+.oidc-warn {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: var(--text-sm);
+}

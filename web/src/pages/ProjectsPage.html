@@ -27,6 +27,10 @@
   let yamlProjects = [];
   // Path of the YAML config file the server loaded, if it reports one.
   let configFile = "";
+  // For the GitHub Actions snippet: the `aud` UI-made OIDC triggers expect,
+  // and the issuers the config file declares (name → URL; null until loaded).
+  let oidcAudience = "";
+  let oidcIssuers = null;
   // YAML viewer: the project shown and its highlighted lines.
   let yamlView = null;
   let yamlLines = [];
@@ -739,6 +743,8 @@
       ]);
       yamlProjects = pData.yaml_projects || [];
       configFile = pData.config_file || "";
+      oidcAudience = pData.oidc_audience || "";
+      oidcIssuers = pData.oidc_issuers || {};
       managedProjects = pData.managed_projects || [];
       targets = tData.targets || [];
       if (!newDelivTarget && targets.length > 0) {
@@ -1594,6 +1600,53 @@
 
   const onYamlDrag = (ev) => startSheetDrag(ev, () => closeYaml());
 
+  // GitHub Actions workflow for an OIDC trigger: the job asks GitHub for a
+  // token with our audience and posts the deploy request with it. A `sub`
+  // naming a GitHub environment needs the job to run in that environment.
+  const ghWorkflowText = () => {
+    const aud = oidcAudience || window.location.origin;
+    const project = deployName.trim() || "my-app";
+    const env = primaryEnv();
+    const ghEnv = (newTrigSub.trim().match(/:environment:([^:]+)$/) || [])[1];
+    const body = `{\\"project\\":\\"${project}\\",\\"environment\\":\\"${env}\\",\\"version\\":\\"$GITHUB_REF_NAME\\"}`;
+    return [
+      "name: deploy",
+      "on:",
+      "  release:",
+      "    types: [published]",
+      "",
+      "jobs:",
+      "  deploy:",
+      "    runs-on: ubuntu-latest",
+      ...(ghEnv ? [`    environment: ${ghEnv}`] : []),
+      "    permissions:",
+      "      id-token: write",
+      "      contents: read",
+      "    steps:",
+      "      - name: Request deploy",
+      "        run: |",
+      `          AUD="${aud}"`,
+      '          TOKEN=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \\',
+      '            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUD" | jq -r .value)',
+      '          curl -fsS -X POST "$AUD/v1/deploys" \\',
+      '            -H "Authorization: Bearer $TOKEN" \\',
+      '            -H "Content-Type: application/json" \\',
+      `            -d "${body}"`,
+      "",
+    ].join("\n");
+  };
+  const ghWorkflowLines = () => highlightYaml(ghWorkflowText());
+  // The trigger only works when the config file declares a `github` issuer.
+  const ghIssuerMissing = () => oidcIssuers !== null && !oidcIssuers.github;
+  const copyGhWorkflow = async () => {
+    try {
+      await navigator.clipboard.writeText(ghWorkflowText());
+      notify("ok", "Copied the workflow to the clipboard.");
+    } catch {
+      notify("err", "Could not copy to the clipboard.");
+    }
+  };
+
   const copyYaml = async () => {
     try {
       await navigator.clipboard.writeText(yamlView ? yamlView.yaml || "" : "");
@@ -2373,6 +2426,26 @@
               <label for="tr-gh-sub">Allowed OIDC subject (sub)</label>
               <input id="tr-gh-sub" type="text" :value="newTrigSub" @input="newTrigSub = $event.target.value" />
             </div>
+          </div>
+
+          <div class="oidc-snippet" :if="newTrigKind === 'github_oidc'">
+            <p class="oidc-warn" role="alert" :if="ghIssuerMissing()">
+              The server's config file declares no <code>github</code> issuer, so these deploys
+              will be refused. Add it under <code>issuers:</code> with
+              <code>url: https://token.actions.githubusercontent.com</code>.
+            </p>
+            <div class="oidc-snippet-head">
+              <span class="oidc-snippet-title">GitHub Actions workflow</span>
+              <button type="button" class="btn secondary sm" @click="copyGhWorkflow">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                Copy
+              </button>
+            </div>
+            <p class="muted oidc-snippet-help">
+              Save it as <code>.github/workflows/deploy.yml</code>. The job asks GitHub for a
+              short-lived token for this server; no secret is stored in the repository.
+            </p>
+            <pre class="code-block yaml" tabindex="0" aria-label="GitHub Actions workflow"><code><span class="code-line" :each="line in ghWorkflowLines()"><span :each="tok in line" :class="tok.c">{{ tok.t }}</span></span></code></pre>
           </div>
 
           <div class="form-row" :else>
