@@ -202,6 +202,11 @@
     envIdx = 0;
   };
 
+  const focusEnv = (field) => {
+    envField = field;
+    envIdx = 0;
+  };
+
   const pickEnv = (field, name) => {
     ENV_FIELDS[field].set(name);
     if (ENV_FIELDS[field].stage) markDirty(ENV_FIELDS[field].stage);
@@ -1622,7 +1627,7 @@
                 :aria-expanded="envField === 'd-env' ? 'true' : 'false'"
                 placeholder="production"
                 :value="defaultEnv"
-                @focus="envField = 'd-env'; envIdx = 0"
+                @focus="focusEnv('d-env')"
                 @blur="envField = null"
                 @input="onEnvInput('d-env', $event.target.value)"
                 @keydown="onEnvKey($event, 'd-env')"
@@ -2291,7 +2296,7 @@
                   :aria-expanded="envField === 'dl-env' ? 'true' : 'false'"
                   placeholder="production"
                   :value="newDelivEnv"
-                  @focus="envField = 'dl-env'; envIdx = 0"
+                  @focus="focusEnv('dl-env')"
                   @blur="envField = null"
                   @input="onEnvInput('dl-env', $event.target.value)"
                   @keydown="onEnvKey($event, 'dl-env')"
