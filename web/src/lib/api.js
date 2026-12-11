@@ -94,6 +94,26 @@ export function navigate(to, replace = false) {
     window.history.pushState({}, "", url);
   }
   store.path = path;
+  revealActiveTabs();
+}
+
+/**
+ * Scrolls each horizontally overflowing sub navigation (mobile) so its active
+ * tab is in view, centred where possible. Runs after the view has re-rendered.
+ */
+export function revealActiveTabs() {
+  const reveal = () => {
+    for (const nav of document.querySelectorAll(".subnav")) {
+      const active = nav.querySelector("a.active, a[aria-current='page']");
+      if (!active || nav.scrollWidth <= nav.clientWidth) continue;
+      const a = active.getBoundingClientRect();
+      const n = nav.getBoundingClientRect();
+      const target = nav.scrollLeft + (a.left - n.left) - (nav.clientWidth - a.width) / 2;
+      nav.scrollTo({ left: Math.max(0, target), behavior: "smooth" });
+    }
+  };
+  // Two frames: the first lets the store change render, the second lays it out.
+  window.requestAnimationFrame(() => window.requestAnimationFrame(reveal));
 }
 
 // Normalise the address bar to the canonical form (the server redirects too,
@@ -106,6 +126,7 @@ export function navigate(to, replace = false) {
 
 window.addEventListener("popstate", () => {
   store.path = routePath(window.location.pathname);
+  revealActiveTabs();
 });
 
 export async function apiRequest(url, options = {}) {

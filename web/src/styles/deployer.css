@@ -4474,6 +4474,10 @@ c79-entity-icon {
 .entity-icon.kubernetes { background: #eaf1ff; color: #326ce5; }
 .entity-icon.helm { background: #e6f4f8; color: #0f6c8e; }
 .entity-icon.key { background: #fdf6e3; color: #a16207; }
+/* Webhook: the usual webhook mark colours, pink hook with two grey ones. */
+.entity-icon.webhook { background: #fbeef2; color: #4b4b4b; }
+.entity-icon.webhook .hook-pink { stroke: #c73a63; }
+.entity-icon.webhook .hook-grey { stroke: #4b4b4b; }
 
 .type-card .entity-icon {
   grid-row: span 2;

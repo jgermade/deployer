@@ -1,5 +1,5 @@
 <script :setup>
-  const [{ store, navigate }, UsersPage, AuditPage, SettingsPage, StyleguidePage] = await $importAll([
+  const [{ store, navigate, revealActiveTabs }, UsersPage, AuditPage, SettingsPage, StyleguidePage] = await $importAll([
     "../lib/api.js",
     "./UsersPage.html",
     "./AuditPage.html",
@@ -27,6 +27,9 @@
               : "audit";
 
   const go = (to) => navigate(to);
+
+  // Opened straight on a tab that sits off-screen in the mobile strip.
+  revealActiveTabs();
 </script>
 
 <main class="wrap view-enter">
