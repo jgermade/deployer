@@ -786,7 +786,7 @@
     runAction(action);
   };
 
-  const addPendingAndContinue = () => {
+  const addPendingAndContinue = async () => {
     const action = pendingAction;
     const add =
       activeTab === "triggers"
@@ -796,7 +796,7 @@
           : activeTab === "transforms"
             ? addTransform
             : addDelivery;
-    if (add()) runAction(action);
+    if (await add()) runAction(action);
   };
 
   const discardPendingAndContinue = () => {
@@ -813,9 +813,10 @@
   const closeModal = () => (addOpen ? cancelAdd() : requestAction("close"));
 
   // --- Stage add sub-modal ------------------------------------------------------
-  // Each step lists what is attached; "+ Add …" opens the add form in a panel
-  // inside the deploy dialog, over its body and footer (header and stepper stay
-  // visible, inert). Esc, the backdrop and Cancel close the panel, not the dialog.
+  // Each step lists what is attached; its cards open the add form in a panel
+  // inside the deploy dialog, over its body and footer, which go inert;
+  // the stepper still switches steps (see selectTab). Esc, the backdrop and
+  // Cancel close the panel, not the dialog.
   let addOpen = false;
   let addClosing = false;
   const ADDERS = { triggers: () => addTrigger(), fetches: () => addFetch(), transforms: () => addTransform(), deliveries: () => addDelivery() };
@@ -830,15 +831,18 @@
   };
 
   // Plays the exit animation, then unmounts the panel.
-  const closeAdd = () => {
-    if (!addOpen || addClosing) return;
-    addClosing = true;
-    afterSubModalExit(document.querySelector("#deploy-modal .sub-modal-layer"), () => {
-      addOpen = false;
-      addClosing = false;
-      (addOpener && addOpener.isConnected ? addOpener : document.querySelector("#deploy-modal .stage-add-open"))?.focus();
+  // Resolves once the panel is gone.
+  const closeAdd = (refocus = true) =>
+    new Promise((resolve) => {
+      if (!addOpen || addClosing) return resolve();
+      addClosing = true;
+      afterSubModalExit(document.querySelector("#deploy-modal .sub-modal-layer"), () => {
+        addOpen = false;
+        addClosing = false;
+        if (refocus) (addOpener && addOpener.isConnected ? addOpener : document.querySelector("#deploy-modal .stage-add-open"))?.focus();
+        resolve();
+      });
     });
-  };
 
   // Triggers: the step shows the provider cards; picking one opens the add form
   // for that provider (nothing typed yet, so not a draft).
@@ -907,8 +911,23 @@
 
   const onSheetDrag = (ev) => startSheetDrag(ev, () => closeModal());
 
-  const selectTab = (tab) => {
-    if (tab !== activeTab) requestAction(`tab:${tab}`);
+  // The stepper stays usable with a panel open: leaving drops what was typed
+  // there (after asking), closes the panel, then switches step.
+  const selectTab = async (tab) => {
+    if (tab === activeTab) return;
+    if (addOpen) {
+      if (dirty[activeTab]) {
+        const ok = await confirmAction({
+          title: `Discard this ${STAGE_NOUN[activeTab]}?`,
+          body: "What you typed has not been added to the deploy.",
+          confirmLabel: "Discard",
+        });
+        if (!ok) return;
+        markClean(activeTab);
+      }
+      await closeAdd(false);
+    }
+    requestAction(`tab:${tab}`);
   };
 
   const prevTab = () => {
@@ -1690,7 +1709,7 @@
       <button type="button" class="icon-btn" aria-label="Close" @click="closeModal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
     </div>
 
-    <div class="modal-stepper stepper-plain" role="tablist" aria-label="Deploy pipeline stages" :inert="addOpen">
+    <div class="modal-stepper stepper-plain" role="tablist" aria-label="Deploy pipeline stages">
       <button
         type="button"
         role="tab"
@@ -2014,7 +2033,7 @@
       </div>
 
     <!-- Sub-modal: a stage's add form, inside the deploy dialog. Its overlay covers
-         the body and the footer; the header and stepper stay visible but inert. -->
+         the body and the footer; the stepper above it still switches steps. -->
     <div :class="`sub-modal-layer${addClosing ? ' closing' : ''}`" :if="addOpen" @click="onAddBackdrop">
       <section class="sub-modal" role="dialog" aria-modal="true" aria-labelledby="stage-add-title" tabindex="-1" :if="activeTab === 'triggers'">
         <div class="modal-head">
