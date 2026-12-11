@@ -4768,11 +4768,11 @@ c79-entity-icon {
    SIGN IN: method tabs and one-time-code slots
    ========================================================================== */
 
+/* First thing in the card (no heading above): the strip sits on the card's top
+   edge, using the default .tabs bleed. */
 .tabs.auth-tabs {
-  margin-top: var(--space-4);
-  padding-top: 0;
+  padding-top: var(--space-2);
   background: none;
-  border-radius: 0;
 }
 
 .auth-tabs .tab-btn {
