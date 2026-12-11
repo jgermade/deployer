@@ -4361,6 +4361,53 @@ dialog.modal-dialog.wizard-dialog {
   animation: sub-modal-drop 0.18s var(--ease) reverse both;
 }
 
+/* Mobile: no modal-in-modal. The panel replaces the dialog's body and footer
+   (no scrim, full area) and slides in from the side like a next screen. */
+@media (max-width: 639.98px) {
+  .sub-modal-layer {
+    padding: 0;
+    background: var(--surface);
+    backdrop-filter: none;
+  }
+
+  .sub-modal {
+    max-width: none;
+    height: 100%;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    animation-name: sub-modal-swap;
+  }
+
+  .sub-modal-layer.closing .sub-modal {
+    animation-name: sub-modal-swap;
+  }
+
+  /* A next screen goes back, it does not close: arrow on the left, no ×
+     (the parent dialog's × is right above). */
+  .sub-modal .sub-modal-close {
+    display: none;
+  }
+}
+
+.sub-modal-back {
+  width: 32px;
+  height: 32px;
+  min-height: 0;
+  flex-shrink: 0;
+}
+
+@media (min-width: 640px) {
+  .sub-modal-back {
+    display: none;
+  }
+}
+
+@keyframes sub-modal-swap {
+  from { opacity: 0; transform: translateX(24px); }
+  to { opacity: 1; transform: none; }
+}
+
 @media (min-width: 640px) {
   .sub-modal-layer {
     padding: 0 var(--space-5) var(--space-5);
