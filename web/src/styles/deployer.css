@@ -3684,7 +3684,8 @@ dialog.modal-dialog.confirm-dialog {
   padding: var(--space-2) var(--space-4);
   /* A shade darker than --surface-subtle, so the strip reads apart from the head. */
   background: #e7ecf2;
-  border-bottom: 1px solid var(--border-strong);
+  /* Same rule as the head above, so both edges of the strip match. */
+  border-bottom: 1px solid var(--border);
 }
 
 .step-btn {
@@ -3846,6 +3847,11 @@ dialog.modal-dialog.confirm-dialog {
   min-height: 0;
   padding: 0.35rem var(--space-2);
   font-size: var(--text-sm);
+}
+
+/* Keep the environment field apart from the close button. */
+.head-env + .icon-btn {
+  margin-left: var(--space-3);
 }
 
 .head-env .typeahead-list {
