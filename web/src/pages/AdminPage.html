@@ -1,40 +1,48 @@
 <script :setup>
-  const [{ store, navigate }, UsersPage, AuditPage, SettingsPage] = await $importAll([
+  const [{ store, navigate }, UsersPage, AuditPage, SettingsPage, StyleguidePage] = await $importAll([
     "../lib/api.js",
     "./UsersPage.html",
     "./AuditPage.html",
     "./SettingsPage.html",
+    "./StyleguidePage.html",
   ]);
 
   $: role = store.user ? store.user.role : "";
   $: canManageUsers = role === "owner" || role === "admin";
   $: canManageSettings = role === "owner";
 
-  // /admin opens the first section the user may see; /users, /audit and
-  // /settings are the canonical URLs of each section.
+  // /admin opens the first section the user may see; /users, /audit, /settings
+  // and /styleguide are the canonical URLs of each section.
   $: section =
     store.path === "/users" && canManageUsers
       ? "users"
       : store.path === "/settings" && canManageSettings
         ? "settings"
-        : store.path === "/audit"
-          ? "audit"
-          : canManageUsers
-            ? "users"
-            : "audit";
+        : store.path === "/styleguide"
+          ? "styleguide"
+          : store.path === "/audit"
+            ? "audit"
+            : canManageUsers
+              ? "users"
+              : "audit";
 
   const go = (to) => navigate(to);
 </script>
 
 <main class="wrap view-enter">
+  <!-- On desktop the audit log has its own entry in the side navigation, so it
+       gets its own heading and no Admin tabs; on mobile it stays an Admin tab. -->
   <header class="page-header">
-    <div>
+    <div :if="section === 'audit'">
+      <h1>Audit log</h1>
+    </div>
+    <div :if="section !== 'audit'">
       <h1>Admin</h1>
-      <p class="lede">Users and roles, the audit log and system email settings.</p>
+      <p class="lede">Users and roles, system email settings and the styleguide.</p>
     </div>
   </header>
 
-  <nav class="subnav" aria-label="Admin sections">
+  <nav :class="`subnav${section === 'audit' ? ' subnav-mobile-only' : ''}`" aria-label="Admin sections">
     <a
       href="/users/"
       :if="canManageUsers"
@@ -46,6 +54,7 @@
     </a>
     <a
       href="/audit/"
+      class="subnav-mobile"
       :class.active="section === 'audit'"
       :aria-current="section === 'audit' ? 'page' : null"
       @click.prevent="go('/audit/')"
@@ -61,9 +70,19 @@
     >
       Email (SMTP)
     </a>
+    <a
+      href="/styleguide/"
+      class="subnav-end"
+      :class.active="section === 'styleguide'"
+      :aria-current="section === 'styleguide' ? 'page' : null"
+      @click.prevent="go('/styleguide/')"
+    >
+      Styleguide
+    </a>
   </nav>
 
   <UsersPage :if="section === 'users'" />
   <SettingsPage :elseif="section === 'settings'" />
+  <StyleguidePage :elseif="section === 'styleguide'" />
   <AuditPage :else />
 </main>

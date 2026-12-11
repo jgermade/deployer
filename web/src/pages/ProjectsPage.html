@@ -552,7 +552,13 @@
   // Every way of closing ends in the native `close` event; in modal-only mode
   // that unmounts this component again.
   const onDialogClosed = () => {
-    if (modalOnly) store.newDeployOverlay = false;
+    if (!modalOnly) return;
+    // Unmount only after the close transition, or the sheet vanishes mid-way;
+    // skip it if the dialog was opened again meanwhile.
+    window.setTimeout(() => {
+      const dlg = getDialog();
+      if (!dlg || !dlg.open) store.newDeployOverlay = false;
+    }, 320);
   };
 
   // --- Unsaved stage drafts ---------------------------------------------------
@@ -1144,7 +1150,7 @@
 <main class="wrap view-enter" :if="!modalOnly">
   <header class="page-header">
     <div>
-      <h1>Projects</h1>
+      <h1>Deployments</h1>
       <p class="lede">
         Configure deployment pipelines: Triggers → Fetches → Transforms → Deliveries.
       </p>

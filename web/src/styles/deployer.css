@@ -381,7 +381,7 @@ button.link {
 
 /* --- Navigation rail ------------------------------------------------------
    Mobile: a fixed bottom tab bar (icon + label). md+: a fixed left icon rail
-   with the brand on top and Admin / Styleguide pinned to the bottom.
+   with the brand on top and Audit log / Admin pinned to the bottom.
    There are no dropdown menus anywhere. */
 .rail {
   position: fixed;
@@ -1280,6 +1280,36 @@ button.link {
   color: var(--fg);
 }
 
+/* Pushed to the right end of the tab strip (Admin → Styleguide). */
+.subnav a.subnav-end {
+  margin-left: auto;
+}
+
+/* Mobile tab bar active state for Admin while the audit log is open: on mobile the
+   audit log is an Admin tab; on desktop it has its own side-navigation entry. */
+.rail-item.rail-mobile-active {
+  color: var(--accent);
+}
+
+.rail-item.rail-mobile-active svg {
+  background: var(--accent-soft);
+}
+
+@media (min-width: 960px) {
+  .subnav a.subnav-mobile,
+  .subnav.subnav-mobile-only {
+    display: none;
+  }
+
+  .rail-item.rail-mobile-active:not(:hover) {
+    color: #c9d1e4;
+  }
+
+  .rail-item.rail-mobile-active svg {
+    background: transparent;
+  }
+}
+
 .subnav a.active,
 .subnav a[aria-current="page"],
 .tab-btn.active {
@@ -1447,6 +1477,14 @@ button.link {
 
 .tab-btn.active {
   background: transparent;
+}
+
+/* Tabs inside a form or dialog body: no card bleed, just the underline strip. */
+.tabs.inline-tabs {
+  margin: 0 0 var(--space-5);
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
 }
 
 .tab-btn:disabled {
@@ -3032,7 +3070,7 @@ select.dash-status-select {
 }
 
 .panel-footer,
-.activity-footer {
+.activity-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3059,7 +3097,45 @@ select.dash-status-select {
 .panel-footer a:hover,
 .activity-footer:hover { color: var(--accent-hover); }
 
-.activity-footer { justify-content: flex-end; margin-top: auto; }
+.activity-foot { margin-top: auto; }
+.activity-footer { margin-left: auto; }
+
+/* "rejected (n)" switch at the left of the activity footer. */
+.activity-toggle {
+  min-height: 0;
+  padding: 0.2rem 0.65rem;
+  color: #b4233a;
+  background: #fff1f3;
+  border: 1px solid #fbd3da;
+  border-radius: var(--radius-pill);
+  font-family: var(--sans);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.activity-toggle:hover { background: #ffe4e8; }
+
+.activity-toggle.active {
+  color: #3a4a6b;
+  background: var(--surface-alt);
+  border-color: var(--border);
+}
+
+.activity-bolt.rejected { color: #e11d38; }
+
+.activity-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.activity-text span {
+  color: #3a4a6b;
+  font-size: 0.9375rem;
+  overflow-wrap: anywhere;
+}
 
 .activity-panel {
   display: flex;
@@ -3144,20 +3220,6 @@ select.dash-status-select {
 .activity-list time { color: #5f6f8f; font-size: 0.875rem; white-space: nowrap; }
 .activity-empty { color: var(--muted); font-size: var(--text-sm); }
 
-.dashboard-utilities {
-  margin-top: var(--space-4);
-  padding: var(--space-4) var(--space-5);
-  background: var(--surface);
-  border: 1px solid var(--dash-line);
-  border-radius: 16px;
-  box-shadow: var(--dash-card-shadow);
-}
-
-.dashboard-utilities summary { color: var(--fg-secondary); font-weight: var(--weight-bold); cursor: pointer; }
-.dashboard-utilities form,
-.dashboard-utilities .dashboard-denials { margin-top: var(--space-4); }
-.dashboard-denials { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-2) var(--space-4); color: var(--fg-secondary); font-size: var(--text-sm); }
-.dashboard-denials span:first-child { color: var(--muted); }
 
 @media (min-width: 640px) {
   .dashboard-header { flex-direction: row; align-items: center; justify-content: space-between; }
@@ -3271,7 +3333,13 @@ select.dash-status-select {
    sm+: centred dialog.
    ========================================================================== */
 
+/* Layout lives on the base rule, not on [open]: while the close transition runs
+   the dialog is no longer [open] nor :modal, and anything set only there (flex
+   column, the UA's fixed positioning) would drop at once and make it jump. */
 dialog.modal-dialog {
+  position: fixed;
+  inset: 0;
+  flex-direction: column;
   width: 100%;
   max-width: 100%;
   height: auto;
@@ -3298,7 +3366,6 @@ dialog.modal-dialog#deploy-modal {
 
 dialog.modal-dialog[open] {
   display: flex;
-  flex-direction: column;
   transform: none;
 }
 
@@ -3865,51 +3932,6 @@ dialog.modal-dialog.confirm-dialog {
   color: var(--surface);
   font-size: var(--text-2xs);
   font-weight: var(--weight-bold);
-}
-
-/* --- Segmented pills (e.g. GitLab OAuth vs token) ------------------------ */
-.provider-pills {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-2);
-  margin-bottom: var(--space-4);
-}
-
-@media (min-width: 760px) {
-  .provider-pills {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-
-  .provider-pills-2 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-.provider-pill {
-  min-height: var(--control-h);
-  padding: 0 var(--space-3);
-  background: var(--surface);
-  color: var(--fg-secondary);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-sm);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-semibold);
-  cursor: pointer;
-}
-
-.provider-pill:hover {
-  border-color: var(--border-control);
-  background: var(--surface-alt);
-  color: var(--fg);
-}
-
-.provider-pill.active,
-.provider-pill[aria-pressed="true"] {
-  background: var(--accent-soft);
-  color: var(--accent);
-  border-color: var(--brand);
-  box-shadow: 0 0 0 1px var(--brand);
 }
 
 /* --- Messaging app picker (integration wizard) ---------------------------- */

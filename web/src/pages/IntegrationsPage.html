@@ -741,9 +741,9 @@
 
         <!-- GitHub -->
         <div :if="provider === 'github'">
-          <div class="provider-pills provider-pills-2" role="group" aria-label="Connection method" :if="!editingGh">
-            <button type="button" class="provider-pill" :aria-pressed="ghMethod === 'oneclick' ? 'true' : 'false'" @click="ghMethod = 'oneclick'">1-click (recommended)</button>
-            <button type="button" class="provider-pill" :aria-pressed="ghMethod === 'manual' ? 'true' : 'false'" @click="ghMethod = 'manual'">Manual / Enterprise</button>
+          <div class="tabs inline-tabs" role="tablist" aria-label="Connection method" :if="!editingGh">
+            <button type="button" role="tab" class="tab-btn" :class.active="ghMethod === 'oneclick'" :aria-selected="ghMethod === 'oneclick' ? 'true' : 'false'" @click="ghMethod = 'oneclick'">1-click (recommended)</button>
+            <button type="button" role="tab" class="tab-btn" :class.active="ghMethod === 'manual'" :aria-selected="ghMethod === 'manual' ? 'true' : 'false'" @click="ghMethod = 'manual'">Manual / Enterprise</button>
           </div>
           <div :if="ghMethod === 'oneclick'">
             <label for="gh-org">GitHub organization</label>
@@ -792,9 +792,9 @@
               <input id="gl-base" type="text" required placeholder="https://gitlab.com" :value="glBaseUrl" @input="glBaseUrl = $event.target.value" />
             </div>
           </div>
-          <div class="provider-pills provider-pills-2" role="group" aria-label="Connection method">
-            <button type="button" class="provider-pill" :aria-pressed="glAuthMode === 'oauth' ? 'true' : 'false'" @click="glAuthMode = 'oauth'">OAuth application</button>
-            <button type="button" class="provider-pill" :aria-pressed="glAuthMode === 'token' ? 'true' : 'false'" @click="glAuthMode = 'token'">Access token</button>
+          <div class="tabs inline-tabs" role="tablist" aria-label="Connection method">
+            <button type="button" role="tab" class="tab-btn" :class.active="glAuthMode === 'oauth'" :aria-selected="glAuthMode === 'oauth' ? 'true' : 'false'" @click="glAuthMode = 'oauth'">OAuth application</button>
+            <button type="button" role="tab" class="tab-btn" :class.active="glAuthMode === 'token'" :aria-selected="glAuthMode === 'token' ? 'true' : 'false'" @click="glAuthMode = 'token'">Access token</button>
           </div>
           <div :if="glAuthMode === 'oauth'">
             <ul class="wizard-notes">

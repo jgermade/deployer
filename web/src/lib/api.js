@@ -17,6 +17,9 @@ export const store = $reactive({
   toasts: [],
   // Pending confirmation shown by the app-level confirm dialog (see confirmAction).
   confirm: null,
+  // What the confirm dialog shows. Unlike `confirm`, it is not cleared when the
+  // dialog settles, so the text stays put while the close transition runs.
+  confirmView: { title: "", body: "", confirmLabel: "Confirm", tone: "danger" },
   openNewDeployModal: false,
   // True while the create-deploy dialog is shown over the current view.
   newDeployOverlay: false,
@@ -43,6 +46,7 @@ export function confirmAction({ title, body = "", confirmLabel = "Delete", tone 
   if (store.confirm) settleConfirm(false);
   return new Promise((resolve) => {
     store.confirm = { title, body, confirmLabel, tone, resolve };
+    store.confirmView = { title, body, confirmLabel, tone };
     window.requestAnimationFrame(() => {
       const dlg = document.getElementById("confirm-dialog");
       if (dlg && !dlg.open) dlg.showModal();

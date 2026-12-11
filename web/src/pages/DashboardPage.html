@@ -6,15 +6,12 @@
   let loading = true;
   let deploys = [];
   let denials = [];
-  let projects = [];
   let envNames = [];
   let search = "";
   let envFilter = "all";
   let statusFilter = "all";
-  let dispatchProject = "";
-  let dispatchEnv = "";
-  let dispatchVersion = "";
-  let dispatching = false;
+  // Recent Activity panel: latest deployments, or the rejected requests.
+  let activityView = "recent";
 
   const averageDurationText = (items) => {
     const durations = items
@@ -152,10 +149,7 @@
       const data = await apiGet("/api/admin/dashboard");
       deploys = data.deploys || [];
       denials = data.denials || [];
-      projects = data.projects || [];
       envNames = data.env_names || [];
-      if (!dispatchProject && projects.length > 0) dispatchProject = projects[0];
-      if (!dispatchEnv && envNames.length > 0) dispatchEnv = envNames[0];
     } catch (e) {
       notify("err", e.message);
     } finally {
@@ -205,24 +199,6 @@
   const goToAudit = () => navigate("/audit/");
   const openDeploy = (id) => navigate(`/deploys/${id}/`);
 
-  const dispatchDeploy = async () => {
-    dispatching = true;
-    try {
-      const res = await apiPost("/api/admin/deploys/dispatch", {
-        project: dispatchProject,
-        environment: dispatchEnv,
-        version: dispatchVersion,
-      });
-      notify("ok", res.message || "Deploy dispatched.");
-      dispatchVersion = "";
-      await load();
-    } catch (e) {
-      notify("err", e.message);
-    } finally {
-      dispatching = false;
-    }
-  };
-
   const cancelDeploy = async (id) => {
     if (
       !(await confirmAction({
@@ -248,8 +224,8 @@
 <main class="wrap dashboard-page view-enter">
   <header class="dashboard-header">
     <div>
-      <h1>Deployments</h1>
-      <p>Manage your deployments and pipelines</p>
+      <h1>Dashboard</h1>
+      <p>Overview of your deployments and pipelines</p>
     </div>
     <div class="dashboard-tools">
       <label class="dashboard-search">
@@ -492,12 +468,13 @@
 
     <aside class="activity-panel" aria-labelledby="activity-title">
       <div class="activity-heading">
-        <span class="activity-bolt" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+        <span :class="`activity-bolt${activityView === 'rejected' ? ' rejected' : ''}`" aria-hidden="true">
+          <svg :if="activityView === 'recent'" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+          <svg :else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/></svg>
         </span>
-        <h2 id="activity-title">Recent Activity</h2>
+        <h2 id="activity-title">{{ activityView === "recent" ? "Recent Activity" : "Rejected requests" }}</h2>
       </div>
-      <ol class="activity-list">
+      <ol class="activity-list" :if="activityView === 'recent'">
         <li :if="deploys.length === 0" class="activity-empty">Activity will appear when deployments are created.</li>
         <li :each="deployment in deploys.slice(0, 5)" :class="`activity-item ${deployment.status}`">
           <span :class="`activity-dot ${deployment.status}`"></span>
@@ -508,43 +485,30 @@
           <time>{{ relativeTime(deployment.finished_at || deployment.requested_at) }}</time>
         </li>
       </ol>
-      <a class="activity-footer" href="/audit/" @click.prevent="goToAudit">View all activity <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+      <ol class="activity-list" :else>
+        <li :if="denials.length === 0" class="activity-empty">No rejected requests.</li>
+        <li :each="denial in denials" class="activity-item failed">
+          <span class="activity-dot failed"></span>
+          <div class="activity-text">
+            <strong>{{ denial.project }} · {{ denial.environment }}</strong>
+            <span>{{ denial.reason }}</span>
+          </div>
+          <time>{{ relativeTime(denial.at) }}</time>
+        </li>
+      </ol>
+      <footer class="activity-foot">
+        <button
+          type="button"
+          :class="`activity-toggle${activityView === 'rejected' ? ' active' : ''}`"
+          :if="denials.length > 0 || activityView === 'rejected'"
+          :aria-pressed="activityView === 'rejected' ? 'true' : 'false'"
+          @click="activityView = activityView === 'recent' ? 'rejected' : 'recent'"
+        >
+          {{ activityView === "recent" ? `rejected (${denials.length})` : "← recent" }}
+        </button>
+        <a class="activity-footer" href="/audit/" @click.prevent="goToAudit">View all activity <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+      </footer>
     </aside>
   </div>
 
-  <details class="dashboard-utilities" :if="canOperate && projects.length > 0">
-    <summary>Manual deploy</summary>
-    <form @submit.prevent="dispatchDeploy">
-      <div class="form-row">
-        <div>
-          <label for="d-proj">Deploy</label>
-          <select id="d-proj" class="cselect" :value="dispatchProject" @change="dispatchProject = $event.target.value">
-            <button type="button"><selectedcontent></selectedcontent></button>
-            <option :each="project in projects" :value="project"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>{{ project }}</option>
-          </select>
-        </div>
-        <div>
-          <label for="d-env">Environment</label>
-          <select id="d-env" class="cselect" :value="dispatchEnv" @change="dispatchEnv = $event.target.value">
-            <button type="button"><selectedcontent></selectedcontent></button>
-            <option :each="env in envNames" :value="env"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>{{ env }}</option>
-          </select>
-        </div>
-        <div>
-          <label for="d-ver">Version / tag</label>
-          <input id="d-ver" type="text" required placeholder="v1.2.3" :value="dispatchVersion" @input="dispatchVersion = $event.target.value" />
-        </div>
-      </div>
-      <button class="btn" type="submit" :disabled="dispatching">{{ dispatching ? "Dispatching…" : "Dispatch deploy" }}</button>
-    </form>
-  </details>
-
-  <details class="dashboard-utilities" :if="denials.length > 0">
-    <summary>Rejected requests ({{ denials.length }})</summary>
-    <div class="dashboard-denials" :each="denial in denials">
-      <span>{{ relativeTime(denial.at) }}</span>
-      <strong>{{ denial.project }} / {{ denial.environment }}</strong>
-      <span>{{ denial.reason }}</span>
-    </div>
-  </details>
 </main>
