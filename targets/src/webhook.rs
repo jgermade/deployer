@@ -44,14 +44,25 @@ pub fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
     hex::encode(outer.finalize())
 }
 
+/// Where the HMAC signing secret comes from.
+#[derive(Clone, Copy)]
+pub enum Secret<'a> {
+    /// No signature header.
+    None,
+    /// Read from this environment variable (YAML `secret_env`).
+    Env(&'a str),
+    /// A value the server already resolved (Keys → Secrets).
+    Stored(&'a str),
+}
+
 pub async fn run(
     url: &str,
-    secret_env: Option<&str>,
+    secret: Secret<'_>,
     job: &Job,
     timeout: Duration,
 ) -> Result<(), String> {
-    let secret = match secret_env {
-        Some(var) => {
+    let secret = match secret {
+        Secret::Env(var) => {
             let val = std::env::var(var)
                 .map_err(|_| format!("webhook target secret env var {var:?} is not set"))?;
             if val.is_empty() {
@@ -59,7 +70,8 @@ pub async fn run(
             }
             Some(val.into_bytes())
         }
-        None => None,
+        Secret::Stored(val) => Some(val.as_bytes().to_vec()),
+        Secret::None => None,
     };
 
     let client = reqwest::Client::builder()

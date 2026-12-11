@@ -912,3 +912,169 @@ fn custom_webhook_policy_checks_project_env_and_version() {
         Err(CustomWebhookDenial::InvalidVersion("latest".into()))
     );
 }
+
+#[test]
+fn admin_trigger_deploy_follows_the_projects_manual_dispatch_role() {
+    use deployer_config::AdminRole;
+    use deployer_policy::{AdminAction, AdminDenial, authorize_admin};
+
+    let expires = NOW + 600;
+    let dispatch = |cfg: &Config, role: AdminRole| {
+        authorize_admin(
+            cfg,
+            "someone@example.com",
+            Some(role),
+            expires,
+            AdminAction::TriggerDeploy {
+                project: "app",
+                environment: "production",
+                version: "v1.2.3",
+            },
+            NOW,
+        )
+        .map(|g| g.role)
+    };
+    let with_manual = |min: Option<AdminRole>| {
+        let mut cfg = config_with_admin();
+        for project in cfg.projects.values_mut() {
+            project.manual_dispatch = min;
+        }
+        cfg
+    };
+
+    // YAML projects keep the historical minimum: admin and above.
+    let yaml = config_with_admin();
+    assert!(
+        yaml.projects
+            .values()
+            .all(|p| p.manual_dispatch == Some(AdminRole::Admin))
+    );
+
+    // "Anyone": members may dispatch.
+    let anyone = with_manual(Some(AdminRole::Member));
+    for role in [AdminRole::Member, AdminRole::Admin, AdminRole::Owner] {
+        assert_eq!(dispatch(&anyone, role), Ok(role));
+    }
+
+    // "Owners only": members and admins are denied with the project's minimum.
+    let owners = with_manual(Some(AdminRole::Owner));
+    for role in [AdminRole::Member, AdminRole::Admin] {
+        assert_eq!(
+            dispatch(&owners, role),
+            Err(AdminDenial::InsufficientRole {
+                role,
+                required: AdminRole::Owner,
+            })
+        );
+    }
+    assert_eq!(dispatch(&owners, AdminRole::Owner), Ok(AdminRole::Owner));
+
+    // No manual trigger: nobody may dispatch, owners included.
+    let off = with_manual(None);
+    for role in [AdminRole::Member, AdminRole::Admin, AdminRole::Owner] {
+        assert_eq!(
+            dispatch(&off, role),
+            Err(AdminDenial::ManualDispatchDisabled("app".to_owned()))
+        );
+    }
+
+    // Unknown targets are still reported before the dispatch setting.
+    assert_eq!(
+        authorize_admin(
+            &off,
+            "owner@example.com",
+            Some(AdminRole::Owner),
+            expires,
+            AdminAction::TriggerDeploy {
+                project: "nope",
+                environment: "production",
+                version: "v1.2.3",
+            },
+            NOW,
+        ),
+        Err(AdminDenial::UnknownProject("nope".to_owned()))
+    );
+}
+
+// --- `sub` patterns --------------------------------------------------------
+
+#[test]
+fn sub_pattern_star_matches_within_one_segment() {
+    use deployer_policy::sub_matches;
+    let tag = "project_path:owner/app:ref_type:tag:ref:v*";
+    assert!(sub_matches(
+        tag,
+        "project_path:owner/app:ref_type:tag:ref:v1.2.3"
+    ));
+    assert!(sub_matches(
+        tag,
+        "project_path:owner/app:ref_type:tag:ref:v"
+    ));
+    assert!(sub_matches(
+        "repo:owner/app:ref:refs/tags/v*",
+        "repo:owner/app:ref:refs/tags/v1/rc"
+    ));
+    assert!(sub_matches(
+        "repo:owner/app:environment:prod-*-eu",
+        "repo:owner/app:environment:prod-1-eu"
+    ));
+    for denied in [
+        // Another tag shape, branch, project, or an extra segment.
+        "project_path:owner/app:ref_type:tag:ref:1.2.3",
+        "project_path:owner/app:ref_type:branch:ref:v1",
+        "project_path:owner/other:ref_type:tag:ref:v1",
+        "project_path:owner/app:ref_type:tag:ref:v1:extra",
+        "project_path:owner/app:ref_type:tag",
+    ] {
+        assert!(!sub_matches(tag, denied), "{denied}");
+    }
+    // Exact values stay exact.
+    assert!(!sub_matches(SUB, "repo:owner/app:environment:production2"));
+    assert!(!sub_matches(
+        "repo:owner/app:environment:prod-*-eu",
+        "repo:owner/app:environment:prod-1-us"
+    ));
+}
+
+#[test]
+fn sub_pattern_allows_matching_tokens_only() {
+    let yaml = CONFIG.replace(
+        "sub: project_path:owner/app:ref_type:branch:ref:main",
+        "sub: project_path:owner/app:ref_type:tag:ref:v*",
+    );
+    let cfg = Config::from_yaml(&yaml).expect("config with a sub pattern");
+    let token = |sub: &str| {
+        claims(json!({
+            "iss": GITLAB, "aud": AUD, "sub": sub, "iat": NOW, "exp": NOW + 60,
+        }))
+    };
+    let decide = |c: &Claims| authorize(&cfg, c, "app", "production", DEPLOY, NOW);
+    assert!(decide(&token("project_path:owner/app:ref_type:tag:ref:v1.2.3")).is_ok());
+    assert_eq!(
+        decide(&token("project_path:owner/app:ref_type:branch:ref:v1")),
+        Err(Denial::NoMatchingRule)
+    );
+    assert_eq!(
+        decide(&token("project_path:owner/evil:ref_type:tag:ref:v1")),
+        Err(Denial::NoMatchingRule)
+    );
+}
+
+#[test]
+fn sub_patterns_that_widen_trust_are_rejected_by_config() {
+    for sub in [
+        "*",
+        "repo:*",
+        "repo:owner/*:environment:production",
+        "repo:owner/app:*",
+        "repo:owner/app:*:production",
+        "project_path:*/app:ref_type:tag:ref:v*",
+    ] {
+        let yaml = CONFIG.replace(
+            "sub: repo:owner/app:environment:staging",
+            &format!("sub: '{sub}'"),
+        );
+        let err = Config::from_yaml(&yaml).expect_err(sub);
+        assert!(err.to_string().contains("claims.sub"), "{sub}: {err}");
+    }
+}

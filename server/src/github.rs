@@ -396,6 +396,53 @@ pub async fn exchange_app_manifest(
     })
 }
 
+/// Returns the login of the account (user or organization) an installation of
+/// this App lives on. Signed with the App's own key, so it also proves the
+/// installation belongs to this App: GitHub answers 404 for anyone else's.
+pub async fn installation_account(
+    app_id: u64,
+    installation_id: u64,
+    pem: &str,
+    api_base: &str,
+) -> Result<String, String> {
+    let der = decode_rsa_pem_to_der(pem)?;
+    let encoding_key = EncodingKey::from_rsa_der(&der);
+    let now_secs = now();
+    let claims = AppJwtClaims {
+        iss: app_id.to_string(),
+        iat: now_secs.saturating_sub(60),
+        exp: now_secs.saturating_add(540),
+    };
+    let jwt = jsonwebtoken::encode(&Header::new(Algorithm::RS256), &claims, &encoding_key)
+        .map_err(|e| format!("cannot sign GitHub App JWT: {e}"))?;
+    let client = github_http_client()?;
+    let base = api_base.trim_end_matches('/');
+    let res = client
+        .get(format!("{base}/app/installations/{installation_id}"))
+        .bearer_auth(&jwt)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+        .send()
+        .await
+        .map_err(|e| format!("GitHub installation request failed: {e}"))?;
+    if !res.status().is_success() {
+        return Err(format!(
+            "GitHub installation request returned HTTP {}",
+            res.status()
+        ));
+    }
+    let val: serde_json::Value = res
+        .json()
+        .await
+        .map_err(|e| format!("invalid GitHub installation JSON: {e}"))?;
+    val.get("account")
+        .and_then(|a| a.get("login"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|l| is_valid_github_segment(l))
+        .map(str::to_owned)
+        .ok_or_else(|| "GitHub installation has no account login".to_owned())
+}
+
 /// Lists repositories accessible to the connected GitHub App installation.
 pub async fn list_installation_repos(
     app_id: u64,

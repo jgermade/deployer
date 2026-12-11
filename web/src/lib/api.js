@@ -13,11 +13,16 @@ export const store = $reactive({
     smtp_tls: "starttls",
   },
   user: null,
-  path: window.location.pathname || "/",
+  path: routePath(window.location.pathname),
   toasts: [],
   // Pending confirmation shown by the app-level confirm dialog (see confirmAction).
   confirm: null,
+  // What the confirm dialog shows. Unlike `confirm`, it is not cleared when the
+  // dialog settles, so the text stays put while the close transition runs.
+  confirmView: { title: "", body: "", confirmLabel: "Confirm", tone: "danger" },
   openNewDeployModal: false,
+  // True while the create-deploy dialog is shown over the current view.
+  newDeployOverlay: false,
 });
 
 let nextToastId = 1;
@@ -41,6 +46,7 @@ export function confirmAction({ title, body = "", confirmLabel = "Delete", tone 
   if (store.confirm) settleConfirm(false);
   return new Promise((resolve) => {
     store.confirm = { title, body, confirmLabel, tone, resolve };
+    store.confirmView = { title, body, confirmLabel, tone };
     window.requestAnimationFrame(() => {
       const dlg = document.getElementById("confirm-dialog");
       if (dlg && !dlg.open) dlg.showModal();
@@ -56,18 +62,71 @@ export function settleConfirm(ok) {
   if (pending) pending.resolve(Boolean(ok));
 }
 
+/**
+ * Internal route form used by `store.path`: no trailing slash ("/" stays "/"),
+ * so views can compare against "/keys" or match /^\/deploys\/(\d+)$/.
+ */
+export function routePath(path) {
+  const trimmed = String(path || "/").replace(/\/+$/, "");
+  return trimmed || "/";
+}
+
+/**
+ * Canonical page URL: every page ends with a slash ("/keys/",
+ * "/deploys/7/"), which maps cleanly onto static hosting rewrites.
+ * A query string or hash is kept as-is.
+ */
+export function pageUrl(to) {
+  const target = String(to || "/");
+  const cut = target.search(/[?#]/);
+  const path = routePath(cut === -1 ? target : target.slice(0, cut));
+  const suffix = cut === -1 ? "" : target.slice(cut);
+  return (path === "/" ? "/" : `${path}/`) + suffix;
+}
+
 export function navigate(to, replace = false) {
-  if (to === store.path) return;
+  const url = pageUrl(to);
+  const path = routePath(url.split(/[?#]/)[0]);
+  if (path === store.path && url === window.location.pathname + window.location.search) return;
   if (replace) {
-    window.history.replaceState({}, "", to);
+    window.history.replaceState({}, "", url);
   } else {
-    window.history.pushState({}, "", to);
+    window.history.pushState({}, "", url);
   }
-  store.path = to;
+  store.path = path;
+  revealActiveTabs();
+}
+
+/**
+ * Scrolls each horizontally overflowing sub navigation (mobile) so its active
+ * tab is in view, centred where possible. Runs after the view has re-rendered.
+ */
+export function revealActiveTabs() {
+  const reveal = () => {
+    for (const nav of document.querySelectorAll(".subnav")) {
+      const active = nav.querySelector("a.active, a[aria-current='page']");
+      if (!active || nav.scrollWidth <= nav.clientWidth) continue;
+      const a = active.getBoundingClientRect();
+      const n = nav.getBoundingClientRect();
+      const target = nav.scrollLeft + (a.left - n.left) - (nav.clientWidth - a.width) / 2;
+      nav.scrollTo({ left: Math.max(0, target), behavior: "smooth" });
+    }
+  };
+  // Two frames: the first lets the store change render, the second lays it out.
+  window.requestAnimationFrame(() => window.requestAnimationFrame(reveal));
+}
+
+// Normalise the address bar to the canonical form (the server redirects too,
+// but the Vite dev server does not).
+{
+  const { pathname, search, hash } = window.location;
+  const canonical = pageUrl(pathname);
+  if (canonical !== pathname) window.history.replaceState({}, "", canonical + search + hash);
 }
 
 window.addEventListener("popstate", () => {
-  store.path = window.location.pathname || "/";
+  store.path = routePath(window.location.pathname);
+  revealActiveTabs();
 });
 
 export async function apiRequest(url, options = {}) {
@@ -128,9 +187,9 @@ export async function refreshState() {
     store.user = data.user || null;
 
     if (store.setupMode) {
-      if (store.path !== "/setup") navigate("/setup", true);
+      if (store.path !== "/setup") navigate("/setup/", true);
     } else if (!store.user) {
-      if (store.path !== "/login") navigate("/login", true);
+      if (store.path !== "/login") navigate("/login/", true);
     } else if (store.path === "/setup" || store.path === "/login") {
       navigate("/", true);
     }
@@ -148,7 +207,7 @@ export async function logout() {
     notify("err", e.message);
   }
   store.user = null;
-  navigate("/login", true);
+  navigate("/login/", true);
 }
 
 // --- WebAuthn helpers -------------------------------------------------------

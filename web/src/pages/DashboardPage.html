@@ -6,15 +6,12 @@
   let loading = true;
   let deploys = [];
   let denials = [];
-  let projects = [];
   let envNames = [];
   let search = "";
   let envFilter = "all";
   let statusFilter = "all";
-  let dispatchProject = "";
-  let dispatchEnv = "";
-  let dispatchVersion = "";
-  let dispatching = false;
+  // Recent Activity panel: latest deployments, or the rejected requests.
+  let activityView = "recent";
 
   const averageDurationText = (items) => {
     const durations = items
@@ -24,6 +21,75 @@
     const seconds = Math.round(durations.reduce((sum, duration) => sum + duration, 0) / durations.length);
     if (seconds < 60) return `${seconds}s`;
     return `${Math.round(seconds / 60)}m`;
+  };
+
+  // Smooth SVG path through the points of a series, scaled into a 150x48 box.
+  // Returns { line, area } so the card can draw a stroke and a soft fill.
+  const sparkPaths = (values) => {
+    const W = 150;
+    const H = 48;
+    const pad = 4;
+    const pts = values.length >= 2 ? values : [0, 0];
+    const max = Math.max(...pts);
+    const min = Math.min(...pts);
+    const span = max - min || 1;
+    const xy = pts.map((v, i) => [
+      (i / (pts.length - 1)) * W,
+      max === min ? H - pad - 6 : H - pad - ((v - min) / span) * (H - pad * 2 - 4),
+    ]);
+    let line = `M${xy[0][0].toFixed(1)} ${xy[0][1].toFixed(1)}`;
+    for (let i = 0; i < xy.length - 1; i++) {
+      const p0 = xy[i - 1] || xy[i];
+      const p1 = xy[i];
+      const p2 = xy[i + 1];
+      const p3 = xy[i + 2] || p2;
+      const c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6];
+      const c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
+      line += ` C${c1[0].toFixed(1)} ${c1[1].toFixed(1)} ${c2[0].toFixed(1)} ${c2[1].toFixed(1)} ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
+    }
+    return { line, area: `${line} L${W} ${H} L0 ${H} Z` };
+  };
+
+  // Chronological running series for the metric sparklines: real data only.
+  const metricSeries = (items) => {
+    const ordered = [...items].sort((a, b) => (a.requested_at || 0) - (b.requested_at || 0));
+    let total = 0;
+    let ok = 0;
+    let ko = 0;
+    const totals = [0];
+    const oks = [0];
+    const kos = [0];
+    const durations = [];
+    for (const item of ordered) {
+      total += 1;
+      if (item.status === "succeeded") ok += 1;
+      if (item.status === "failed") ko += 1;
+      totals.push(total);
+      oks.push(ok);
+      kos.push(ko);
+      if (item.finished_at && item.requested_at && item.finished_at >= item.requested_at) {
+        durations.push(item.finished_at - item.requested_at);
+      }
+    }
+    return {
+      total: sparkPaths(totals),
+      succeeded: sparkPaths(oks),
+      failed: sparkPaths(kos),
+      duration: sparkPaths(durations),
+    };
+  };
+
+  // Deploys in the last 30 days compared with the 30 days before.
+  const trendOf = (items) => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const window = 30 * 86400;
+    const recent = items.filter((i) => i.requested_at && nowS - i.requested_at < window).length;
+    const previous = items.filter(
+      (i) => i.requested_at && nowS - i.requested_at >= window && nowS - i.requested_at < window * 2,
+    ).length;
+    if (!previous) return null;
+    const pct = Math.round(((recent - previous) / previous) * 100);
+    return { up: pct >= 0, text: `${pct >= 0 ? "+" : ""}${pct}%` };
   };
 
   const filterDeploys = (items, envF, statusF, q) => {
@@ -74,6 +140,8 @@
   $: successRate = deploys.length > 0 ? Math.round((succeeded / deploys.length) * 100) : 0;
   $: failureRate = deploys.length > 0 ? Math.round((failed / deploys.length) * 100) : 0;
   $: averageDuration = averageDurationText(deploys);
+  $: sparks = metricSeries(deploys);
+  $: trend = trendOf(deploys);
 
   const load = async () => {
     loading = true;
@@ -81,10 +149,7 @@
       const data = await apiGet("/api/admin/dashboard");
       deploys = data.deploys || [];
       denials = data.denials || [];
-      projects = data.projects || [];
       envNames = data.env_names || [];
-      if (!dispatchProject && projects.length > 0) dispatchProject = projects[0];
-      if (!dispatchEnv && envNames.length > 0) dispatchEnv = envNames[0];
     } catch (e) {
       notify("err", e.message);
     } finally {
@@ -117,32 +182,22 @@
     return "other";
   };
 
+  // Repository path from the OIDC subject (GitHub `repo:owner/name:…`,
+  // GitLab `project_path:group/name:…`); falls back to the version.
+  const sourceOf = (deploy) => {
+    const m = /^(?:repo|project_path):([^:]+)/.exec(deploy.subject || "");
+    return m ? m[1] : deploy.version;
+  };
+
   const statusClass = (status) => `dash-status ${status}`;
-  const goToDeploys = () => navigate("/deploys");
+  const goToDeploys = () => navigate("/deploys/");
+  // Opens the create-deploy dialog over the dashboard, without leaving it.
   const startNewDeploy = () => {
     store.openNewDeployModal = true;
-    navigate("/deploys");
+    store.newDeployOverlay = true;
   };
-  const goToAudit = () => navigate("/audit");
-  const openDeploy = (id) => navigate(`/deploys/${id}`);
-
-  const dispatchDeploy = async () => {
-    dispatching = true;
-    try {
-      const res = await apiPost("/api/admin/deploys/dispatch", {
-        project: dispatchProject,
-        environment: dispatchEnv,
-        version: dispatchVersion,
-      });
-      notify("ok", res.message || "Deploy dispatched.");
-      dispatchVersion = "";
-      await load();
-    } catch (e) {
-      notify("err", e.message);
-    } finally {
-      dispatching = false;
-    }
-  };
+  const goToAudit = () => navigate("/audit/");
+  const openDeploy = (id) => navigate(`/deploys/${id}/`);
 
   const cancelDeploy = async (id) => {
     if (
@@ -169,8 +224,8 @@
 <main class="wrap dashboard-page view-enter">
   <header class="dashboard-header">
     <div>
-      <h1>Deployments</h1>
-      <p>Manage your deployments and pipelines</p>
+      <h1>Dashboard</h1>
+      <p>Overview of your deployments and pipelines</p>
     </div>
     <div class="dashboard-tools">
       <label class="dashboard-search">
@@ -178,66 +233,104 @@
         <span class="visually-hidden">Search deployments</span>
         <input type="search" placeholder="Search deployments…" :value="search" @input="search = $event.target.value" />
       </label>
-      <button type="button" class="dashboard-bell" aria-label="Refresh deployment data" :disabled="loading" @click="load">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
-        <span class="dashboard-bell-dot" :if="active > 0"></span>
-      </button>
     </div>
   </header>
 
   <section class="dashboard-hero" aria-labelledby="dashboard-hero-title">
-    <div class="hero-rocket" aria-hidden="true">
-      <svg viewBox="0 0 140 120" fill="none">
-        <ellipse cx="42" cy="100" rx="34" ry="12" fill="rgba(255,255,255,0.85)"/>
-        <ellipse cx="24" cy="104" rx="18" ry="8" fill="rgba(255,255,255,0.75)"/>
-        <path d="M40 82c-12 4-20 12-24 23 11-2 20-8 26-18l-2-5Z" fill="#ffb838"/>
-        <path d="M46 78c-9 5-15 11-18 19 9-2 16-7 21-15l-3-4Z" fill="#ff5a1f"/>
-        <path d="M51 66 32 70l10 11 9-15ZM72 87l-4 19-11-10 15-9Z" fill="#e6480e"/>
-        <path d="M98 16c-22 4-44 21-57 46l18 18c25-13 42-35 46-57-2-3-4-5-7-7Z" fill="url(#heroRocketBody)"/>
-        <path d="M98 16c-9 2-19 7-28 14l21 21c7-9 12-19 14-28-2-3-4-5-7-7Z" fill="#ff3d00"/>
-        <circle cx="77" cy="44" r="10.5" fill="#1e293b" stroke="#ffd8bf" stroke-width="2.5"/>
-        <circle cx="74" cy="41" r="3.8" fill="#93c5fd"/>
-        <defs>
-          <linearGradient id="heroRocketBody" x1="42" y1="80" x2="104" y2="18" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#ff8c2b"/>
-            <stop offset="55%" stop-color="#ff5a1f"/>
-            <stop offset="100%" stop-color="#e03a00"/>
-          </linearGradient>
-        </defs>
-      </svg>
-    </div>
     <div class="hero-copy">
-      <h2 id="dashboard-hero-title">Create your first deployment</h2>
-      <p>Set up a deployment pipeline in just a few steps.</p>
+      <h2 id="dashboard-hero-title">Your deployments, <span class="hero-accent">orchestrated.</span></h2>
+      <p :if="deploys.length === 0">Create your first deployment pipeline in a few steps.</p>
+      <p :else>Manage your environments, automate pipelines and ship with confidence.</p>
       <button type="button" class="btn dashboard-primary" @click="startNewDeploy">
-        <span aria-hidden="true">+</span> New deployment <span aria-hidden="true">→</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        New deployment
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
       </button>
     </div>
-    <div class="hero-grid" aria-hidden="true"></div>
+    <div class="hero-ribbons" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+    <!-- Isometric network: an orange core orchestrating glass nodes
+         (generated geometry, uneven distances, nearer nodes larger; animated in CSS, still under reduced motion). -->
+    <div class="hero-art" aria-hidden="true">
+      <svg class="hero-net" viewBox="62 14 476 236" fill="none" aria-hidden="true">
+      <defs>
+      <radialGradient id="netCoreGlow" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#ff7a1a" stop-opacity="0.55"/><stop offset="0.45" stop-color="#ff5a0f" stop-opacity="0.18"/><stop offset="1" stop-color="#ff5a0f" stop-opacity="0"/></radialGradient>
+      <linearGradient id="netTop" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffc06a"/><stop offset="1" stop-color="#ff7a1a"/></linearGradient>
+      <linearGradient id="netLeft" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff7a1a"/><stop offset="1" stop-color="#c2410c"/></linearGradient>
+      <linearGradient id="netRight" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e2530a"/><stop offset="1" stop-color="#8f2d08"/></linearGradient>
+      <linearGradient id="netLink" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff8a3d"/><stop offset="1" stop-color="#8b7bff"/></linearGradient>
+      <linearGradient id="netGlassTop" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a99bff" stop-opacity="0.55"/><stop offset="1" stop-color="#6d5dfc" stop-opacity="0.25"/></linearGradient>
+      <linearGradient id="netGlassSide" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5b4bd8" stop-opacity="0.45"/><stop offset="1" stop-color="#2a2570" stop-opacity="0.2"/></linearGradient>
+      </defs>
+      <ellipse cx="300" cy="134" rx="170" ry="85" fill="url(#netCoreGlow)" class="net-glow"/>
+      <polygon points="300,84 420,144 300,204 180,144" stroke="#8b7bff" stroke-opacity="0.1" stroke-width="1"/>
+      <polygon points="300,99 390,144 300,189 210,144" stroke="#8b7bff" stroke-opacity="0.14" stroke-width="1"/>
+      <polygon points="300,114 360,144 300,174 240,144" stroke="#8b7bff" stroke-opacity="0.18" stroke-width="1"/>
+      <g class="net-links" stroke="url(#netLink)" stroke-width="1.6" stroke-linecap="round">
+      <path d="M300 134L92 62.5" stroke-opacity="0.6"/>
+      <path d="M300 134L196 170.9" stroke-opacity="0.6"/>
+      <path d="M300 134L252 219.3" stroke-opacity="0.6"/>
+      <path d="M300 134L446 47.8" stroke-opacity="0.6"/>
+      <path d="M300 134L498 163" stroke-opacity="0.6"/>
+      <path d="M300 134L370 213.5" stroke-opacity="0.6"/>
+      </g>
+      <g class="net-flow" stroke="#ffd2a8" stroke-width="2.2" stroke-linecap="round">
+      <path pathLength="100" d="M300 134L92 62.5"/>
+      <path pathLength="100" d="M300 134L196 170.9"/>
+      <path pathLength="100" d="M300 134L252 219.3"/>
+      <path pathLength="100" d="M300 134L446 47.8"/>
+      <path pathLength="100" d="M300 134L498 163"/>
+      <path pathLength="100" d="M300 134L370 213.5"/>
+      </g>
+      <g fill="#ffb070">
+      <circle cx="196" cy="98.3" r="2.6"/>
+      <circle cx="248" cy="152.4" r="2.6"/>
+      <circle cx="276" cy="176.7" r="2.6"/>
+      <circle cx="373" cy="90.9" r="2.6"/>
+      <circle cx="399" cy="148.5" r="2.6"/>
+      <circle cx="335" cy="173.8" r="2.6"/>
+      </g>
+      <g class="net-sats">
+      <g class="net-sat"><g class="net-hit"><polygon points="75,52 92,60.5 92,78.9 75,70.4" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.85"/><polygon points="109,52 92,60.5 92,78.9 109,70.4" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.85"/><polygon points="92,43.5 109,52 92,60.5 75,52" fill="url(#netGlassTop)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.85"/></g><circle class="net-ping" cx="92" cy="62.5" r="12.8" stroke="#ffb070" stroke-width="1.4"/><circle class="net-dot" cx="92" cy="62.5" r="1.9" fill="#ffb070"/></g>
+      <g class="net-sat"><g class="net-hit"><polygon points="172,156 196,168 196,193.9 172,181.9" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.85"/><polygon points="220,156 196,168 196,193.9 220,181.9" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.85"/><polygon points="196,144 220,156 196,168 172,156" fill="url(#netGlassTop)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.85"/></g><circle class="net-ping" cx="196" cy="170.9" r="18" stroke="#ffb070" stroke-width="1.4"/><circle class="net-dot" cx="196" cy="170.9" r="2.6" fill="#ffb070"/></g>
+      <g class="net-sat"><g class="net-hit"><polygon points="237,210 252,217.5 252,233.7 237,226.2" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.85"/><polygon points="267,210 252,217.5 252,233.7 267,226.2" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.85"/><polygon points="252,202.5 267,210 252,217.5 237,210" fill="url(#netGlassTop)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.85"/></g><circle class="net-ping" cx="252" cy="219.3" r="11.2" stroke="#ffb070" stroke-width="1.4"/><circle class="net-dot" cx="252" cy="219.3" r="1.6" fill="#ffb070"/></g>
+      <g class="net-sat"><g class="net-hit"><polygon points="427,36 446,45.5 446,66 427,56.5" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.85"/><polygon points="465,36 446,45.5 446,66 465,56.5" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.85"/><polygon points="446,26.5 465,36 446,45.5 427,36" fill="url(#netGlassTop)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.85"/></g><circle class="net-ping" cx="446" cy="47.8" r="14.2" stroke="#ffb070" stroke-width="1.4"/><circle class="net-dot" cx="446" cy="47.8" r="2.1" fill="#ffb070"/></g>
+      <g class="net-sat"><g class="net-hit"><polygon points="477,150 498,160.5 498,183.2 477,172.7" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.85"/><polygon points="519,150 498,160.5 498,183.2 519,172.7" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.85"/><polygon points="498,139.5 519,150 498,160.5 477,150" fill="url(#netGlassTop)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.85"/></g><circle class="net-ping" cx="498" cy="163" r="15.8" stroke="#ffb070" stroke-width="1.4"/><circle class="net-dot" cx="498" cy="163" r="2.3" fill="#ffb070"/></g>
+      <g class="net-sat"><g class="net-hit"><polygon points="345,198 370,210.5 370,237.5 345,225" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.85"/><polygon points="395,198 370,210.5 370,237.5 395,225" fill="url(#netGlassSide)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.85"/><polygon points="370,185.5 395,198 370,210.5 345,198" fill="url(#netGlassTop)" stroke="#a99bff" stroke-width="1.1" stroke-linejoin="round" stroke-opacity="0.85"/></g><circle class="net-ping" cx="370" cy="213.5" r="18.8" stroke="#ffb070" stroke-width="1.4"/><circle class="net-dot" cx="370" cy="213.5" r="2.8" fill="#ffb070"/></g>
+      </g>
+      <g class="net-core">
+      <polygon points="234,134 300,167 300,175 234,142" fill="#1d2150" stroke="#8b7bff" stroke-width="1" stroke-linejoin="round" stroke-opacity="0.4"/><polygon points="366,134 300,167 300,175 366,142" fill="#161a40" stroke="#8b7bff" stroke-width="1" stroke-linejoin="round" stroke-opacity="0.4"/><polygon points="300,101 366,134 300,167 234,134" fill="#2a2f63" stroke="#8b7bff" stroke-width="1" stroke-linejoin="round" stroke-opacity="0.4"/>
+      <polygon points="250,112 300,137 300,153 250,128" fill="url(#netLeft)"/><polygon points="350,112 300,137 300,153 350,128" fill="url(#netRight)"/><polygon points="300,87 350,112 300,137 250,112" fill="url(#netTop)"/>
+      <polygon points="262,88 300,107 300,121 262,102" fill="url(#netLeft)"/><polygon points="338,88 300,107 300,121 338,102" fill="url(#netRight)"/><polygon points="300,69 338,88 300,107 262,88" fill="url(#netTop)"/>
+      <polygon points="300,77 322,88 300,99 278,88" stroke="#fff4e0" stroke-width="1.4" stroke-opacity="0.8"/>
+      </g>
+      <g fill="#ffb070" class="net-sparks"><circle cx="250" cy="30" r="1.6"/><circle cx="508" cy="76" r="1.4"/><circle cx="96" cy="110" r="1.3"/><circle cx="420" cy="214" r="1.5"/></g>
+      </svg>
+    </div>
   </section>
 
   <section class="dashboard-metrics" aria-label="Deployment statistics">
     <article class="metric-card orange">
-      <span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/></svg></span>
+      <span class="metric-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><g transform="rotate(45 12 12)"><path d="M10 16.5h4c0 2.3-.9 4-2 5.5-1.1-1.5-2-3.2-2-5.5Z" fill="#ffb547"/><path d="M8 12.2 5 15.4v3.4l3-1.9ZM16 12.2l3 3.2v3.4l-3-1.9Z" fill="#e2530a"/><path d="M12 1.8c3 2.2 4.4 5.7 4.4 9.6v5.3H7.6v-5.3c0-3.9 1.4-7.4 4.4-9.6Z" fill="currentColor"/><circle cx="12" cy="9.6" r="1.9" fill="#fff"/></g></svg></span>
       <div class="metric-meta">
         <strong>{{ deploys.length }}</strong>
         <span>Total Deployments</span>
       </div>
-      <span class="metric-badge green" :if="active > 0">{{ active }} active</span>
+      <span class="metric-badge green" :if="trend"><span aria-hidden="true">{{ trend.up ? "↑" : "↓" }}</span>{{ trend.text }}</span>
+      <span class="metric-badge green" :elseif="active > 0">{{ active }} active</span>
       <svg class="metric-line" viewBox="0 0 150 48" fill="none" preserveAspectRatio="none" aria-hidden="true">
         <defs>
           <linearGradient id="sparkOrange" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#ff7a1a" stop-opacity="0.28"/>
+            <stop offset="0%" stop-color="#ff7a1a" stop-opacity="0.22"/>
             <stop offset="100%" stop-color="#ff7a1a" stop-opacity="0"/>
           </linearGradient>
         </defs>
-        <path d="M2 42c16 0 18-12 31-10s13-8 26-8 17 9 27 1 14-13 25-10 15-7 23-10 11 1 16-1V48H2Z" fill="url(#sparkOrange)"/>
-        <path d="M2 42c16 0 18-12 31-10s13-8 26-8 17 9 27 1 14-13 25-10 15-7 23-10 11 1 16-1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        <path :d="sparks.total.area" fill="url(#sparkOrange)"/>
+        <path :d="sparks.total.line" stroke="currentColor" stroke-width="2" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
       </svg>
     </article>
 
     <article class="metric-card green">
-      <span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></span>
+      <span class="metric-icon"><span class="metric-dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 12.5 4 4 8-9"/></svg></span></span>
       <div class="metric-meta">
         <strong>{{ succeeded }}</strong>
         <span>Successful</span>
@@ -246,17 +339,17 @@
       <svg class="metric-line" viewBox="0 0 150 48" fill="none" preserveAspectRatio="none" aria-hidden="true">
         <defs>
           <linearGradient id="sparkGreen" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#10b981" stop-opacity="0.26"/>
+            <stop offset="0%" stop-color="#10b981" stop-opacity="0.22"/>
             <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
           </linearGradient>
         </defs>
-        <path d="M2 42c18-1 17-10 30-10s15-9 28-8 14 5 26 1 16-14 28-11 16-2 36-11V48H2Z" fill="url(#sparkGreen)"/>
-        <path d="M2 42c18-1 17-10 30-10s15-9 28-8 14 5 26 1 16-14 28-11 16-2 36-11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        <path :d="sparks.succeeded.area" fill="url(#sparkGreen)"/>
+        <path :d="sparks.succeeded.line" stroke="currentColor" stroke-width="2" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
       </svg>
     </article>
 
     <article class="metric-card red">
-      <span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8v5"/><path d="M12 16h.01"/><circle cx="12" cy="12" r="9"/></svg></span>
+      <span class="metric-icon"><span class="metric-dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M12 6.5v7"/><path d="M12 17.5h.01"/></svg></span></span>
       <div class="metric-meta">
         <strong>{{ failed }}</strong>
         <span>Failed</span>
@@ -265,17 +358,17 @@
       <svg class="metric-line" viewBox="0 0 150 48" fill="none" preserveAspectRatio="none" aria-hidden="true">
         <defs>
           <linearGradient id="sparkRed" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#ef4444" stop-opacity="0.24"/>
+            <stop offset="0%" stop-color="#ef4444" stop-opacity="0.22"/>
             <stop offset="100%" stop-color="#ef4444" stop-opacity="0"/>
           </linearGradient>
         </defs>
-        <path d="M2 42c13-2 16-1 28-9s16 4 28-4 19 2 28-5 12-14 24-7 13-1 40-12V48H2Z" fill="url(#sparkRed)"/>
-        <path d="M2 42c13-2 16-1 28-9s16 4 28-4 19 2 28-5 12-14 24-7 13-1 40-12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        <path :d="sparks.failed.area" fill="url(#sparkRed)"/>
+        <path :d="sparks.failed.line" stroke="currentColor" stroke-width="2" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
       </svg>
     </article>
 
     <article class="metric-card blue">
-      <span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+      <span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
       <div class="metric-meta">
         <strong>{{ averageDuration }}</strong>
         <span>Avg. Duration</span>
@@ -283,12 +376,12 @@
       <svg class="metric-line" viewBox="0 0 150 48" fill="none" preserveAspectRatio="none" aria-hidden="true">
         <defs>
           <linearGradient id="sparkBlue" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.24"/>
+            <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.22"/>
             <stop offset="100%" stop-color="#3b82f6" stop-opacity="0"/>
           </linearGradient>
         </defs>
-        <path d="M2 42c14-1 14-10 27-9s11-12 26-10 15 6 27-1 12 3 25-2 15-16 25-11 10 2 18-13V48H2Z" fill="url(#sparkBlue)"/>
-        <path d="M2 42c14-1 14-10 27-9s11-12 26-10 15 6 27-1 12 3 25-2 15-16 25-11 10 2 18-13" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        <path :d="sparks.duration.area" fill="url(#sparkBlue)"/>
+        <path :d="sparks.duration.line" stroke="currentColor" stroke-width="2" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
       </svg>
     </article>
   </section>
@@ -307,11 +400,12 @@
             <button type="button" :class.active="envFilter === 'all'" @click="envFilter = 'all'">All</button>
             <button type="button" :each="tab in envTabs" :class.active="envFilter === tab.key" @click="envFilter = tab.key">{{ tab.label }}</button>
           </div>
-          <select class="dash-status-select" aria-label="Filter by status" :value="statusFilter" @change="statusFilter = $event.target.value">
-            <option value="all">All statuses</option>
-            <option value="succeeded">Successful</option>
-            <option value="active">In progress</option>
-            <option value="failed">Failed</option>
+          <select class="cselect dash-status-select" aria-label="Filter by status" :value="statusFilter" @change="statusFilter = $event.target.value">
+            <button type="button"><selectedcontent></selectedcontent></button>
+            <option value="all"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>All statuses</option>
+            <option value="succeeded"><svg class="opt-icon ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="currentColor" stroke="none"/><path d="m7.5 12.3 3 3 6-6.3" stroke="#fff" stroke-width="2.4"/></svg>Successful</option>
+            <option value="active"><svg class="opt-icon run" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>In progress</option>
+            <option value="failed"><svg class="opt-icon err" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="currentColor" stroke="none"/><path d="M12 7v6M12 16.5v.01" stroke="#fff" stroke-width="2.4"/></svg>Failed</option>
           </select>
         </div>
       </div>
@@ -341,16 +435,24 @@
                   </span>
                   <span class="deployment-text">
                     <strong>{{ deployment.project }}</strong>
-                    <span>{{ deployment.version }}</span>
+                    <span>{{ sourceOf(deployment) }}</span>
                   </span>
                 </button>
               </td>
               <td><span :class="`environment-pill ${deployment.environment.toLowerCase()}`">{{ deployment.environment }}</span></td>
-              <td><span :class="statusClass(deployment.status)"><span aria-hidden="true">{{ deployment.status === "succeeded" ? "✓" : deployment.status === "failed" ? "!" : "◷" }}</span>{{ statusLabel(deployment.status) }}</span></td>
+              <td>
+                <span :class="statusClass(deployment.status)">
+                  <svg :if="deployment.status === 'succeeded'" class="status-glyph" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9" fill="currentColor"/><path d="m6 10.3 2.7 2.7L14 7.6" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <svg :elseif="deployment.status === 'failed'" class="status-glyph" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9" fill="currentColor"/><path d="M10 5.6v5.2M10 14.2v.1" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg>
+                  <svg :elseif="deployment.status === 'canceled'" class="status-glyph" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="m5 15 10-10" stroke="currentColor" stroke-width="2"/></svg>
+                  <svg :else class="status-glyph" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 5.8V10l2.8 1.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  {{ statusLabel(deployment.status) }}
+                </span>
+              </td>
               <td class="dash-time">{{ relativeTime(deployment.finished_at || deployment.requested_at) }}</td>
               <td>
                 <div class="dash-actions">
-                  <button type="button" class="row-menu" :aria-label="`Open deployment ${deployment.id}`" @click="openDeploy(deployment.id)">•••</button>
+                  <button type="button" class="row-menu" :aria-label="`Open deployment ${deployment.id}`" @click="openDeploy(deployment.id)"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
                   <button type="button" class="row-menu cancel" :if="canOperate && deployment.status === 'queued'" :aria-label="`Cancel deployment ${deployment.id}`" @click="cancelDeploy(deployment.id)">×</button>
                 </div>
               </td>
@@ -360,20 +462,21 @@
       </div>
       <footer class="panel-footer">
         <span>Showing {{ visibleDeploys.length }} of {{ deploys.length }} deployments</span>
-        <a href="/deploys" @click.prevent="goToDeploys">View all deployments <span aria-hidden="true">→</span></a>
+        <a href="/deploys/" @click.prevent="goToDeploys">View all deployments <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
       </footer>
     </section>
 
     <aside class="activity-panel" aria-labelledby="activity-title">
       <div class="activity-heading">
-        <span class="activity-bolt" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+        <span :class="`activity-bolt${activityView === 'rejected' ? ' rejected' : ''}`" aria-hidden="true">
+          <svg :if="activityView === 'recent'" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+          <svg :else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/></svg>
         </span>
-        <h2 id="activity-title">Recent Activity</h2>
+        <h2 id="activity-title">{{ activityView === "recent" ? "Recent Activity" : "Rejected requests" }}</h2>
       </div>
-      <ol class="activity-list">
+      <ol class="activity-list" :if="activityView === 'recent'">
         <li :if="deploys.length === 0" class="activity-empty">Activity will appear when deployments are created.</li>
-        <li :each="deployment in deploys.slice(0, 5)">
+        <li :each="deployment in deploys.slice(0, 5)" :class="`activity-item ${deployment.status}`">
           <span :class="`activity-dot ${deployment.status}`"></span>
           <button type="button" @click="openDeploy(deployment.id)">
             <strong>{{ `Deployment ${statusLabel(deployment.status).toLowerCase()}` }}</strong>
@@ -382,43 +485,30 @@
           <time>{{ relativeTime(deployment.finished_at || deployment.requested_at) }}</time>
         </li>
       </ol>
-      <a class="activity-footer" href="/audit" @click.prevent="goToAudit">View all activity <span aria-hidden="true">→</span></a>
+      <ol class="activity-list" :else>
+        <li :if="denials.length === 0" class="activity-empty">No rejected requests.</li>
+        <li :each="denial in denials" class="activity-item failed">
+          <span class="activity-dot failed"></span>
+          <div class="activity-text">
+            <strong>{{ denial.project }} · {{ denial.environment }}</strong>
+            <span>{{ denial.reason }}</span>
+          </div>
+          <time>{{ relativeTime(denial.at) }}</time>
+        </li>
+      </ol>
+      <footer class="activity-foot">
+        <button
+          type="button"
+          :class="`activity-toggle${activityView === 'rejected' ? ' active' : ''}`"
+          :if="denials.length > 0 || activityView === 'rejected'"
+          :aria-pressed="activityView === 'rejected' ? 'true' : 'false'"
+          @click="activityView = activityView === 'recent' ? 'rejected' : 'recent'"
+        >
+          {{ activityView === "recent" ? `rejected (${denials.length})` : "← recent" }}
+        </button>
+        <a class="activity-footer" href="/audit/" @click.prevent="goToAudit">View all activity <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+      </footer>
     </aside>
   </div>
 
-  <details class="dashboard-utilities" :if="canOperate && projects.length > 0">
-    <summary>Manual deploy</summary>
-    <form @submit.prevent="dispatchDeploy">
-      <div class="form-row">
-        <div>
-          <label for="d-proj">Deploy</label>
-          <select id="d-proj" class="cselect" :value="dispatchProject" @change="dispatchProject = $event.target.value">
-            <button type="button"><selectedcontent></selectedcontent></button>
-            <option :each="project in projects" :value="project">{{ project }}</option>
-          </select>
-        </div>
-        <div>
-          <label for="d-env">Environment</label>
-          <select id="d-env" class="cselect" :value="dispatchEnv" @change="dispatchEnv = $event.target.value">
-            <button type="button"><selectedcontent></selectedcontent></button>
-            <option :each="env in envNames" :value="env">{{ env }}</option>
-          </select>
-        </div>
-        <div>
-          <label for="d-ver">Version / tag</label>
-          <input id="d-ver" type="text" required placeholder="v1.2.3" :value="dispatchVersion" @input="dispatchVersion = $event.target.value" />
-        </div>
-      </div>
-      <button class="btn" type="submit" :disabled="dispatching">{{ dispatching ? "Dispatching…" : "Dispatch deploy" }}</button>
-    </form>
-  </details>
-
-  <details class="dashboard-utilities" :if="denials.length > 0">
-    <summary>Rejected requests ({{ denials.length }})</summary>
-    <div class="dashboard-denials" :each="denial in denials">
-      <span>{{ relativeTime(denial.at) }}</span>
-      <strong>{{ denial.project }} / {{ denial.environment }}</strong>
-      <span>{{ denial.reason }}</span>
-    </div>
-  </details>
 </main>

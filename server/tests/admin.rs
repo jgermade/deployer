@@ -755,6 +755,20 @@ async fn passkey_endpoints_enforce_auth_csrf_and_ownership() {
     let body: Value = reg_start.json().await.expect("json");
     assert!(body["challenge_id"].as_str().is_some());
     assert_eq!(body["options"]["publicKey"]["rp"]["id"], "localhost");
+    assert_eq!(body["options"]["publicKey"]["rp"]["name"], "DeployMatic");
+    assert_eq!(
+        body["options"]["publicKey"]["user"]["name"],
+        "DeployMatic:ops@example.com"
+    );
+    assert_eq!(
+        body["options"]["publicKey"]["user"]["displayName"],
+        "DeployMatic:ops@example.com"
+    );
+    // New passkeys are asked to be discoverable, for sign-in without email.
+    assert_eq!(
+        body["options"]["publicKey"]["authenticatorSelection"]["residentKey"],
+        "preferred"
+    );
 
     // Passkey rename/delete is scoped to the authenticated admin's own passkeys.
     let other_pk = h
@@ -811,6 +825,37 @@ async fn passkey_endpoints_enforce_auth_csrf_and_ownership() {
         .list_admin_passkeys("ops@example.com")
         .expect("list");
     assert_eq!(own_list[0].name, "Work Laptop");
+
+    // The list API describes each passkey: provider from a known AAGUID, kind from
+    // the stored credential flags, and the devices it was registered / used from.
+    h.app
+        .store
+        .set_admin_passkey_details(
+            own_pk,
+            Some("ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4"),
+            Some("Chrome on macOS"),
+        )
+        .expect("details");
+    let listed: Value = h
+        .http
+        .get(format!("{}/api/admin/passkeys", h.base))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .expect("list passkeys")
+        .json()
+        .await
+        .expect("json");
+    let own = listed["passkeys"]
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|p| p["id"] == own_pk)
+        .expect("own passkey listed");
+    assert_eq!(own["provider"], "Google Password Manager");
+    assert_eq!(own["kind"], "unknown");
+    assert_eq!(own["created_device"], "Chrome on macOS");
+    assert!(own["last_used_device"].is_null());
 
     let _ = post_form(
         &h,
@@ -1003,7 +1048,7 @@ async fn rbac_enforces_owner_admin_and_member_permissions() {
     let (owner_cookie, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
     let owner_users = h
         .http
-        .get(format!("{}/users", h.base))
+        .get(format!("{}/users/", h.base))
         .header("cookie", &owner_cookie)
         .send()
         .await
@@ -1299,10 +1344,10 @@ async fn dashboard_filtering_and_deploy_detail_page() {
         .expect("missing");
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 
-    // Styleguide route serves the embedded SPA shell.
+    // Styleguide route (canonical trailing-slash URL) serves the embedded SPA shell.
     let sg = h
         .http
-        .get(format!("{}/styleguide", h.base))
+        .get(format!("{}/styleguide/", h.base))
         .send()
         .await
         .expect("styleguide");
@@ -2556,6 +2601,33 @@ async fn deploy_config_rejects_slugs_envs_and_patterns_the_runtime_cannot_use() 
         );
     }
 
+    // Manual trigger: who may dispatch is member, admin or owner.
+    for (role, ok) in [
+        ("member", true),
+        ("admin", true),
+        ("owner", true),
+        ("root", false),
+    ] {
+        let mut cfg = base_config();
+        cfg["triggers"]
+            .as_array_mut()
+            .expect("triggers")
+            .push(json!({ "kind": "manual", "provider": "manual", "min_role": role }));
+        let (status, body) = upsert("web-api", cfg).await;
+        if ok {
+            assert_eq!(status, StatusCode::OK, "{role}: {body}");
+        } else {
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{role}");
+            assert!(
+                body["error"]
+                    .as_str()
+                    .unwrap_or("")
+                    .starts_with("Trigger 2:"),
+                "{body}"
+            );
+        }
+    }
+
     // Fetch version pattern.
     let mut cfg = base_config();
     cfg["fetches"][0]["version_pattern"] = json!("^v(?<!x)\\d+$");
@@ -2635,14 +2707,22 @@ async fn spa_routes_serve_index_without_404() {
         return;
     }
 
+    let index = h
+        .http
+        .get(format!("{}/", h.base))
+        .send()
+        .await
+        .expect("get /");
+    assert_eq!(index.status(), StatusCode::OK);
+
     for path in [
-        "/",
         "/setup",
         "/login",
         "/passkeys",
         "/deploys",
         "/deploys/1",
         "/projects",
+        "/keys",
         "/targets",
         "/integrations",
         "/users",
@@ -2652,18 +2732,381 @@ async fn spa_routes_serve_index_without_404() {
         "/account",
         "/styleguide",
     ] {
+        // The canonical URL ends with a slash and serves the SPA.
         let resp = h
             .http
-            .get(format!("{}{path}", h.base))
+            .get(format!("{}{path}/", h.base))
             .send()
             .await
             .expect("get spa route");
         assert_eq!(
             resp.status(),
             StatusCode::OK,
-            "SPA route {path} should return 200 OK"
+            "SPA route {path}/ should return 200 OK"
+        );
+
+        // The slash-less form permanently redirects to the canonical one.
+        let resp = h
+            .http
+            .get(format!("{}{path}", h.base))
+            .send()
+            .await
+            .expect("get slash-less spa route");
+        assert_eq!(
+            resp.status(),
+            StatusCode::PERMANENT_REDIRECT,
+            "{path} should redirect"
+        );
+        assert_eq!(
+            resp.headers()
+                .get(reqwest::header::LOCATION)
+                .expect("location header"),
+            format!("{path}/").as_str()
         );
     }
+
+    // The query string survives the redirect.
+    let resp = h
+        .http
+        .get(format!("{}/integrations?github=connected", h.base))
+        .send()
+        .await
+        .expect("get with query");
+    assert_eq!(resp.status(), StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(
+        resp.headers()
+            .get(reqwest::header::LOCATION)
+            .expect("location header"),
+        "/integrations/?github=connected"
+    );
+}
+
+#[tokio::test]
+async fn projects_list_includes_yaml_source_of_config_file() {
+    let h = start_admin(0).await;
+    let (cookie, _csrf) = login_with_otp(&h, "ops@example.com").await;
+    let get_projects = || async {
+        h.http
+            .get(format!("{}/api/admin/projects", h.base))
+            .header(reqwest::header::COOKIE, &cookie)
+            .send()
+            .await
+            .expect("list projects")
+            .json::<Value>()
+            .await
+            .expect("projects json")
+    };
+
+    // Without a recorded source there is no path and no YAML.
+    let before = get_projects().await;
+    assert!(before["config_file"].is_null());
+    // What the GitHub Actions snippet needs: the audience UI-made OIDC
+    // triggers expect, and the declared issuers.
+    assert_eq!(before["oidc_audience"], "http://localhost:8080");
+    assert_eq!(
+        before["oidc_issuers"]["github"],
+        "https://token.actions.githubusercontent.com"
+    );
+    assert!(before["yaml_projects"][0]["yaml"].is_null());
+
+    // A file with a comment above the project: the YAML keeps it, as written.
+    let dir = std::env::temp_dir().join(format!("deployer-src-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("config.yaml");
+    let text = CONFIG_WITH_ADMIN.replace("projects:\n  app:", "projects:\n  # Main app.\n  app:");
+    std::fs::write(&path, &text).expect("write config");
+    h.app.load_config_source(&path);
+
+    let after = get_projects().await;
+    // Only the file name: never the absolute path on the server.
+    assert_eq!(after["config_file"].as_str(), Some("config.yaml"));
+    assert!(after.get("config_path").is_none());
+    let yaml = after["yaml_projects"][0]["yaml"]
+        .as_str()
+        .expect("yaml text");
+    assert!(
+        yaml.starts_with("# Main app.\napp:\n  artifact:\n"),
+        "{yaml}"
+    );
+    assert!(yaml.contains("image: ghcr.io/owner/app"), "{yaml}");
+    assert!(!yaml.contains("issuers:"), "only the project block: {yaml}");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn messaging_notifications_validate_and_keep_secrets_on_resave() {
+    let h = start_admin(0).await;
+    let (cookie, csrf) = login_with_otp(&h, "ops@example.com").await;
+    let post = |body: Value| {
+        let cookie = cookie.clone();
+        let csrf = csrf.clone();
+        let http = h.http.clone();
+        let url = format!("{}/api/admin/integrations/notifications", h.base);
+        async move {
+            http.post(url)
+                .header(reqwest::header::COOKIE, cookie)
+                .header("x-csrf-token", csrf)
+                .json(&body)
+                .send()
+                .await
+                .expect("post notifications")
+                .status()
+        }
+    };
+    let list = || async {
+        h.http
+            .get(format!("{}/api/admin/integrations", h.base))
+            .header(reqwest::header::COOKIE, &cookie)
+            .send()
+            .await
+            .expect("list integrations")
+            .json::<Value>()
+            .await
+            .expect("integrations json")["notifications"]
+            .clone()
+    };
+
+    // Unknown kinds, Telegram without a token or with a bad chat are refused.
+    for bad in [
+        json!({ "name": "x", "kind": "whatsapp", "url": "https://example.com" }),
+        json!({ "name": "x", "kind": "telegram", "chat_id": "-100123" }),
+        json!({ "name": "x", "kind": "telegram", "secret": "1:abc", "chat_id": "my chat" }),
+        json!({ "name": "x", "kind": "teams", "url": "ftp://example.com" }),
+    ] {
+        assert_eq!(
+            post(json!({ "notifications": [bad] })).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    let first = json!({ "notifications": [
+        { "name": "ops-teams", "kind": "teams", "url": "https://example.logic.azure.com/wf" },
+        { "name": "ops-tg", "kind": "telegram", "secret": "123:abc", "chat_id": "-100123" },
+        { "name": "hook", "kind": "webhook", "url": "https://example.com/h", "secret": "s3cret" },
+    ]});
+    assert_eq!(post(first).await, StatusCode::OK);
+    let saved = list().await;
+    assert_eq!(saved.as_array().map(Vec::len), Some(3));
+    assert_eq!(saved[1]["chat_id"], "-100123");
+    assert_eq!(saved[1]["has_secret"], true);
+    assert!(
+        saved[1].get("secret").is_none(),
+        "secrets are never returned"
+    );
+
+    // The UI re-posts what it listed (no secrets) plus a new channel.
+    let mut again: Vec<Value> = saved.as_array().expect("array").clone();
+    again.push(json!({ "name": "ops-discord", "kind": "discord", "url": "https://discord.com/api/webhooks/1/x" }));
+    assert_eq!(
+        post(json!({ "notifications": again })).await,
+        StatusCode::OK
+    );
+    let saved = list().await;
+    assert_eq!(saved.as_array().map(Vec::len), Some(4));
+    assert_eq!(saved[1]["has_secret"], true, "Telegram token kept");
+    assert_eq!(saved[2]["has_secret"], true, "webhook secret kept");
+    assert_eq!(saved[3]["kind"], "discord");
+}
+
+#[tokio::test]
+async fn spa_favicon_is_served_and_allowed_by_csp() {
+    let h = start_admin(0).await;
+
+    let index = h
+        .http
+        .get(format!("{}/", h.base))
+        .send()
+        .await
+        .expect("get /");
+    let csp = index
+        .headers()
+        .get("content-security-policy")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    // Same-origin images only (the favicon); still no other source.
+    assert!(csp.contains("img-src 'self';"), "CSP: {csp}");
+    assert!(csp.contains("default-src 'none'"), "CSP: {csp}");
+
+    // Without the embedded SPA bundle there is no favicon to check.
+    let probe = h
+        .http
+        .get(format!("{}/projects", h.base))
+        .send()
+        .await
+        .expect("probe /projects");
+    if probe.status() == StatusCode::NOT_FOUND {
+        return;
+    }
+
+    let html = index.text().await.expect("index body");
+    let href = html
+        .split("<link rel=\"icon\"")
+        .nth(1)
+        .and_then(|tail| tail.split("href=\"").nth(1))
+        .and_then(|tail| tail.split('"').next())
+        .expect("index links a favicon")
+        .to_owned();
+    assert!(href.starts_with("/assets/"), "favicon href: {href}");
+
+    let icon = h
+        .http
+        .get(format!("{}{href}", h.base))
+        .send()
+        .await
+        .expect("get favicon");
+    assert_eq!(icon.status(), StatusCode::OK);
+    assert_eq!(
+        icon.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("image/svg+xml")
+    );
+}
+
+#[tokio::test]
+async fn github_app_without_org_is_public_and_records_the_installed_account() {
+    use axum::extract::Path as AxumPath;
+    use axum::http::HeaderMap as AxumHeaders;
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use base64::Engine as _;
+
+    let der = include_bytes!("../../core/oidc/tests/fixtures/test-only-rsa-a.der");
+    let pem = format!(
+        "-----BEGIN RSA PRIVATE KEY-----\n{}\n-----END RSA PRIVATE KEY-----\n",
+        base64::engine::general_purpose::STANDARD.encode(der)
+    );
+
+    // Mock GitHub: the manifest conversion hands out a real test key, and only
+    // installation 777, asked with an App JWT, lives on the "acme-org" account.
+    let mock_gh = Router::new()
+        .route(
+            "/app-manifests/{code}/conversions",
+            post(move || {
+                let pem = pem.clone();
+                async move {
+                    Json(json!({
+                        "id": 77001,
+                        "slug": "deployer-public",
+                        "name": "Deployer (public)",
+                        "html_url": "https://github.com/apps/deployer-public",
+                        "pem": pem,
+                        "webhook_secret": "whsec_public",
+                        "owner": { "login": "octocat" }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/app/installations/{id}",
+            get(
+                |AxumPath(id): AxumPath<u64>, headers: AxumHeaders| async move {
+                    let bearer = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|v| v.starts_with("Bearer ey"));
+                    if id == 777 && bearer {
+                        (
+                            StatusCode::OK,
+                            Json(json!({ "id": 777, "account": { "login": "acme-org" } })),
+                        )
+                    } else {
+                        (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({ "message": "Not Found" })),
+                        )
+                    }
+                },
+            ),
+        );
+    let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock github");
+    let mock_addr = mock_listener.local_addr().expect("mock addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(mock_listener, mock_gh).await;
+    });
+    let mock_api_base = format!("http://{mock_addr}");
+
+    let h = start_admin(0).await;
+    let (owner_cookie, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
+
+    let manifest: Value = h
+        .http
+        .post(format!("{}/api/admin/integrations/github/manifest", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({ "org": "", "api_base": mock_api_base }))
+        .send()
+        .await
+        .expect("manifest post")
+        .json()
+        .await
+        .expect("manifest json");
+    let action_url = manifest["action_url"].as_str().expect("action_url");
+    assert!(
+        action_url.starts_with("https://github.com/settings/apps/new?state="),
+        "unexpected action_url: {action_url}"
+    );
+    let manifest_json: Value =
+        serde_json::from_str(manifest["manifest"].as_str().expect("manifest str"))
+            .expect("valid manifest json");
+    // Public, so GitHub's install page offers every account the operator can use.
+    assert_eq!(manifest_json["public"], true);
+    let state = manifest["state"].as_str().expect("state");
+
+    let cb = h
+        .http
+        .get(format!(
+            "{}/admin/github/callback?code=pubcode1&state={state}",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("callback");
+    assert_eq!(
+        cb.headers()
+            .get(reqwest::header::LOCATION)
+            .expect("location header"),
+        "https://github.com/apps/deployer-public/installations/new"
+    );
+
+    let inst = h
+        .http
+        .get(format!(
+            "{}/admin/github/install-callback?installation_id=777&setup_action=install",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("install callback");
+    assert_eq!(
+        inst.headers()
+            .get(reqwest::header::LOCATION)
+            .expect("location header"),
+        "/integrations/?github=connected"
+    );
+
+    let integ: Value = h
+        .http
+        .get(format!("{}/api/admin/integrations", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("get integrations")
+        .json()
+        .await
+        .expect("integrations json");
+    let apps = integ["github_apps"].as_array().expect("github_apps array");
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0]["installation_id"], 777);
+    assert_eq!(apps[0]["owner_login"], "octocat");
+    assert_eq!(apps[0]["account_login"], "acme-org");
+    assert_eq!(apps[0]["connected"], true);
 }
 
 #[tokio::test]
@@ -2736,6 +3179,8 @@ async fn github_app_manifest_connect_install_and_disconnect_lifecycle() {
         manifest_json["default_events"],
         json!(["push", "release", "deployment"])
     );
+    // An App created inside an organization stays private to it.
+    assert_eq!(manifest_json["public"], false);
 
     // 2. Callback with invalid state is rejected safely.
     let bad_cb = h
@@ -2754,7 +3199,7 @@ async fn github_app_manifest_connect_install_and_disconnect_lifecycle() {
             .headers()
             .get(reqwest::header::LOCATION)
             .expect("location header"),
-        "/integrations?github_error=invalid_state"
+        "/integrations/?github_error=invalid_state"
     );
 
     // 3. Callback with valid state exchanges code and redirects to GitHub App install URL.
@@ -2794,7 +3239,7 @@ async fn github_app_manifest_connect_install_and_disconnect_lifecycle() {
             .headers()
             .get(reqwest::header::LOCATION)
             .expect("location header"),
-        "/integrations?github=connected"
+        "/integrations/?github=connected"
     );
 
     // 5. Connect a second organization App alongside the first.
@@ -3185,7 +3630,7 @@ async fn gitlab_integration_projects_branches_webhook_and_dispatch() {
             .headers()
             .get(reqwest::header::LOCATION)
             .expect("location"),
-        "/integrations?gitlab=connected"
+        "/integrations/?gitlab=connected"
     );
 
     let integ: Value = h
@@ -3260,4 +3705,361 @@ async fn gitlab_integration_projects_branches_webhook_and_dispatch() {
         .await
         .expect("delete gitlab");
     assert_eq!(del.status(), StatusCode::OK);
+}
+
+/// A managed target lives as long as a deploy uses it: dropping it from the
+/// last deploy that delivers to it, or deleting that deploy, deletes it.
+#[tokio::test]
+async fn managed_targets_no_deploy_uses_are_deleted() {
+    let h = start_admin(0).await;
+    let (cookie, csrf) = login_with_otp(&h, "ops@example.com").await;
+
+    let post = |path: &str, body: Value| {
+        h.http
+            .post(format!("{}{path}", h.base))
+            .header(reqwest::header::COOKIE, &cookie)
+            .header("x-csrf-token", &csrf)
+            .json(&body)
+            .send()
+    };
+    for name in ["shared-runner", "only-a", "only-b"] {
+        let r = post(
+            "/api/admin/targets",
+            json!({ "name": name, "kind": "script", "config": { "command": ["/bin/true"] } }),
+        )
+        .await
+        .expect("create target");
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+    let deploy = |targets: &[&str]| {
+        json!({
+            "default_environment": "staging",
+            "triggers": [{ "kind": "manual" }],
+            "fetches": [{ "source": "oci", "image": "ghcr.io/acme/app" }],
+            "deliveries": targets
+                .iter()
+                .map(|t| json!({ "environment": "staging", "target": t }))
+                .collect::<Vec<_>>(),
+        })
+    };
+    for (name, targets) in [
+        ("app-a", ["shared-runner", "only-a"]),
+        ("app-b", ["shared-runner", "only-b"]),
+    ] {
+        let r = post(
+            "/api/admin/projects",
+            json!({ "name": name, "config": deploy(&targets) }),
+        )
+        .await
+        .expect("create deploy");
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+    let names = || {
+        let mut n: Vec<String> = h
+            .app
+            .store
+            .list_managed_targets()
+            .expect("list")
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        n.sort();
+        n
+    };
+
+    // app-a drops both targets: only-a goes, shared-runner stays for app-b.
+    let r = post(
+        "/api/admin/projects",
+        json!({ "name": "app-a", "config": deploy(&[]) }),
+    )
+    .await
+    .expect("update deploy");
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(names(), ["only-b", "shared-runner"]);
+
+    // Deleting app-b leaves nothing that uses its targets.
+    let r = post("/api/admin/projects/app-b/delete", json!({}))
+        .await
+        .expect("delete deploy");
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(names().is_empty(), "left: {:?}", names());
+}
+
+/// Keys → Secrets: values are write-only, references must exist, a secret in
+/// use cannot be deleted, and no value reaches the audit log.
+#[tokio::test]
+async fn managed_secrets_are_write_only_and_guarded_while_in_use() {
+    let h = start_admin(0).await;
+    let (cookie, csrf) = login_with_otp(&h, "ops@example.com").await;
+    let post = |path: &str, body: Value| {
+        h.http
+            .post(format!("{}{path}", h.base))
+            .header(reqwest::header::COOKIE, &cookie)
+            .header("x-csrf-token", &csrf)
+            .json(&body)
+            .send()
+    };
+    let get = |path: &str| {
+        h.http
+            .get(format!("{}{path}", h.base))
+            .header(reqwest::header::COOKIE, &cookie)
+            .send()
+    };
+    let value = "tok-very-secret-123";
+
+    // Line breaks could inject headers: refused.
+    let r = post(
+        "/api/admin/secrets",
+        json!({ "name": "artifact-token", "value": "a\r\nX-Evil: 1" }),
+    )
+    .await
+    .expect("bad value");
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = post(
+        "/api/admin/secrets",
+        json!({ "name": "artifact-token", "value": value }),
+    )
+    .await
+    .expect("create secret");
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let listed = get("/api/admin/secrets")
+        .await
+        .expect("list")
+        .text()
+        .await
+        .expect("text");
+    assert!(listed.contains("artifact-token"));
+    assert!(!listed.contains(value), "the value must never be listed");
+
+    // References to unknown secrets are refused.
+    let r = post(
+        "/api/admin/targets",
+        json!({ "name": "hook", "kind": "webhook", "config": { "url": "https://hooks.example.com/d", "secret_ref": "nope" } }),
+    )
+    .await
+    .expect("target");
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = post(
+        "/api/admin/targets",
+        json!({ "name": "hook", "kind": "webhook", "config": { "url": "https://hooks.example.com/d", "secret_ref": "artifact-token" } }),
+    )
+    .await
+    .expect("target");
+    assert_eq!(r.status(), StatusCode::OK);
+    let deploy = |secret: &str| {
+        json!({
+            "name": "site",
+            "config": {
+                "default_environment": "production",
+                "triggers": [{ "kind": "manual" }],
+                "fetches": [{ "source": "https", "url": "https://dl.example.com/site.tgz", "auth_secret": secret }],
+                "deliveries": [{ "environment": "production", "target": "hook" }],
+            }
+        })
+    };
+    let r = post("/api/admin/projects", deploy("nope"))
+        .await
+        .expect("deploy");
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = post("/api/admin/projects", deploy("artifact-token"))
+        .await
+        .expect("deploy");
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let listed: Value = get("/api/admin/secrets")
+        .await
+        .expect("list")
+        .json()
+        .await
+        .expect("json");
+    let used_by = listed["secrets"][0]["used_by"].as_array().expect("used_by");
+    assert_eq!(used_by.len(), 2, "{listed}");
+
+    // In use: deleting is refused.
+    let r = post("/api/admin/secrets/artifact-token/delete", json!({}))
+        .await
+        .expect("delete");
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+
+    // Replacing the value keeps the references; deleting the deploy (which
+    // also deletes its target) frees the secret.
+    let r = post(
+        "/api/admin/secrets",
+        json!({ "name": "artifact-token", "value": "tok-2" }),
+    )
+    .await
+    .expect("replace");
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = post("/api/admin/projects/site/delete", json!({}))
+        .await
+        .expect("delete deploy");
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = post("/api/admin/secrets/artifact-token/delete", json!({}))
+        .await
+        .expect("delete");
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let audit = get("/api/admin/audit")
+        .await
+        .expect("audit")
+        .text()
+        .await
+        .expect("text");
+    assert!(audit.contains("secret.upsert") && audit.contains("secret.delete"));
+    assert!(!audit.contains(value) && !audit.contains("tok-2"));
+}
+
+/// Passkey sign-in without an email: the start names no account and lists no
+/// credentials; a bogus answer is refused without saying whose it would be.
+#[tokio::test]
+async fn passkey_sign_in_without_email_reveals_no_account() {
+    let h = start_admin(0).await;
+    let start = h
+        .http
+        .post(format!("{}/auth/passkey/start", h.base))
+        .json(&json!({ "email": "" }))
+        .send()
+        .await
+        .expect("discoverable start");
+    assert_eq!(start.status(), StatusCode::OK);
+    let body: Value = start.json().await.expect("json");
+    let pk = &body["options"]["publicKey"];
+    assert!(
+        pk["allowCredentials"]
+            .as_array()
+            .is_none_or(|a| a.is_empty()),
+        "{pk}"
+    );
+    assert_eq!(pk["userVerification"], "required");
+    let challenge_id = body["challenge_id"].as_str().expect("challenge id");
+
+    // A credential nobody registered (bad user handle) is rejected.
+    let finish = h
+        .http
+        .post(format!("{}/auth/passkey/finish", h.base))
+        .json(&json!({
+            "challenge_id": challenge_id,
+            "credential": {
+                "id": "AAAA",
+                "rawId": "AAAA",
+                "type": "public-key",
+                "response": {
+                    "authenticatorData": "AAAA",
+                    "clientDataJSON": "AAAA",
+                    "signature": "AAAA",
+                    "userHandle": "AAAAAAAAAAAAAAAAAAAAAA"
+                },
+                "extensions": {}
+            }
+        }))
+        .send()
+        .await
+        .expect("finish");
+    assert_eq!(finish.status(), StatusCode::UNAUTHORIZED);
+    assert!(finish.headers().get(reqwest::header::SET_COOKIE).is_none());
+
+    // The challenge is single-use.
+    let again = h
+        .http
+        .post(format!("{}/auth/passkey/finish", h.base))
+        .json(&json!({
+            "challenge_id": challenge_id,
+            "credential": {
+                "id": "AAAA", "rawId": "AAAA", "type": "public-key",
+                "response": { "authenticatorData": "AAAA", "clientDataJSON": "AAAA", "signature": "AAAA", "userHandle": null },
+                "extensions": {}
+            }
+        }))
+        .send()
+        .await
+        .expect("finish again");
+    assert_eq!(again.status(), StatusCode::BAD_REQUEST);
+}
+
+/// A corrupt stored passkey does not break sign-in for the account: it is
+/// skipped, so an account with nothing else gets the usual 400, not a 500.
+#[tokio::test]
+async fn corrupt_stored_passkey_is_skipped_at_sign_in() {
+    let store = Store::open_in_memory().expect("store");
+    let smtp_json =
+        r#"{"host":"smtp.example.com","port":587,"from":"deployer@example.com","tls":"starttls"}"#;
+    store
+        .complete_initial_setup("ops@example.com", smtp_json, 1)
+        .expect("seed owner");
+    store
+        .insert_admin_passkey(
+            "ops@example.com",
+            "00000000-0000-0000-0000-000000000000",
+            "AAAA",
+            "broken",
+            r#"{"cred":{}}"#,
+            1,
+        )
+        .expect("seed corrupt passkey");
+    let h = start_admin_with_store(0, store).await;
+    let start = h
+        .http
+        .post(format!("{}/auth/passkey/start", h.base))
+        .json(&json!({ "email": "ops@example.com" }))
+        .send()
+        .await
+        .expect("start");
+    assert_eq!(start.status(), StatusCode::BAD_REQUEST);
+    let body: Value = start.json().await.expect("json");
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|m| m.contains("No passkey is registered")),
+        "{body}"
+    );
+}
+
+/// OIDC subjects may use `*` after the first three segments only: a pattern
+/// that would trust other repositories, or every event of one, is refused.
+#[tokio::test]
+async fn oidc_trigger_sub_patterns_are_checked_on_save() {
+    let h = start_admin(0).await;
+    let (cookie, csrf) = login_with_otp(&h, "ops@example.com").await;
+    let save = |sub: &'static str| {
+        let (cookie, csrf) = (cookie.clone(), csrf.clone());
+        let h = &h;
+        async move {
+            h.http
+                .post(format!("{}/api/admin/projects", h.base))
+                .header(reqwest::header::COOKIE, &cookie)
+                .header("x-csrf-token", &csrf)
+                .json(&json!({
+                    "name": "oidc-app",
+                    "config": {
+                        "default_environment": "production",
+                        "triggers": [{ "kind": "gitlab_oidc", "issuer": "github", "sub": sub }],
+                        "fetches": [{
+                            "source": "oci",
+                            "image": "ghcr.io/acme/oidc-app",
+                            "version_pattern": "^v\\d+$"
+                        }],
+                        "transforms": [],
+                        "deliveries": []
+                    }
+                }))
+                .send()
+                .await
+                .expect("save project")
+        }
+    };
+
+    for bad in ["project_path:*:ref_type:tag:ref:v1", "repo:acme/app:*"] {
+        let res = save(bad).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{bad}");
+        let body: Value = res.json().await.expect("json");
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("OIDC subject")),
+            "{bad}: {body}"
+        );
+    }
+    let ok = save("project_path:acme/app:ref_type:tag:ref:v*").await;
+    assert_eq!(ok.status(), StatusCode::OK);
 }

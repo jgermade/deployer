@@ -42,7 +42,7 @@
       const res = await apiPost(`/api/admin/deploys/${deployId}/rollback`);
       notify("ok", res.message || "Rollback queued.");
       if (res.deploy_id) {
-        navigate(`/deploys/${res.deploy_id}`);
+        navigate(`/deploys/${res.deploy_id}/`);
       } else {
         await load();
       }

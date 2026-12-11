@@ -25,7 +25,8 @@ server:
 #   private_key_path: /etc/deployer/github-app.pem
 #   webhook_secret_env: DEPLOYER_GITHUB_WEBHOOK_SECRET
 
-# Optional outbound deploy notifications (webhooks and Slack).
+# Optional outbound deploy notifications (signed webhooks and messaging apps:
+# slack, teams, discord, google_chat, telegram).
 # notifications:
 #   - type: webhook
 #     url: https://hooks.example.com/deploy
@@ -35,6 +36,16 @@ server:
 #     url: https://hooks.slack.com/services/T000/B000/XXXX
 #     events: [failed]
 #     projects: [my-app]
+#   - type: teams        # Teams channel → Workflows → "When a webhook request is received"
+#     url: https://prod-00.westeurope.logic.azure.com/workflows/...
+#   - type: discord
+#     url: https://discord.com/api/webhooks/...
+#   - type: google_chat
+#     url: https://chat.googleapis.com/v1/spaces/.../messages?key=...&token=...
+#   - type: telegram
+#     bot_token_env: DEPLOYER_TELEGRAM_BOT_TOKEN
+#     chat_id: "-1001234567890"   # or "@public_channel"
+#     events: [failed]
 
 # Optional private OCI registry credentials (used by tag resolution, cosign and S3).
 # registries:
@@ -98,6 +109,11 @@ projects:
           prefix: site/
           region: eu-west-1
           cloudfront_distribution_id: E2ABCDEF123456
+          # Optional: Cache-Control for every file, except the no_cache globs
+          # (default *.html, *.htm), which get no-cache. acl: private |
+          # public-read | bucket-owner-full-control (omit for ACL-disabled buckets).
+          cache_control: public, max-age=31536000, immutable
+          no_cache: ["*.html", "*.htm", sw.js]
 
 # Additional supported target types (uncomment and attach under an environment):
 #

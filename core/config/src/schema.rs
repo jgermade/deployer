@@ -31,7 +31,7 @@ pub struct Config {
     /// Optional GitHub App configuration for reporting GitHub Deployments statuses.
     #[serde(default)]
     pub github: Option<GitHubAppConfig>,
-    /// Optional outbound notification destinations (webhooks / Slack).
+    /// Optional outbound notification destinations (webhooks and messaging apps).
     #[serde(default)]
     pub notifications: Vec<Notification>,
     /// Optional credentials for private OCI registries, keyed by registry `host[:port]`.
@@ -99,6 +99,76 @@ pub enum Notification {
         #[serde(default)]
         projects: Vec<Name>,
     },
+    /// Microsoft Teams incoming webhook created with Workflows (Adaptive Card message).
+    Teams {
+        url: String,
+        #[serde(default = "default_notification_events")]
+        events: Vec<NotificationEvent>,
+        #[serde(default)]
+        projects: Vec<Name>,
+    },
+    /// Discord channel webhook (`{"content": "..."}`, mentions disabled).
+    Discord {
+        url: String,
+        #[serde(default = "default_notification_events")]
+        events: Vec<NotificationEvent>,
+        #[serde(default)]
+        projects: Vec<Name>,
+    },
+    /// Google Chat space incoming webhook (`{"text": "..."}`).
+    GoogleChat {
+        url: String,
+        #[serde(default = "default_notification_events")]
+        events: Vec<NotificationEvent>,
+        #[serde(default)]
+        projects: Vec<Name>,
+    },
+    /// Telegram Bot API `sendMessage`. The bot token is read from `bot_token_env`.
+    Telegram {
+        bot_token_env: String,
+        /// Numeric chat ID (e.g. `-1001234567890`) or public channel `@username`.
+        chat_id: String,
+        /// Bot API base URL (defaults to `https://api.telegram.org`).
+        #[serde(default = "default_telegram_api_base")]
+        api_base: String,
+        #[serde(default = "default_notification_events")]
+        events: Vec<NotificationEvent>,
+        #[serde(default)]
+        projects: Vec<Name>,
+    },
+}
+
+/// Default Telegram Bot API base URL.
+pub const DEFAULT_TELEGRAM_API_BASE: &str = "https://api.telegram.org";
+
+fn default_telegram_api_base() -> String {
+    DEFAULT_TELEGRAM_API_BASE.to_owned()
+}
+
+impl Notification {
+    /// Events this destination is subscribed to.
+    pub fn events(&self) -> &[NotificationEvent] {
+        match self {
+            Self::Webhook { events, .. }
+            | Self::Slack { events, .. }
+            | Self::Teams { events, .. }
+            | Self::Discord { events, .. }
+            | Self::GoogleChat { events, .. }
+            | Self::Telegram { events, .. } => events,
+        }
+    }
+
+    /// Projects this destination is limited to (empty means all projects).
+    pub fn projects(&self) -> &[Name] {
+        match self {
+            Self::Webhook { projects, .. }
+            | Self::Slack { projects, .. }
+            | Self::Teams { projects, .. }
+            | Self::Discord { projects, .. }
+            | Self::GoogleChat { projects, .. }
+            | Self::Telegram { projects, .. } => projects,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -262,6 +332,16 @@ pub struct Project {
     #[serde(default)]
     pub github_repo: Option<String>,
     pub environments: BTreeMap<Name, Environment>,
+    /// Minimum admin-panel role allowed to dispatch this project manually, or
+    /// `None` when manual dispatch is off. Not part of the YAML schema: YAML
+    /// projects keep the historical "admin and above"; UI-managed projects take
+    /// it from their manual trigger (none means no manual dispatch).
+    #[serde(skip_deserializing, default = "default_manual_dispatch")]
+    pub manual_dispatch: Option<AdminRole>,
+}
+
+fn default_manual_dispatch() -> Option<AdminRole> {
+    Some(AdminRole::Admin)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -325,6 +405,70 @@ pub struct AllowRule {
     pub claims: BTreeMap<String, String>,
 }
 
+/// Pages are revalidated on every request unless configured otherwise.
+pub fn default_no_cache() -> Vec<String> {
+    vec!["*.html".to_owned(), "*.htm".to_owned()]
+}
+
+/// Canned ACLs the `s3` target may set on uploaded objects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum S3Acl {
+    Private,
+    PublicRead,
+    BucketOwnerFullControl,
+}
+
+impl S3Acl {
+    /// The value S3 expects in `x-amz-acl`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Private => "private",
+            Self::PublicRead => "public-read",
+            Self::BucketOwnerFullControl => "bucket-owner-full-control",
+        }
+    }
+}
+
+/// A secret value. `Debug` never prints it, so it cannot leak into logs.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretValue(String);
+
+impl SecretValue {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretValue(<redacted>)")
+    }
+}
+
+/// A reference to a stored secret by name, with the value the server found
+/// for it (`None` when the secret no longer exists: using it must fail).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretRef {
+    pub name: String,
+    pub value: Option<SecretValue>,
+}
+
+impl SecretRef {
+    /// The value, or an error naming the missing secret.
+    pub fn resolve(&self) -> Result<&str, String> {
+        match &self.value {
+            Some(v) if !v.expose().is_empty() => Ok(v.expose()),
+            Some(_) => Err(format!("secret {:?} is empty", self.name)),
+            None => Err(format!("secret {:?} does not exist", self.name)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Target {
@@ -352,6 +496,19 @@ pub enum Target {
         region: Option<String>,
         #[serde(default)]
         cloudfront_distribution_id: Option<String>,
+        /// `Cache-Control` for every object that `no_cache` does not match.
+        /// Unset: no header, so browsers and CDNs apply their own heuristics.
+        #[serde(default)]
+        cache_control: Option<String>,
+        /// Globs of files uploaded with `Cache-Control: no-cache` instead. A glob
+        /// without `/` matches the file name at any depth; `*` stays within one
+        /// path segment and `**` crosses them. Matching ignores ASCII case.
+        #[serde(default = "default_no_cache")]
+        no_cache: Vec<String>,
+        /// Canned ACL sent with every object. Unset: none, which is what buckets
+        /// with ACLs disabled ("bucket owner enforced") require.
+        #[serde(default)]
+        acl: Option<S3Acl>,
     },
     /// Escape hatch: run a fixed local program; the digest and version are
     /// appended as validated arguments.
@@ -367,6 +524,11 @@ pub enum Target {
         /// (sent in `X-Deployer-Signature: sha256=<hex>`).
         #[serde(default)]
         secret_env: Option<String>,
+        /// Signing secret stored in the admin UI (Keys → Secrets), resolved by
+        /// the server for UI-managed targets. Never read from YAML; when set it
+        /// takes the place of `secret_env`.
+        #[serde(skip)]
+        signing_secret: Option<SecretRef>,
         /// Optional request timeout in seconds (defaults to 60, max 3600).
         #[serde(default)]
         timeout_secs: Option<u64>,

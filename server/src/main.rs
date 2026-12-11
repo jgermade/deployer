@@ -194,6 +194,8 @@ async fn run(path: &Path) -> Result<(), String> {
     if let Some(secret) = webhook_secret {
         app = app.with_github_webhook_secret(secret);
     }
+    app.load_config_source(path);
+    app.load_ui_notifications().await;
     let setup_token = app.setup_token();
     let app = Arc::new(app);
 
@@ -225,7 +227,10 @@ async fn run(path: &Path) -> Result<(), String> {
             tracing::info!(path = %reload_path.display(), "SIGHUP received; reloading configuration");
             match Config::load(&reload_path) {
                 Ok(next) => match reload_app.reload_config(next) {
-                    Ok(()) => tracing::info!("configuration reloaded successfully"),
+                    Ok(()) => {
+                        reload_app.load_config_source(&reload_path);
+                        tracing::info!("configuration reloaded successfully");
+                    }
                     Err(e) => {
                         tracing::error!(error = %e, "configuration reload rejected; keeping previous config")
                     }

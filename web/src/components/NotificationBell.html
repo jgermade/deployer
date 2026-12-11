@@ -1,0 +1,107 @@
+<script :setup>
+  // Global activity bell (topbar, every view): latest deploys, a badge for the
+  // ones that finished since the panel was last opened, a dot while any is running.
+  const [{ apiGet, navigate }, fmt] = await $importAll(["../lib/api.js", "../lib/format.js"]);
+
+  const SEEN_KEY = "deployer.activity.seenAt";
+  const POLL_MS = 30000;
+  const STATUS = {
+    succeeded: "Succeeded",
+    failed: "Failed",
+    running: "In progress",
+    queued: "Queued",
+    canceled: "Canceled",
+  };
+
+  let items = [];
+  let loaded = false;
+  let seenAt = Number(window.localStorage.getItem(SEEN_KEY) || 0);
+
+  const stamp = (d) => d.finished_at || d.requested_at || 0;
+  const isDone = (d) => d.status !== "running" && d.status !== "queued";
+  const statusLabel = (s) => STATUS[s] || s;
+  const panel = () => document.getElementById("activity-panel");
+
+  const load = async () => {
+    try {
+      const data = await apiGet("/api/admin/dashboard");
+      items = (data.deploys || []).slice(0, 8);
+    } catch {
+      // The bell is secondary: keep the last list rather than raise a toast.
+    } finally {
+      loaded = true;
+    }
+  };
+
+  const markSeen = () => {
+    const latest = items.reduce((max, d) => Math.max(max, stamp(d)), seenAt);
+    seenAt = latest;
+    window.localStorage.setItem(SEEN_KEY, String(latest));
+  };
+
+  // Refresh when opened; everything shown counts as seen once it closes.
+  const onToggle = (ev) => {
+    if (ev.newState === "open") load();
+    else markSeen();
+  };
+
+  const openDeploy = (id) => {
+    const p = panel();
+    if (p && p.matches(":popover-open")) p.hidePopover();
+    navigate(`/deploys/${id}/`);
+  };
+
+  const openAudit = () => {
+    const p = panel();
+    if (p && p.matches(":popover-open")) p.hidePopover();
+    navigate("/audit/");
+  };
+
+  $: active = items.filter((d) => !isDone(d)).length;
+  $: unseen = items.filter((d) => isDone(d) && stamp(d) > seenAt).length;
+  $: bellLabel =
+    unseen > 0
+      ? `Activity: ${unseen} new`
+      : active > 0
+        ? `Activity: ${active} running`
+        : "Activity";
+
+  load();
+  // Stops once the bell is gone (signed out).
+  const poll = window.setInterval(() => {
+    if (!document.getElementById("activity-panel")) {
+      window.clearInterval(poll);
+      return;
+    }
+    if (!document.hidden) load();
+  }, POLL_MS);
+</script>
+
+<div class="activity-bell">
+  <button type="button" class="activity-bell-btn" popovertarget="activity-panel" :aria-label="bellLabel" :title="bellLabel">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+    <span class="activity-bell-badge" :if="unseen > 0" aria-hidden="true">{{ unseen > 9 ? "9+" : unseen }}</span>
+    <span class="activity-bell-dot" :elseif="active > 0" aria-hidden="true"></span>
+  </button>
+
+  <div id="activity-panel" class="activity-popover" popover @toggle="onToggle">
+    <div class="activity-popover-head">
+      <strong>Activity</strong>
+      <span class="muted" :if="active > 0">{{ active }} running</span>
+    </div>
+    <ol class="activity-popover-list">
+      <li class="activity-popover-empty" :if="loaded && items.length === 0">No deployments yet.</li>
+      <li :each="d in items">
+        <button type="button" :class="'activity-popover-item ' + d.status + (isDone(d) && stamp(d) > seenAt ? ' unseen' : '')" @click="openDeploy(d.id)">
+          <span class="activity-popover-dot" aria-hidden="true"></span>
+          <span class="activity-popover-text">
+            <strong>{{ d.project }} · {{ d.environment }}</strong>
+            <span>{{ statusLabel(d.status) }} · <span class="mono">{{ d.version }}</span></span>
+          </span>
+          <time :title="fmt.fmtTime(stamp(d))">{{ fmt.relTime(stamp(d)) }}</time>
+        </button>
+      </li>
+    </ol>
+    <a class="activity-popover-foot" href="/audit/" @click.prevent="openAudit">View audit log →</a>
+  </div>
+</div>

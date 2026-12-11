@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use deployer_config::{
-    AllowRule, Artifact, Config, CosignIdentity, Environment, GitHubAppConfig,
-    GitHubDeploymentRule, Name, Project, Target, VersionPattern,
+    AdminRole, AllowRule, Artifact, Config, CosignIdentity, Environment, GitHubAppConfig,
+    GitHubDeploymentRule, Name, Project, SecretRef, SecretValue, Target, VersionPattern,
 };
 use deployer_store::{ManagedProjectRecord, ManagedTargetRecord, Store};
 use deployer_targets::{FetchSource, TransformStep};
@@ -41,20 +41,23 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
     let github_webhook_secrets = apply_github_overlay(&mut cfg, store);
     let gitlab_webhook_secrets = load_gitlab_webhook_secrets(store);
 
-    // 2. Managed targets lookup map (including optional SSH private key paths).
-    let (targets, target_ssh_keys) = load_managed_targets(store);
+    // 2. Stored secrets (Keys → Secrets), resolved here so values reach the
+    //    pipeline without going through the admin API.
+    let secrets = store.managed_secret_values().unwrap_or_else(|e| {
+        tracing::error!(error = %e, "cannot load managed secrets");
+        HashMap::new()
+    });
 
-    // 3. Managed projects overlay (4-stage JSON -> typed deployer_config::Project + transforms + fetches + SSH keys + GitLab triggers).
+    // 3. Managed targets lookup map (including optional SSH private key paths).
+    let (targets, target_ssh_keys) = load_managed_targets(store, &secrets);
+
+    // 4. Managed projects overlay (4-stage JSON -> typed deployer_config::Project + transforms + fetches + SSH keys + GitLab triggers).
     let mut transforms = HashMap::new();
     let mut ssh_identities = HashMap::new();
     let mut fetches = HashMap::new();
     let mut gitlab_triggers = Vec::new();
     if let Ok(managed_projects) = store.list_managed_projects() {
-        let default_aud = cfg
-            .admin
-            .as_ref()
-            .map(|a| a.public_url.clone())
-            .unwrap_or_else(|| "https://deployer.local".to_owned());
+        let default_aud = default_oidc_audience(&cfg);
 
         for rec in managed_projects {
             if let Ok(val) = serde_json::from_str::<Value>(&rec.config_json) {
@@ -62,7 +65,7 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
                 if !steps.is_empty() {
                     transforms.insert(rec.name.clone(), steps);
                 }
-                if let Some(fetch_src) = extract_fetch_source(&val) {
+                if let Some(fetch_src) = extract_fetch_source(&val, &secrets) {
                     fetches.insert(rec.name.clone(), fetch_src);
                 }
                 let deliveries = extract_deliveries(&val);
@@ -100,7 +103,15 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
     }
 }
 
-fn extract_fetch_source(val: &Value) -> Option<FetchSource> {
+/// A reference to the stored secret `name`, with its value when it exists.
+fn secret_ref(name: &str, secrets: &HashMap<String, String>) -> SecretRef {
+    SecretRef {
+        name: name.to_owned(),
+        value: secrets.get(name).cloned().map(SecretValue::new),
+    }
+}
+
+fn extract_fetch_source(val: &Value, secrets: &HashMap<String, String>) -> Option<FetchSource> {
     let primary = val
         .get("fetches")
         .and_then(Value::as_array)
@@ -127,9 +138,16 @@ fn extract_fetch_source(val: &Value) -> Option<FetchSource> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())?
                 .to_owned();
+            let auth_token = primary
+                .get("auth_secret")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|name| secret_ref(name, secrets));
             Some(FetchSource::Https {
                 url_template,
                 expected_sha256,
+                auth_token,
             })
         }
         "github_release" => {
@@ -154,11 +172,18 @@ fn extract_fetch_source(val: &Value) -> Option<FetchSource> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
+            // Seconds a missing asset (HTTP 404) is retried; capped, 0 or absent fails at once.
+            let asset_wait_secs = primary
+                .get("asset_wait_secs")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(deployer_targets::fetch::MAX_ASSET_WAIT_SECS);
             Some(FetchSource::GitHubRelease {
                 repo,
                 asset_template,
                 base_url,
                 expected_sha256,
+                asset_wait_secs,
             })
         }
         _ => None,
@@ -308,14 +333,17 @@ fn apply_github_overlay(cfg: &mut Config, store: &Store) -> Vec<Vec<u8>> {
     secrets
 }
 
-fn load_managed_targets(store: &Store) -> (HashMap<String, Target>, HashMap<String, PathBuf>) {
+fn load_managed_targets(
+    store: &Store,
+    secrets: &HashMap<String, String>,
+) -> (HashMap<String, Target>, HashMap<String, PathBuf>) {
     let mut map = HashMap::new();
     let mut ssh_keys = HashMap::new();
     let Ok(records) = store.list_managed_targets() else {
         return (map, ssh_keys);
     };
     for rec in records {
-        if let Some(target) = convert_managed_target(&rec) {
+        if let Some(target) = convert_managed_target(&rec, secrets) {
             if rec.kind == "ssh"
                 && let Some(ref key_name) = rec.ssh_key_name
                 && let Ok(Some(key_rec)) = store.get_ssh_key(key_name)
@@ -331,10 +359,19 @@ fn load_managed_targets(store: &Store) -> (HashMap<String, Target>, HashMap<Stri
     (map, ssh_keys)
 }
 
-fn convert_managed_target(rec: &ManagedTargetRecord) -> Option<Target> {
+fn convert_managed_target(
+    rec: &ManagedTargetRecord,
+    secrets: &HashMap<String, String>,
+) -> Option<Target> {
     let mut val: Value = serde_json::from_str(&rec.config_json).ok()?;
     let obj = val.as_object_mut()?;
     obj.insert("type".to_owned(), Value::String(rec.kind.clone()));
+    // A stored signing secret is not part of the YAML schema: taken out here
+    // and set on the parsed target below.
+    let signing_secret = obj
+        .remove("secret_ref")
+        .and_then(|v| v.as_str().map(str::trim).map(str::to_owned))
+        .filter(|s| !s.is_empty());
 
     // Normalize string command into argv array if the UI saved a whitespace-split string.
     if matches!(rec.kind.as_str(), "ssh" | "script")
@@ -351,7 +388,19 @@ fn convert_managed_target(rec: &ManagedTargetRecord) -> Option<Target> {
     }
 
     match serde_json::from_value::<Target>(val) {
-        Ok(target) => Some(target),
+        Ok(mut target) => {
+            if let (
+                Target::Webhook {
+                    signing_secret: slot,
+                    ..
+                },
+                Some(name),
+            ) = (&mut target, signing_secret)
+            {
+                *slot = Some(secret_ref(&name, secrets));
+            }
+            Some(target)
+        }
         Err(e) => {
             tracing::warn!(
                 target = %rec.name,
@@ -430,10 +479,17 @@ fn convert_managed_project(
     let mut allow_rules = Vec::new();
     let mut gh_rules = Vec::new();
     let mut github_repo: Option<String> = None;
+    // No manual trigger, no manual dispatch.
+    let mut manual_dispatch: Option<AdminRole> = None;
 
     for t in &trigger_list {
         let kind = t.get("kind").and_then(Value::as_str).unwrap_or("");
         match kind {
+            "manual" => {
+                let role = manual_trigger_min_role(t);
+                // Several manual triggers: the most permissive one applies.
+                manual_dispatch = Some(manual_dispatch.map_or(role, |r| r.min(role)));
+            }
             "oidc" | "github_oidc" | "gitlab_oidc" => {
                 let default_issuer = if kind == "gitlab_oidc" {
                     "gitlab"
@@ -446,11 +502,20 @@ fn convert_managed_project(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or(default_issuer);
+                // A pattern that would widen trust never becomes a rule, even
+                // if it was stored before the API started rejecting it.
                 let sub = t
                     .get("sub")
                     .and_then(Value::as_str)
                     .map(str::trim)
-                    .filter(|s| !s.is_empty());
+                    .filter(|s| !s.is_empty())
+                    .filter(|s| {
+                        let problem = deployer_config::sub_pattern_error(s);
+                        if let Some(problem) = problem {
+                            tracing::warn!(project = %rec.name, problem, "skipping OIDC trigger");
+                        }
+                        problem.is_none()
+                    });
                 if let (Ok(issuer_name), Some(sub_val)) =
                     (Name::try_from(issuer_raw.to_owned()), sub)
                     && cfg.issuers.contains_key(&issuer_name)
@@ -570,8 +635,22 @@ fn convert_managed_project(
             },
             github_repo,
             environments,
+            manual_dispatch,
         },
     ))
+}
+
+/// Minimum role of a manual trigger. A trigger saved before roles existed means
+/// "admin and above", as manual dispatch always did; an unreadable value fails
+/// closed to owners only.
+fn manual_trigger_min_role(t: &Value) -> AdminRole {
+    match t.get("min_role").and_then(Value::as_str).map(str::trim) {
+        None | Some("") => AdminRole::Admin,
+        Some(v) => AdminRole::parse(v).unwrap_or_else(|| {
+            tracing::warn!(min_role = %v, "unknown manual trigger role; owners only");
+            AdminRole::Owner
+        }),
+    }
 }
 
 fn extract_triggers(val: &Value) -> Vec<Value> {
@@ -597,7 +676,7 @@ fn extract_triggers(val: &Value) -> Vec<Value> {
     Vec::new()
 }
 
-fn extract_deliveries(val: &Value) -> Vec<(String, String)> {
+pub(crate) fn extract_deliveries(val: &Value) -> Vec<(String, String)> {
     let mut out = Vec::new();
     if let Some(arr) = val.get("deliveries").and_then(Value::as_array) {
         for item in arr {
@@ -726,6 +805,15 @@ fn extract_gitlab_triggers(
     out
 }
 
+/// The `aud` an OIDC trigger made in the UI expects when it sets none: the
+/// server's public URL. The deploy builder shows it in the workflow snippet.
+pub(crate) fn default_oidc_audience(cfg: &Config) -> String {
+    cfg.admin
+        .as_ref()
+        .map(|a| a.public_url.clone())
+        .unwrap_or_else(|| "https://deployer.local".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -795,6 +883,58 @@ projects:
             .clone()
     }
 
+    fn manual_dispatch(triggers: Value) -> Option<AdminRole> {
+        let cfg = Config::from_yaml(BASE).expect("config");
+        let targets = HashMap::from([("runner".to_owned(), script_target())]);
+        let rec = project(json!({
+            "triggers": triggers,
+            "fetches": [{ "source": "oci", "image": "ghcr.io/acme/web-api" }],
+            "deliveries": [{ "environment": "production", "target": "runner" }]
+        }));
+        let (_, project) =
+            convert_managed_project(&rec, &cfg, &targets, "aud").expect("project converts");
+        project.manual_dispatch
+    }
+
+    #[test]
+    fn manual_trigger_sets_the_minimum_dispatch_role() {
+        let manual =
+            |role: &str| json!({ "kind": "manual", "provider": "manual", "min_role": role });
+        // No manual trigger: no manual dispatch.
+        assert_eq!(
+            manual_dispatch(json!([{ "kind": "github_release", "github_repo": "acme/web-api" }])),
+            None
+        );
+        assert_eq!(manual_dispatch(json!([])), None);
+        assert_eq!(
+            manual_dispatch(json!([manual("member")])),
+            Some(AdminRole::Member)
+        );
+        assert_eq!(
+            manual_dispatch(json!([manual("admin")])),
+            Some(AdminRole::Admin)
+        );
+        assert_eq!(
+            manual_dispatch(json!([manual("owner")])),
+            Some(AdminRole::Owner)
+        );
+        // Saved before roles existed: admin and above, as before.
+        assert_eq!(
+            manual_dispatch(json!([{ "kind": "manual", "provider": "manual" }])),
+            Some(AdminRole::Admin)
+        );
+        // Unreadable role fails closed to owners only.
+        assert_eq!(
+            manual_dispatch(json!([manual("root")])),
+            Some(AdminRole::Owner)
+        );
+        // Several manual triggers: the most permissive applies.
+        assert_eq!(
+            manual_dispatch(json!([manual("owner"), manual("member")])),
+            Some(AdminRole::Member)
+        );
+    }
+
     #[test]
     fn github_trigger_with_valid_ref_pattern_keeps_the_filter() {
         let rules = github_rules(json!({
@@ -838,5 +978,82 @@ projects:
         let pat = tag.ref_pattern.as_ref().expect("pattern");
         assert!(pat.is_match("v1"));
         assert!(!pat.is_match("main"));
+    }
+
+    #[test]
+    fn github_release_fetch_carries_a_capped_asset_wait() {
+        let fetch = |extra: Value| {
+            let mut f = json!({ "source": "github_release", "image": "acme/site" });
+            f.as_object_mut()
+                .expect("object")
+                .extend(extra.as_object().expect("object").clone());
+            match extract_fetch_source(&json!({ "fetches": [f] }), &HashMap::new()) {
+                Some(FetchSource::GitHubRelease {
+                    asset_wait_secs, ..
+                }) => asset_wait_secs,
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        assert_eq!(fetch(json!({})), 0);
+        assert_eq!(fetch(json!({ "asset_wait_secs": 600 })), 600);
+        assert_eq!(
+            fetch(json!({ "asset_wait_secs": 999_999 })),
+            deployer_targets::fetch::MAX_ASSET_WAIT_SECS
+        );
+        assert_eq!(fetch(json!({ "asset_wait_secs": "10" })), 0);
+    }
+
+    #[test]
+    fn stored_secrets_resolve_for_https_fetch_and_webhook_targets() {
+        let secrets = HashMap::from([("artifact-token".to_owned(), "tok-123".to_owned())]);
+        let token = |name: &str| {
+            let val = json!({ "fetches": [{ "source": "https", "url": "https://dl.example.com/a.tgz", "auth_secret": name }] });
+            match extract_fetch_source(&val, &secrets) {
+                Some(FetchSource::Https { auth_token, .. }) => auth_token,
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        let found = token("artifact-token").expect("reference");
+        assert_eq!(found.resolve(), Ok("tok-123"));
+        // A reference to a secret that is gone stays, so the deploy fails
+        // instead of downloading without credentials.
+        let gone = token("deleted").expect("reference");
+        assert!(
+            gone.resolve()
+                .expect_err("secret is gone")
+                .contains("does not exist")
+        );
+        assert!(token("").is_none());
+
+        let hook = |config: Value| {
+            convert_managed_target(
+                &ManagedTargetRecord {
+                    name: "hook".into(),
+                    kind: "webhook".into(),
+                    config_json: config.to_string(),
+                    ssh_key_name: None,
+                    updated_at: 0,
+                    updated_by: "t".into(),
+                },
+                &HashMap::from([("hook-key".to_owned(), "k".to_owned())]),
+            )
+        };
+        match hook(json!({ "url": "https://hooks.example.com/d", "secret_ref": "hook-key" })) {
+            Some(Target::Webhook {
+                signing_secret: Some(s),
+                secret_env: None,
+                ..
+            }) => {
+                assert_eq!(s.resolve(), Ok("k"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        match hook(json!({ "url": "https://hooks.example.com/d" })) {
+            Some(Target::Webhook {
+                signing_secret: None,
+                ..
+            }) => {}
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }

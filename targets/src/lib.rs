@@ -282,12 +282,18 @@ impl<A: ArtifactSource, S: ObjectStore> TargetRunner for Runner<A, S> {
                 prefix,
                 region,
                 cloudfront_distribution_id,
+                cache_control,
+                no_cache,
+                acl,
             } => {
                 let bucket = s3::Bucket {
                     bucket,
                     prefix: prefix.as_deref(),
                     region: region.as_deref(),
                     cloudfront_distribution_id: cloudfront_distribution_id.as_deref(),
+                    cache_control: cache_control.as_deref(),
+                    no_cache,
+                    acl: *acl,
                 };
                 s3::sync(&self.artifacts, &self.objects, bucket, job)
                     .await
@@ -296,12 +302,24 @@ impl<A: ArtifactSource, S: ObjectStore> TargetRunner for Runner<A, S> {
             Target::Webhook {
                 url,
                 secret_env,
+                signing_secret,
                 timeout_secs,
             } => {
                 let timeout = timeout_secs
                     .map(Duration::from_secs)
                     .unwrap_or(self.timeouts.webhook);
-                webhook::run(url, secret_env.as_deref(), job, timeout).await
+                let secret = match signing_secret {
+                    Some(stored) => webhook::Secret::Stored(
+                        stored
+                            .resolve()
+                            .map_err(|e| format!("webhook target {e}"))?,
+                    ),
+                    None => match secret_env.as_deref() {
+                        Some(var) => webhook::Secret::Env(var),
+                        None => webhook::Secret::None,
+                    },
+                };
+                webhook::run(url, secret, job, timeout).await
             }
             Target::Kubernetes {
                 namespace,

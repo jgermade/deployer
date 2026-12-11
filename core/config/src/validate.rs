@@ -33,6 +33,10 @@ static HOST_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("static regex is valid")
 });
 
+/// Telegram chat: numeric ID (groups/channels are negative) or a public `@username`.
+static TELEGRAM_CHAT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A(?:-?[0-9]{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31})\z").expect("static regex is valid")
+});
 static SSH_USER_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A[a-z_][a-z0-9_-]{0,31}\z").expect("static regex is valid"));
 
@@ -51,6 +55,25 @@ static S3_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[A-Za-z0-9!_.*'()-]+(?:/[A-Za-z0-9!_.*'()-]+)*/?\z")
         .expect("static regex is valid")
 });
+
+const MAX_NO_CACHE_GLOBS: usize = 32;
+
+/// A `Cache-Control` value: printable ASCII, so it cannot split the header.
+fn is_valid_cache_control(value: &str) -> bool {
+    (1..=256).contains(&value.len())
+        && value.trim() == value
+        && value.bytes().all(|b| (0x20..0x7f).contains(&b))
+}
+
+/// A relative file glob: no leading `/`, no `.`/`..` segments, no empty segments.
+fn is_valid_file_glob(glob: &str) -> bool {
+    (1..=256).contains(&glob.len())
+        && glob.bytes().all(|b| b.is_ascii_graphic())
+        && !glob.contains('\\')
+        && glob
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
 
 static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\z")
@@ -269,40 +292,68 @@ fn is_valid_notification_url(value: &str) -> bool {
     false
 }
 
-fn check_notification(
-    errors: &mut Errors,
-    path: &str,
-    notification: &Notification,
-    config: &Config,
-) {
-    let (url, secret_env, events, projects) = match notification {
-        Notification::Webhook {
-            url,
-            secret_env,
-            events,
-            projects,
-        } => (url, secret_env.as_deref(), events, projects),
-        Notification::Slack {
-            url,
-            events,
-            projects,
-        } => (url, None, events, projects),
-    };
-
+fn check_notification_url(errors: &mut Errors, path: &str, url: &str) {
     if !is_valid_notification_url(url) {
         errors.push(
             format!("{path}.url"),
             "must be an https:// URL (or http://localhost / http://127.0.0.1 for local testing)",
         );
     }
-    if let Some(env_var) = secret_env
-        && !ENV_VAR_RE.is_match(env_var)
-    {
-        errors.push(
-            format!("{path}.secret_env"),
-            "must be a valid environment variable name",
-        );
+}
+
+fn check_notification(
+    errors: &mut Errors,
+    path: &str,
+    notification: &Notification,
+    config: &Config,
+) {
+    match notification {
+        Notification::Webhook {
+            url, secret_env, ..
+        } => {
+            check_notification_url(errors, path, url);
+            if let Some(env_var) = secret_env
+                && !ENV_VAR_RE.is_match(env_var)
+            {
+                errors.push(
+                    format!("{path}.secret_env"),
+                    "must be a valid environment variable name",
+                );
+            }
+        }
+        Notification::Slack { url, .. }
+        | Notification::Teams { url, .. }
+        | Notification::Discord { url, .. }
+        | Notification::GoogleChat { url, .. } => check_notification_url(errors, path, url),
+        Notification::Telegram {
+            bot_token_env,
+            chat_id,
+            api_base,
+            ..
+        } => {
+            if !ENV_VAR_RE.is_match(bot_token_env) {
+                errors.push(
+                    format!("{path}.bot_token_env"),
+                    "must be a valid environment variable name",
+                );
+            }
+            if !TELEGRAM_CHAT_RE.is_match(chat_id) {
+                errors.push(
+                    format!("{path}.chat_id"),
+                    "must be a numeric chat ID or a public @channel username",
+                );
+            }
+            if !is_valid_notification_url(api_base) || api_base.ends_with('/') {
+                errors.push(
+                    format!("{path}.api_base"),
+                    "must be an https:// base URL without a trailing slash",
+                );
+            }
+        }
     }
+
+    let events = notification.events();
+    let projects = notification.projects();
     if events.is_empty() {
         errors.push(format!("{path}.events"), "at least one event is required");
     }
@@ -407,6 +458,30 @@ pub fn is_valid_email(value: &str) -> bool {
 }
 
 /// Returns `true` if `value` is a valid hostname or IPv4 address.
+/// Checks a `sub` claim value that may hold `*` wildcards (see
+/// `deployer_policy`: `*` stands for any run of characters other than `:`).
+/// The first three `:`-separated segments must be literal, so a pattern can
+/// never widen who is trusted: `repo:owner/name:environment` or
+/// `project_path:group/project:ref_type`, never `repo:*` or `repo:owner/name:*`
+/// (which would also match `pull_request`). Returns the problem, if any.
+pub fn sub_pattern_error(sub: &str) -> Option<&'static str> {
+    if !sub.contains('*') {
+        return None;
+    }
+    let segments: Vec<&str> = sub.split(':').collect();
+    if segments.len() < 4
+        || segments[..3]
+            .iter()
+            .any(|seg| seg.is_empty() || seg.contains('*'))
+    {
+        return Some(
+            "wildcards are allowed only after the first three ':' segments \
+             (e.g. repo:owner/app:ref:refs/tags/v*)",
+        );
+    }
+    None
+}
+
 pub fn is_valid_host(value: &str) -> bool {
     HOST_RE.is_match(value)
 }
@@ -536,6 +611,11 @@ fn check_allow_rule(errors: &mut Errors, path: &str, rule: &AllowRule, config: &
                 "is checked by the issuer/audience fields or token validation; remove it",
             );
         }
+        if claim == "sub"
+            && let Some(problem) = sub_pattern_error(value)
+        {
+            errors.push(format!("{path}.claims.sub"), problem);
+        }
         if !is_clean(claim) || !is_clean(value) {
             errors.push(
                 format!("{path}.claims.{claim}"),
@@ -592,6 +672,9 @@ fn check_target(errors: &mut Errors, path: &str, target: &Target) {
             prefix,
             region,
             cloudfront_distribution_id,
+            cache_control,
+            no_cache,
+            acl: _,
         } => {
             if !BUCKET_RE.is_match(bucket) {
                 errors.push(format!("{path}.bucket"), "must be a valid S3 bucket name");
@@ -621,6 +704,28 @@ fn check_target(errors: &mut Errors, path: &str, target: &Target) {
                     "must be an uppercase alphanumeric distribution ID",
                 );
             }
+            if let Some(value) = cache_control
+                && !is_valid_cache_control(value)
+            {
+                errors.push(
+                    format!("{path}.cache_control"),
+                    "must be 1-256 printable ASCII characters, e.g. public, max-age=31536000, immutable",
+                );
+            }
+            if no_cache.len() > MAX_NO_CACHE_GLOBS {
+                errors.push(
+                    format!("{path}.no_cache"),
+                    format!("must list at most {MAX_NO_CACHE_GLOBS} patterns"),
+                );
+            }
+            for (i, glob) in no_cache.iter().enumerate() {
+                if !is_valid_file_glob(glob) {
+                    errors.push(
+                        format!("{path}.no_cache[{i}]"),
+                        "must be a relative file pattern like *.html or docs/**/*.json",
+                    );
+                }
+            }
         }
         Target::Script { command } => {
             check_command(errors, &format!("{path}.command"), command, true);
@@ -629,6 +734,7 @@ fn check_target(errors: &mut Errors, path: &str, target: &Target) {
             url,
             secret_env,
             timeout_secs,
+            ..
         } => {
             if !is_valid_notification_url(url) {
                 errors.push(

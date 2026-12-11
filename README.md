@@ -1,6 +1,6 @@
-# deployer
+# DeployMatic
 
-A small deploy server: deploy requests are authenticated with OIDC tokens (e.g.
+DeployMatic (binary and crates: `deployer`) is a small deploy server: deploy requests are authenticated with OIDC tokens (e.g.
 GitHub Actions), authorized by a declarative policy, the artifact is verified with
 cosign and deployed **by digest** to the target declared in the server's own
 configuration (SSH, docker compose, S3, script).

@@ -8,6 +8,7 @@
 //! checks cross-field rules and reports every problem it finds at once.
 
 mod schema;
+mod source;
 mod types;
 mod validate;
 
@@ -15,12 +16,14 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub use schema::{
-    AdminConfig, AdminRole, AllowRule, Artifact, Config, CosignIdentity, Environment,
-    GitHubAppConfig, GitHubDeploymentRule, Issuer, Notification, NotificationEvent, Project,
-    RegistryAuthConfig, ServerConfig, SmtpConfig, SmtpTls, Target,
+    AdminConfig, AdminRole, AllowRule, Artifact, Config, CosignIdentity, DEFAULT_TELEGRAM_API_BASE,
+    Environment, GitHubAppConfig, GitHubDeploymentRule, Issuer, Notification, NotificationEvent,
+    Project, RegistryAuthConfig, S3Acl, SecretRef, SecretValue, ServerConfig, SmtpConfig, SmtpTls,
+    Target, default_no_cache,
 };
+pub use source::project_sources;
 pub use types::{Name, VersionPattern};
-pub use validate::{is_valid_email, is_valid_host};
+pub use validate::{is_valid_email, is_valid_host, sub_pattern_error};
 
 /// A single cross-field validation failure, located by its path in the document.
 #[derive(Debug, Clone, PartialEq, Eq)]

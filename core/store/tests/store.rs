@@ -295,15 +295,35 @@ fn admin_otp_session_and_passkey_lifecycle() {
             .rename_admin_passkey(pk_id, "ops@example.com", "MacBook")
             .expect("rename own")
     );
+    let fresh = &store.list_admin_passkeys("ops@example.com").expect("list")[0];
+    assert_eq!(fresh.aaguid, None);
+    assert_eq!(fresh.created_device, None);
     store
-        .update_admin_passkey_auth(pk_id, "{\"v\":1}", 250)
+        .set_admin_passkey_details(
+            pk_id,
+            Some("ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4"),
+            Some("Chrome on macOS"),
+        )
+        .expect("details");
+    store
+        .update_admin_passkey_auth(pk_id, "{\"v\":1}", 250, Some("Safari on iOS"))
         .expect("update");
+    // A sign-in without a recognisable User-Agent keeps the last known device.
+    store
+        .update_admin_passkey_auth(pk_id, "{\"v\":1}", 260, None)
+        .expect("update again");
     let found = store
         .find_admin_passkey_by_credential_id("cred-1")
         .expect("find")
         .expect("exists");
     assert_eq!(found.name, "MacBook");
-    assert_eq!(found.last_used_at, Some(250));
+    assert_eq!(
+        found.aaguid.as_deref(),
+        Some("ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4")
+    );
+    assert_eq!(found.created_device.as_deref(), Some("Chrome on macOS"));
+    assert_eq!(found.last_used_device.as_deref(), Some("Safari on iOS"));
+    assert_eq!(found.last_used_at, Some(260));
     assert!(
         !store
             .delete_admin_passkey(pk_id, "other@example.com")
@@ -643,4 +663,100 @@ fn audit_log_ssh_keys_targets_and_projects_lifecycle() {
     assert!(store.delete_managed_project("web-app").expect("del proj"));
     assert!(store.delete_managed_target("eu-web").expect("del target"));
     assert!(store.delete_ssh_key("prod-eu").expect("del key").is_some());
+}
+
+#[test]
+fn schema_v4_database_gains_passkey_detail_columns() {
+    let dir = std::env::temp_dir().join(format!(
+        "deployer-store-v4-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("deployer.db");
+
+    // Build a current database, then turn it back into a v4 one with a passkey.
+    drop(Store::open(&path).expect("create"));
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw open");
+        conn.execute_batch(
+            "DROP TABLE managed_secrets;
+             ALTER TABLE admin_passkeys DROP COLUMN aaguid;
+             ALTER TABLE admin_passkeys DROP COLUMN created_device;
+             ALTER TABLE admin_passkeys DROP COLUMN last_used_device;
+             INSERT INTO admin_passkeys (email, user_uuid, credential_id, name, passkey_json, created_at)
+               VALUES ('ops@example.com', 'u', 'cred-old', 'Old key', '{}', 10);
+             PRAGMA user_version = 4;",
+        )
+        .expect("downgrade");
+    }
+
+    let store = Store::open(&path).expect("migrate");
+    let list = store.list_admin_passkeys("ops@example.com").expect("list");
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, "Old key");
+    assert_eq!(list[0].aaguid, None);
+    assert_eq!(list[0].last_used_device, None);
+    store
+        .set_admin_passkey_details(list[0].id, None, Some("Firefox on Linux"))
+        .expect("details after migration");
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// v5 databases gain the `managed_secrets` table; secret values are only
+/// reachable through `managed_secret_values`.
+#[test]
+fn v5_database_migrates_and_stores_secrets() {
+    let dir = std::env::temp_dir().join(format!(
+        "deployer-store-v5-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("deployer.db");
+    drop(Store::open(&path).expect("create"));
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw open");
+        conn.execute_batch("DROP TABLE managed_secrets; PRAGMA user_version = 5;")
+            .expect("downgrade");
+    }
+
+    let store = Store::open(&path).expect("migrate");
+    store
+        .upsert_managed_secret("artifact-token", "v1", 10, "ops@example.com")
+        .expect("insert");
+    store
+        .upsert_managed_secret("artifact-token", "v2", 20, "ops@example.com")
+        .expect("replace");
+    let meta = store.list_managed_secrets().expect("list");
+    assert_eq!(meta.len(), 1);
+    assert_eq!(meta[0].name, "artifact-token");
+    assert_eq!(meta[0].updated_at, 20);
+    assert_eq!(
+        store
+            .managed_secret_values()
+            .expect("values")
+            .get("artifact-token")
+            .map(String::as_str),
+        Some("v2")
+    );
+    assert!(
+        store
+            .delete_managed_secret("artifact-token")
+            .expect("delete")
+    );
+    assert!(
+        !store
+            .delete_managed_secret("artifact-token")
+            .expect("delete again")
+    );
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
 }

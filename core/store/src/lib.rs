@@ -10,7 +10,7 @@ use deployer_config::AdminRole;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE deploys (
@@ -96,6 +96,25 @@ CREATE TABLE admin_settings (
     key        TEXT    PRIMARY KEY,
     value      TEXT    NOT NULL,
     updated_at INTEGER NOT NULL
+);
+";
+
+/// Descriptive passkey details shown in the admin UI (provider AAGUID and the
+/// "browser on OS" each passkey was registered and last used from).
+const SCHEMA_V5: &str = "
+ALTER TABLE admin_passkeys ADD COLUMN aaguid TEXT;
+ALTER TABLE admin_passkeys ADD COLUMN created_device TEXT;
+ALTER TABLE admin_passkeys ADD COLUMN last_used_device TEXT;
+";
+
+/// Named secrets that UI-managed deploys reference (fetch tokens, webhook
+/// signing secrets). Values never leave the server through the admin API.
+const SCHEMA_V6: &str = "
+CREATE TABLE managed_secrets (
+    name        TEXT    PRIMARY KEY,
+    value       TEXT    NOT NULL,
+    updated_at  INTEGER NOT NULL,
+    updated_by  TEXT    NOT NULL
 );
 ";
 
@@ -304,6 +323,12 @@ pub struct AdminPasskeyRecord {
     pub passkey_json: String,
     pub created_at: i64,
     pub last_used_at: Option<i64>,
+    /// Authenticator AAGUID reported at registration, when not hidden.
+    pub aaguid: Option<String>,
+    /// "Browser on OS" the passkey was registered from.
+    pub created_device: Option<String>,
+    /// "Browser on OS" the passkey was last used from.
+    pub last_used_device: Option<String>,
 }
 
 /// An admin panel user with a role (`owner`, `admin`, or `member`).
@@ -366,6 +391,9 @@ fn passkey_record(row: &Row<'_>) -> rusqlite::Result<AdminPasskeyRecord> {
         passkey_json: row.get(5)?,
         created_at: row.get(6)?,
         last_used_at: row.get(7)?,
+        aaguid: row.get(8)?,
+        created_device: row.get(9)?,
+        last_used_device: row.get(10)?,
     })
 }
 
@@ -416,25 +444,35 @@ impl Store {
         match version {
             0 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} \
+                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             1 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} \
+                    "BEGIN; {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             2 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V3} {SCHEMA_V4} \
+                    "BEGIN; {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             3 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V4} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                ))?;
+            }
+            4 => {
+                conn.execute_batch(&format!(
+                    "BEGIN; {SCHEMA_V5} {SCHEMA_V6} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                ))?;
+            }
+            5 => {
+                conn.execute_batch(&format!(
+                    "BEGIN; {SCHEMA_V6} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             SCHEMA_VERSION => {}
@@ -811,7 +849,8 @@ impl Store {
     pub fn list_admin_passkeys(&self, email: &str) -> Result<Vec<AdminPasskeyRecord>, StoreError> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, email, user_uuid, credential_id, name, passkey_json, created_at, last_used_at \
+            "SELECT id, email, user_uuid, credential_id, name, passkey_json, created_at, last_used_at, \
+             aaguid, created_device, last_used_device \
              FROM admin_passkeys WHERE email = ?1 ORDER BY id ASC",
         )?;
         let rows = stmt.query_map(params![email], passkey_record)?;
@@ -825,7 +864,8 @@ impl Store {
         Ok(self
             .conn()
             .query_row(
-                "SELECT id, email, user_uuid, credential_id, name, passkey_json, created_at, last_used_at \
+                "SELECT id, email, user_uuid, credential_id, name, passkey_json, created_at, last_used_at, \
+             aaguid, created_device, last_used_device \
                  FROM admin_passkeys WHERE credential_id = ?1",
                 params![credential_id],
                 passkey_record,
@@ -851,15 +891,36 @@ impl Store {
         Ok(conn.last_insert_rowid())
     }
 
+    /// Stores the descriptive details captured at registration.
+    pub fn set_admin_passkey_details(
+        &self,
+        id: i64,
+        aaguid: Option<&str>,
+        created_device: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let changed = self.conn().execute(
+            "UPDATE admin_passkeys SET aaguid = ?2, created_device = ?3 WHERE id = ?1",
+            params![id, aaguid, created_device],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(id));
+        }
+        Ok(())
+    }
+
+    /// Records a successful sign-in: the updated credential state, when, and from
+    /// which device (kept as is when `device` is `None`).
     pub fn update_admin_passkey_auth(
         &self,
         id: i64,
         passkey_json: &str,
         now: i64,
+        device: Option<&str>,
     ) -> Result<(), StoreError> {
         let changed = self.conn().execute(
-            "UPDATE admin_passkeys SET passkey_json = ?2, last_used_at = ?3 WHERE id = ?1",
-            params![id, passkey_json, now],
+            "UPDATE admin_passkeys SET passkey_json = ?2, last_used_at = ?3, \
+             last_used_device = COALESCE(?4, last_used_device) WHERE id = ?1",
+            params![id, passkey_json, now, device],
         )?;
         if changed == 0 {
             return Err(StoreError::NotFound(id));
@@ -1336,6 +1397,65 @@ impl Store {
         Ok(n > 0)
     }
 
+    // --- Managed secrets ---------------------------------------------------
+
+    pub fn upsert_managed_secret(
+        &self,
+        name: &str,
+        value: &str,
+        updated_at: i64,
+        updated_by: &str,
+    ) -> Result<(), StoreError> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO managed_secrets (name, value, updated_at, updated_by)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![name, value, updated_at, updated_by],
+        )?;
+        Ok(())
+    }
+
+    /// Secret names and metadata, without their values.
+    pub fn list_managed_secrets(&self) -> Result<Vec<ManagedSecretMeta>, StoreError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT name, updated_at, updated_by FROM managed_secrets ORDER BY name ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ManagedSecretMeta {
+                name: r.get(0)?,
+                updated_at: r.get(1)?,
+                updated_by: r.get(2)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Every secret value by name, for resolving references at deploy time.
+    pub fn managed_secret_values(
+        &self,
+    ) -> Result<std::collections::HashMap<String, String>, StoreError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT name, value FROM managed_secrets")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (name, value) = row?;
+            out.insert(name, value);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_managed_secret(&self, name: &str) -> Result<bool, StoreError> {
+        let n = self
+            .conn()
+            .execute("DELETE FROM managed_secrets WHERE name = ?1", params![name])?;
+        Ok(n > 0)
+    }
+
     // --- Managed projects & triggers ---------------------------------------
 
     pub fn upsert_managed_project(&self, project: &ManagedProjectRecord) -> Result<(), StoreError> {
@@ -1442,6 +1562,14 @@ pub struct ManagedTargetRecord {
     pub kind: String,
     pub config_json: String,
     pub ssh_key_name: Option<String>,
+    pub updated_at: i64,
+    pub updated_by: String,
+}
+
+/// A managed secret's name and metadata; the value is never part of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ManagedSecretMeta {
+    pub name: String,
     pub updated_at: i64,
     pub updated_by: String,
 }

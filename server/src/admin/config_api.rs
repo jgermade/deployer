@@ -11,6 +11,7 @@
 //! `actor_email` and the exact `actor_role` held at the time of the change,
 //! with all secrets strictly redacted.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -32,7 +33,8 @@ use serde_json::json;
 use tokio::process::Command;
 
 use crate::github::{
-    exchange_app_manifest, is_valid_github_segment, list_installation_repos, list_repo_branches,
+    exchange_app_manifest, installation_account, is_valid_github_segment, list_installation_repos,
+    list_repo_branches,
 };
 use crate::gitlab::{
     GitLabAuth, exchange_oauth_code, fetch_gitlab_username, is_valid_gitlab_project_path,
@@ -65,6 +67,14 @@ pub(super) fn router<B: Backends>() -> Router<Arc<App<B>>> {
         .route(
             "/api/admin/targets/{name}/delete",
             post(targets_delete::<B>),
+        )
+        .route(
+            "/api/admin/secrets",
+            get(secrets_list::<B>).post(secrets_upsert::<B>),
+        )
+        .route(
+            "/api/admin/secrets/{name}/delete",
+            post(secrets_delete::<B>),
         )
         .route("/api/admin/integrations", get(integrations_get::<B>))
         .route(
@@ -660,6 +670,16 @@ async fn targets_upsert<B: Backends>(
             }
         }
     }
+    let secret_ref = body.config.get("secret_ref").and_then(|v| v.as_str());
+    if secret_ref.is_some() && kind != "webhook" {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "secret_ref is only valid for webhook targets.",
+        );
+    }
+    if let Err(resp) = require_secrets(&app, secret_ref.into_iter().map(str::to_owned)).await {
+        return resp;
+    }
 
     let config_json = body.config.to_string();
     let rec = ManagedTargetRecord {
@@ -754,12 +774,25 @@ struct StoredGithubIntegration {
     html_url: Option<String>,
     #[serde(default)]
     owner_login: Option<String>,
+    /// Account (user or organization) the App is installed on, as GitHub
+    /// reported it. Differs from `owner_login` for a public App installed on an
+    /// organization the owner chose on GitHub's install page.
+    #[serde(default)]
+    account_login: Option<String>,
 }
 
 impl StoredGithubIntegration {
     fn install_url(&self) -> Option<String> {
         let slug = self.app_slug.as_deref().filter(|s| !s.is_empty())?;
         Some(format!("https://github.com/apps/{slug}/installations/new"))
+    }
+
+    /// Account the installation's repositories belong to, best known first.
+    fn repo_account(&self) -> Option<&str> {
+        self.account_login
+            .as_deref()
+            .or(self.owner_login.as_deref())
+            .filter(|s| !s.is_empty())
     }
 
     fn effective_api_base(&self) -> &str {
@@ -805,6 +838,7 @@ fn github_integration_json(g: &StoredGithubIntegration) -> serde_json::Value {
         "app_name": g.app_name.as_deref().unwrap_or(""),
         "html_url": g.html_url.as_deref().unwrap_or(""),
         "owner_login": g.owner_login.as_deref().unwrap_or(""),
+        "account_login": g.account_login.as_deref().unwrap_or(""),
         "install_url": g.install_url().unwrap_or_default(),
         "connected": g.is_connected(),
         "has_private_key": g.private_key_pem.as_deref().is_some_and(|v| !v.is_empty()),
@@ -830,13 +864,65 @@ struct PendingGithubManifestState {
     api_base: String,
 }
 
+/// Notification kinds the admin UI can store.
+const NOTIFICATION_KINDS: &[&str] = &[
+    "webhook",
+    "slack",
+    "teams",
+    "discord",
+    "google_chat",
+    "telegram",
+];
+
+/// Admin-panel channels as the notifier takes them. Empty `events` means the
+/// default (succeeded and failed); unknown event names are ignored.
+pub(crate) fn ui_channels_from_setting(raw: Option<&str>) -> Vec<crate::UiChannel> {
+    use deployer_config::NotificationEvent;
+    let stored: Vec<StoredNotification> = raw
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+    stored
+        .into_iter()
+        .map(|n| {
+            let mut events: Vec<NotificationEvent> = n
+                .events
+                .iter()
+                .filter_map(|e| match e.as_str() {
+                    "succeeded" => Some(NotificationEvent::Succeeded),
+                    "failed" => Some(NotificationEvent::Failed),
+                    "canceled" => Some(NotificationEvent::Canceled),
+                    _ => None,
+                })
+                .collect();
+            if events.is_empty() {
+                events = vec![NotificationEvent::Succeeded, NotificationEvent::Failed];
+            }
+            crate::UiChannel {
+                name: n.name,
+                kind: n.kind,
+                url: n.url,
+                secret: n.secret,
+                chat_id: n.chat_id,
+                events,
+            }
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredNotification {
     name: String,
-    kind: String, // "slack" | "webhook"
+    /// One of [`NOTIFICATION_KINDS`].
+    kind: String,
+    /// Webhook URL. Empty for Telegram, which posts to the Bot API.
+    #[serde(default)]
     url: String,
+    /// HMAC secret (webhook) or bot token (Telegram).
     #[serde(default)]
     secret: Option<String>,
+    /// Telegram chat ID or `@channel`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat_id: Option<String>,
     #[serde(default)]
     events: Vec<String>,
 }
@@ -929,6 +1015,7 @@ async fn integrations_get<B: Backends>(
                 "name": n.name,
                 "kind": n.kind,
                 "url": n.url,
+                "chat_id": n.chat_id,
                 "events": n.events,
                 "has_secret": n.secret.as_deref().is_some_and(|v| !v.is_empty()),
             })
@@ -1029,6 +1116,7 @@ async fn integrations_github_post<B: Backends>(
         app_name: existing.as_ref().and_then(|e| e.app_name.clone()),
         html_url: existing.as_ref().and_then(|e| e.html_url.clone()),
         owner_login: existing.as_ref().and_then(|e| e.owner_login.clone()),
+        account_login: existing.as_ref().and_then(|e| e.account_login.clone()),
     };
 
     let audit_app_id = stored.app_id;
@@ -1158,7 +1246,11 @@ async fn integrations_github_manifest_post<B: Backends>(
         "redirect_url": format!("{public_url}/admin/github/callback"),
         "setup_url": format!("{public_url}/admin/github/install-callback"),
         "setup_on_update": true,
-        "public": false,
+        // Without an organization the App is created on the operator's account
+        // and made public, so GitHub's install page lists every account and
+        // organization they can install it on. Webhooks from installations
+        // elsewhere name repositories no project maps to, so policy denies them.
+        "public": org.is_empty(),
         "default_permissions": {
             "metadata": "read",
             "contents": "read",
@@ -1211,7 +1303,7 @@ async fn github_manifest_callback<B: Backends>(
         }
         SessionAuth::Forbidden => {
             return with_security_headers(
-                Redirect::to("/integrations?github_error=owner_required").into_response(),
+                Redirect::to("/integrations/?github_error=owner_required").into_response(),
             );
         }
     };
@@ -1225,7 +1317,7 @@ async fn github_manifest_callback<B: Backends>(
         raw_pending.and_then(|s| serde_json::from_str::<PendingGithubManifestState>(&s).ok())
     else {
         return with_security_headers(
-            Redirect::to("/integrations?github_error=invalid_state").into_response(),
+            Redirect::to("/integrations/?github_error=invalid_state").into_response(),
         );
     };
 
@@ -1233,7 +1325,7 @@ async fn github_manifest_callback<B: Backends>(
     let expired = now_ts.saturating_sub(pending.created_at) > GITHUB_MANIFEST_STATE_TTL_SECS;
     if expired || !constant_time_str_eq(&pending.state, q.state.trim()) {
         return with_security_headers(
-            Redirect::to("/integrations?github_error=invalid_state").into_response(),
+            Redirect::to("/integrations/?github_error=invalid_state").into_response(),
         );
     }
 
@@ -1247,7 +1339,7 @@ async fn github_manifest_callback<B: Backends>(
         Err(e) => {
             tracing::warn!(error = %e, "GitHub App manifest exchange failed");
             return with_security_headers(
-                Redirect::to("/integrations?github_error=exchange_failed").into_response(),
+                Redirect::to("/integrations/?github_error=exchange_failed").into_response(),
             );
         }
     };
@@ -1273,6 +1365,7 @@ async fn github_manifest_callback<B: Backends>(
         app_name: (!converted.name.is_empty()).then_some(converted.name.clone()),
         html_url: (!converted.html_url.is_empty()).then_some(converted.html_url.clone()),
         owner_login: converted.owner_login.clone(),
+        account_login: None,
     };
     let install_url = stored.install_url();
     let audit_app_id = stored.app_id;
@@ -1284,7 +1377,7 @@ async fn github_manifest_callback<B: Backends>(
         Ok(s) => s,
         Err(_) => {
             return with_security_headers(
-                Redirect::to("/integrations?github_error=save_failed").into_response(),
+                Redirect::to("/integrations/?github_error=save_failed").into_response(),
             );
         }
     };
@@ -1295,7 +1388,7 @@ async fn github_manifest_callback<B: Backends>(
     {
         tracing::error!(error = %e, "cannot save converted github app");
         return with_security_headers(
-            Redirect::to("/integrations?github_error=save_failed").into_response(),
+            Redirect::to("/integrations/?github_error=save_failed").into_response(),
         );
     }
 
@@ -1316,7 +1409,7 @@ async fn github_manifest_callback<B: Backends>(
 
     app.sync_managed_overlay().await;
 
-    let target = install_url.unwrap_or_else(|| "/integrations?github=created".to_owned());
+    let target = install_url.unwrap_or_else(|| "/integrations/?github=created".to_owned());
     with_security_headers(Redirect::to(&target).into_response())
 }
 
@@ -1339,13 +1432,13 @@ async fn github_install_callback<B: Backends>(
         }
         SessionAuth::Forbidden => {
             return with_security_headers(
-                Redirect::to("/integrations?github_error=owner_required").into_response(),
+                Redirect::to("/integrations/?github_error=owner_required").into_response(),
             );
         }
     };
     if q.installation_id == 0 {
         return with_security_headers(
-            Redirect::to("/integrations?github_error=invalid_installation").into_response(),
+            Redirect::to("/integrations/?github_error=invalid_installation").into_response(),
         );
     }
 
@@ -1357,29 +1450,60 @@ async fn github_install_callback<B: Backends>(
     );
     if list.is_empty() {
         return with_security_headers(
-            Redirect::to("/integrations?github_error=not_configured").into_response(),
+            Redirect::to("/integrations/?github_error=not_configured").into_response(),
         );
     }
 
-    // Attach installation_id to the most recently added pending app (installation_id == 0),
-    // or if already installed (e.g. "Manage repositories" update), keep the existing entry
-    // or update the last app.
-    let target_idx = list
-        .iter()
-        .rposition(|g| g.installation_id == 0)
-        .or_else(|| {
-            list.iter()
-                .position(|g| g.installation_id == q.installation_id)
-        })
-        .unwrap_or(list.len() - 1);
+    // Ask GitHub, with each App's own key, which App the installation belongs to
+    // and on which account it lives (the operator may have picked an
+    // organization on GitHub's install page). Pending Apps are asked first.
+    let mut order: Vec<usize> = (0..list.len()).collect();
+    order.sort_by_key(|&i| (list[i].installation_id != 0, std::cmp::Reverse(i)));
+    let mut verified: Option<(usize, String)> = None;
+    for i in order {
+        let g = &list[i];
+        let Some(pem) = g
+            .private_key_pem
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+        else {
+            continue;
+        };
+        match installation_account(g.app_id, q.installation_id, pem, g.effective_api_base()).await {
+            Ok(login) => {
+                verified = Some((i, login));
+                break;
+            }
+            Err(e) => {
+                tracing::debug!(app_id = g.app_id, error = %e, "installation lookup failed");
+            }
+        }
+    }
+
+    // Without an answer from GitHub, attach installation_id to the most recently
+    // added pending app (installation_id == 0), or if already installed (e.g.
+    // "Manage repositories" update), keep the existing entry or update the last app.
+    let target_idx = verified.as_ref().map(|(i, _)| *i).unwrap_or_else(|| {
+        list.iter()
+            .rposition(|g| g.installation_id == 0)
+            .or_else(|| {
+                list.iter()
+                    .position(|g| g.installation_id == q.installation_id)
+            })
+            .unwrap_or(list.len() - 1)
+    });
     list[target_idx].installation_id = q.installation_id;
+    let account_login = verified.map(|(_, login)| login);
+    if account_login.is_some() {
+        list[target_idx].account_login = account_login.clone();
+    }
     let updated_app_id = list[target_idx].app_id;
 
     let serialized = match serde_json::to_string(&list) {
         Ok(s) => s,
         Err(_) => {
             return with_security_headers(
-                Redirect::to("/integrations?github_error=save_failed").into_response(),
+                Redirect::to("/integrations/?github_error=save_failed").into_response(),
             );
         }
     };
@@ -1390,7 +1514,7 @@ async fn github_install_callback<B: Backends>(
     {
         tracing::error!(error = %e, "cannot save github installation_id");
         return with_security_headers(
-            Redirect::to("/integrations?github_error=save_failed").into_response(),
+            Redirect::to("/integrations/?github_error=save_failed").into_response(),
         );
     }
 
@@ -1404,6 +1528,7 @@ async fn github_install_callback<B: Backends>(
         json!({
             "app_id": updated_app_id,
             "installation_id": q.installation_id,
+            "account": account_login,
             "setup_action": q.setup_action,
         }),
     )
@@ -1411,7 +1536,7 @@ async fn github_install_callback<B: Backends>(
 
     app.sync_managed_overlay().await;
 
-    with_security_headers(Redirect::to("/integrations?github=connected").into_response())
+    with_security_headers(Redirect::to("/integrations/?github=connected").into_response())
 }
 
 #[derive(Deserialize, Default)]
@@ -1587,8 +1712,7 @@ async fn integrations_github_branches_get<B: Backends>(
 
     // Try matching owner_login first so we avoid extra API calls when multiple orgs are connected.
     connected_apps.sort_by_key(|g| {
-        !g.owner_login
-            .as_deref()
+        !g.repo_account()
             .is_some_and(|login| login.eq_ignore_ascii_case(&owner))
     });
 
@@ -1934,7 +2058,7 @@ async fn gitlab_oauth_callback<B: Backends>(
         }
         SessionAuth::Forbidden => {
             return with_security_headers(
-                Redirect::to("/integrations?gitlab_error=owner_required").into_response(),
+                Redirect::to("/integrations/?gitlab_error=owner_required").into_response(),
             );
         }
     };
@@ -1948,7 +2072,7 @@ async fn gitlab_oauth_callback<B: Backends>(
         raw_pending.and_then(|s| serde_json::from_str::<PendingGitlabOAuthState>(&s).ok())
     else {
         return with_security_headers(
-            Redirect::to("/integrations?gitlab_error=invalid_state").into_response(),
+            Redirect::to("/integrations/?gitlab_error=invalid_state").into_response(),
         );
     };
 
@@ -1956,7 +2080,7 @@ async fn gitlab_oauth_callback<B: Backends>(
     let expired = now_ts.saturating_sub(pending.created_at) > GITHUB_MANIFEST_STATE_TTL_SECS;
     if expired || !constant_time_str_eq(&pending.state, q.state.trim()) {
         return with_security_headers(
-            Redirect::to("/integrations?gitlab_error=invalid_state").into_response(),
+            Redirect::to("/integrations/?gitlab_error=invalid_state").into_response(),
         );
     }
 
@@ -1977,7 +2101,7 @@ async fn gitlab_oauth_callback<B: Backends>(
         Err(e) => {
             tracing::warn!(error = %e, "GitLab OAuth token exchange failed");
             return with_security_headers(
-                Redirect::to("/integrations?gitlab_error=exchange_failed").into_response(),
+                Redirect::to("/integrations/?gitlab_error=exchange_failed").into_response(),
             );
         }
     };
@@ -2026,7 +2150,7 @@ async fn gitlab_oauth_callback<B: Backends>(
         Ok(s) => s,
         Err(_) => {
             return with_security_headers(
-                Redirect::to("/integrations?gitlab_error=save_failed").into_response(),
+                Redirect::to("/integrations/?gitlab_error=save_failed").into_response(),
             );
         }
     };
@@ -2037,7 +2161,7 @@ async fn gitlab_oauth_callback<B: Backends>(
     {
         tracing::error!(error = %e, "cannot save gitlab oauth connection");
         return with_security_headers(
-            Redirect::to("/integrations?gitlab_error=save_failed").into_response(),
+            Redirect::to("/integrations/?gitlab_error=save_failed").into_response(),
         );
     }
 
@@ -2057,7 +2181,7 @@ async fn gitlab_oauth_callback<B: Backends>(
 
     app.sync_managed_overlay().await;
 
-    with_security_headers(Redirect::to("/integrations?gitlab=connected").into_response())
+    with_security_headers(Redirect::to("/integrations/?gitlab=connected").into_response())
 }
 
 #[derive(Deserialize)]
@@ -2476,7 +2600,7 @@ struct NotificationsBody {
 async fn integrations_notifications_post<B: Backends>(
     State(app): State<Arc<App<B>>>,
     headers: HeaderMap,
-    Json(body): Json<NotificationsBody>,
+    Json(mut body): Json<NotificationsBody>,
 ) -> Response {
     let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
         SessionAuth::Ok(a) => a,
@@ -2489,14 +2613,55 @@ async fn integrations_notifications_post<B: Backends>(
         return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
     }
 
+    // The list endpoint never returns secrets, so the UI re-posts existing
+    // channels without them: keep the stored secret of the same name and kind.
+    let stored = match app
+        .with_store(|s| s.get_admin_setting("notifications"))
+        .await
+    {
+        Ok(raw) => raw
+            .and_then(|s| serde_json::from_str::<Vec<StoredNotification>>(&s).ok())
+            .unwrap_or_default(),
+        Err(e) => {
+            tracing::error!(error = %e, "cannot load notifications");
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+        }
+    };
+    for n in &mut body.notifications {
+        if n.secret.as_deref().is_none_or(|v| v.is_empty())
+            && let Some(old) = stored.iter().find(|o| o.name == n.name && o.kind == n.kind)
+        {
+            n.secret.clone_from(&old.secret);
+        }
+    }
+
     for n in &body.notifications {
-        if n.name.trim().is_empty() || !matches!(n.kind.as_str(), "slack" | "webhook") {
+        if n.name.trim().is_empty() || !NOTIFICATION_KINDS.contains(&n.kind.as_str()) {
             return json_error(
                 StatusCode::BAD_REQUEST,
-                "Each notification needs a name and kind ('slack' or 'webhook').",
+                "Each notification needs a name and a known kind (webhook, slack, teams, discord, google_chat or telegram).",
             );
         }
-        if !(n.url.starts_with("https://") || n.url.starts_with("http://")) {
+        if n.kind == "telegram" {
+            let chat_ok = n.chat_id.as_deref().is_some_and(|c| {
+                let digits = c.strip_prefix('-').unwrap_or(c);
+                let numeric = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+                let channel = c.strip_prefix('@').is_some_and(|u| {
+                    (5..=32).contains(&u.len())
+                        && u.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                });
+                numeric || channel
+            });
+            if !chat_ok {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "Telegram needs a numeric chat ID or a public @channel.",
+                );
+            }
+            if n.secret.as_deref().is_none_or(|t| t.trim().is_empty()) {
+                return json_error(StatusCode::BAD_REQUEST, "Telegram needs a bot token.");
+            }
+        } else if !(n.url.starts_with("https://") || n.url.starts_with("http://")) {
             return json_error(
                 StatusCode::BAD_REQUEST,
                 "Notification URL must start with http:// or https://.",
@@ -2533,6 +2698,8 @@ async fn integrations_notifications_post<B: Backends>(
     )
     .await;
 
+    // Deliver to the new list right away, no restart needed.
+    app.load_ui_notifications().await;
     json_ok(json!({ "ok": true, "message": "Notification channels saved." }))
 }
 
@@ -2665,6 +2832,19 @@ fn validate_project_config(config: &serde_json::Value) -> Result<(), String> {
             if let Some(p) = non_empty_str(t.get("ref_pattern")) {
                 check_pattern(&p).map_err(|e| format!("Trigger {}: {e}", i + 1))?;
             }
+            if let Some(sub) = non_empty_str(t.get("sub"))
+                && let Some(problem) = deployer_config::sub_pattern_error(&sub)
+            {
+                return Err(format!("Trigger {}: OIDC subject: {problem}.", i + 1));
+            }
+            if let Some(role) = non_empty_str(t.get("min_role"))
+                && deployer_config::AdminRole::parse(&role).is_none()
+            {
+                return Err(format!(
+                    "Trigger {}: who may dispatch must be member, admin or owner.",
+                    i + 1
+                ));
+            }
         }
     }
     if let Some(deliveries) = config
@@ -2727,17 +2907,23 @@ async fn projects_list<B: Backends>(
     }
 
     let cfg = app.base_config();
+    let source = app.config_source();
     let yaml_projects: Vec<serde_json::Value> = cfg
         .projects
         .iter()
         .map(|(name, proj)| {
             let envs: Vec<String> = proj.environments.keys().map(ToString::to_string).collect();
+            // The project's YAML as written in the file (it only names secret env vars).
+            let yaml = source
+                .as_ref()
+                .and_then(|s| s.projects_yaml.get(name.as_str()).cloned());
             json!({
                 "name": name.to_string(),
                 "source": "yaml",
                 "image": proj.artifact.image,
                 "version_pattern": proj.artifact.version_pattern.as_str(),
                 "environments": envs,
+                "yaml": yaml,
             })
         })
         .collect();
@@ -2767,6 +2953,19 @@ async fn projects_list<B: Backends>(
     json_ok(json!({
         "yaml_projects": yaml_projects,
         "managed_projects": ui_projects,
+        // For the CI snippet of OIDC triggers: the audience UI-made triggers
+        // expect and the issuers the config file declares (name → URL).
+        "oidc_audience": crate::runtime_overlay::default_oidc_audience(&cfg),
+        "oidc_issuers": cfg
+            .issuers
+            .iter()
+            .map(|(name, issuer)| (name.to_string(), issuer.url.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>(),
+        // File name only: the panel must not reveal the server's directory layout.
+        "config_file": source
+            .as_ref()
+            .and_then(|s| s.path.file_name())
+            .map(|n| n.to_string_lossy().into_owned()),
     }))
 }
 
@@ -2805,6 +3004,9 @@ async fn projects_upsert<B: Backends>(
     if let Err(msg) = validate_project_config(&body.config) {
         return json_error(StatusCode::BAD_REQUEST, &msg);
     }
+    if let Err(resp) = require_secrets(&app, fetch_secrets(&body.config)).await {
+        return resp;
+    }
 
     let rec = ManagedProjectRecord {
         name: name.clone(),
@@ -2812,13 +3014,35 @@ async fn projects_upsert<B: Backends>(
         updated_at: db_time(now()),
         updated_by: auth.session.email.clone(),
     };
-    if let Err(e) = app
-        .with_store(move |s| s.upsert_managed_project(&rec))
+    let lookup = name.clone();
+    let previous = match app
+        .with_store(move |s| {
+            let previous = s
+                .list_managed_projects()?
+                .into_iter()
+                .find(|p| p.name == lookup)
+                .map(|p| p.config_json);
+            s.upsert_managed_project(&rec)?;
+            Ok(previous)
+        })
         .await
     {
-        tracing::error!(error = %e, "cannot save managed project");
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
-    }
+        Ok(previous) => previous,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot save managed project");
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+        }
+    };
+    // Targets this deploy stopped using.
+    let kept = delivery_targets(&body.config);
+    let dropped: BTreeSet<String> = previous
+        .as_deref()
+        .and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok())
+        .map(|v| delivery_targets(&v))
+        .unwrap_or_default()
+        .difference(&kept)
+        .cloned()
+        .collect();
 
     record_audit_event(
         &app,
@@ -2834,6 +3058,7 @@ async fn projects_upsert<B: Backends>(
     )
     .await;
 
+    prune_unused_targets(&app, &auth.session.email, auth.role.as_str(), dropped).await;
     app.sync_managed_overlay().await;
 
     json_ok(json!({
@@ -2860,10 +3085,17 @@ async fn projects_delete<B: Backends>(
 
     let name_store = name.clone();
     match app
-        .with_store(move |s| s.delete_managed_project(&name_store))
+        .with_store(move |s| {
+            let previous = s
+                .list_managed_projects()?
+                .into_iter()
+                .find(|p| p.name == name_store)
+                .map(|p| p.config_json);
+            Ok(s.delete_managed_project(&name_store)?.then_some(previous))
+        })
         .await
     {
-        Ok(true) => {
+        Ok(Some(previous)) => {
             record_audit_event(
                 &app,
                 &auth.session.email,
@@ -2874,14 +3106,343 @@ async fn projects_delete<B: Backends>(
                 json!({}),
             )
             .await;
+            let used = previous
+                .as_deref()
+                .and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok())
+                .map(|v| delivery_targets(&v))
+                .unwrap_or_default();
+            prune_unused_targets(&app, &auth.session.email, auth.role.as_str(), used).await;
             app.sync_managed_overlay().await;
             json_ok(json!({ "ok": true, "message": format!("Deleted project '{name}'.") }))
         }
-        Ok(false) => json_error(StatusCode::NOT_FOUND, "Project not found."),
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "Project not found."),
         Err(e) => {
             tracing::error!(error = %e, "cannot delete project");
             json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.")
         }
+    }
+}
+
+// --- Managed secrets (Keys → Secrets) ----------------------------------------
+
+/// Upper bound for a stored secret value.
+const MAX_SECRET_BYTES: usize = 8 * 1024;
+
+#[derive(Deserialize)]
+struct UpsertSecretBody {
+    name: String,
+    value: String,
+}
+
+/// Secrets a deploy config's fetches reference (`auth_secret`).
+fn fetch_secrets(config: &serde_json::Value) -> Vec<String> {
+    config
+        .get("fetches")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f.get("auth_secret").and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Fails with a 400 response naming the first secret that does not exist.
+async fn require_secrets<B: Backends>(
+    app: &Arc<App<B>>,
+    names: impl IntoIterator<Item = String>,
+) -> Result<(), Response> {
+    let names: Vec<String> = names.into_iter().collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    let known = app
+        .with_store(|s| s.list_managed_secrets())
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "cannot list managed secrets");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.")
+        })?;
+    match names.iter().find(|n| !known.iter().any(|k| &k.name == *n)) {
+        Some(missing) => Err(json_error(
+            StatusCode::BAD_REQUEST,
+            &format!("Secret '{missing}' does not exist."),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Where each secret is used: `secret name -> ["deploy web-app (fetch)", ...]`.
+fn secret_usage(
+    projects: &[ManagedProjectRecord],
+    targets: &[ManagedTargetRecord],
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut usage: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for p in projects {
+        if let Ok(cfg) = serde_json::from_str::<serde_json::Value>(&p.config_json) {
+            for name in fetch_secrets(&cfg) {
+                usage
+                    .entry(name)
+                    .or_default()
+                    .push(format!("{} (fetch)", p.name));
+            }
+        }
+    }
+    for t in targets {
+        if let Ok(cfg) = serde_json::from_str::<serde_json::Value>(&t.config_json)
+            && let Some(name) = cfg
+                .get("secret_ref")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            usage
+                .entry(name.to_owned())
+                .or_default()
+                .push(format!("{} (target)", t.name));
+        }
+    }
+    usage
+}
+
+async fn secrets_list<B: Backends>(State(app): State<Arc<App<B>>>, headers: HeaderMap) -> Response {
+    if is_setup_mode(&app) {
+        return json_error(StatusCode::CONFLICT, "setup required");
+    }
+    match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(_) => {}
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "owner role required"),
+    }
+    let listed = app
+        .with_store(|s| {
+            Ok((
+                s.list_managed_secrets()?,
+                s.list_managed_projects()?,
+                s.list_managed_targets()?,
+            ))
+        })
+        .await;
+    match listed {
+        Ok((secrets, projects, targets)) => {
+            let usage = secret_usage(&projects, &targets);
+            // Values never leave the server: names and metadata only.
+            let items: Vec<serde_json::Value> = secrets
+                .into_iter()
+                .map(|m| {
+                    json!({
+                        "name": m.name,
+                        "updated_at": m.updated_at,
+                        "updated_by": m.updated_by,
+                        "used_by": usage.get(&m.name).cloned().unwrap_or_default(),
+                    })
+                })
+                .collect();
+            json_ok(json!({ "secrets": items }))
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "cannot list managed secrets");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.")
+        }
+    }
+}
+
+async fn secrets_upsert<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Json(body): Json<UpsertSecretBody>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "owner role required"),
+    };
+    if !check_csrf_header(&headers, &auth.session.csrf_token) {
+        return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
+    }
+    let name = body.name.trim().to_ascii_lowercase();
+    if !is_valid_slug(&name) {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Secret name must be 1–48 lowercase letters, digits, '-' or '_'.",
+        );
+    }
+    let value = body.value;
+    if value.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "The secret value is empty.");
+    }
+    if value.len() > MAX_SECRET_BYTES {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "The secret value is longer than 8 KiB.",
+        );
+    }
+    // Values end up in HTTP headers: no control characters (CR/LF would let a
+    // value inject extra headers).
+    if value.chars().any(char::is_control) {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "The secret value must not contain line breaks or other control characters.",
+        );
+    }
+
+    let actor = auth.session.email.clone();
+    let stored_name = name.clone();
+    let replaced = app
+        .with_store(move |s| {
+            let existed = s
+                .list_managed_secrets()?
+                .iter()
+                .any(|m| m.name == stored_name);
+            s.upsert_managed_secret(&stored_name, &value, db_time(now()), &actor)?;
+            Ok(existed)
+        })
+        .await;
+    let replaced = match replaced {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot save managed secret");
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+        }
+    };
+
+    record_audit_event(
+        &app,
+        &auth.session.email,
+        auth.role.as_str(),
+        "secret.upsert",
+        "secret",
+        &name,
+        json!({ "replaced": replaced }),
+    )
+    .await;
+    app.sync_managed_overlay().await;
+
+    json_ok(json!({
+        "ok": true,
+        "message": if replaced {
+            format!("Replaced the value of secret '{name}'.")
+        } else {
+            format!("Saved secret '{name}'.")
+        },
+    }))
+}
+
+async fn secrets_delete<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    AxumPath(name): AxumPath<String>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "owner role required"),
+    };
+    if !check_csrf_header(&headers, &auth.session.csrf_token) {
+        return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
+    }
+
+    // Checked and deleted in one store call: nothing can start using the
+    // secret in between.
+    let lookup = name.clone();
+    let outcome = app
+        .with_store(move |s| {
+            let usage = secret_usage(&s.list_managed_projects()?, &s.list_managed_targets()?);
+            if let Some(users) = usage.get(&lookup) {
+                return Ok(Err(users.clone()));
+            }
+            Ok(Ok(s.delete_managed_secret(&lookup)?))
+        })
+        .await;
+    match outcome {
+        Ok(Ok(true)) => {
+            record_audit_event(
+                &app,
+                &auth.session.email,
+                auth.role.as_str(),
+                "secret.delete",
+                "secret",
+                &name,
+                json!({}),
+            )
+            .await;
+            app.sync_managed_overlay().await;
+            json_ok(json!({ "ok": true, "message": format!("Deleted secret '{name}'.") }))
+        }
+        Ok(Ok(false)) => json_error(StatusCode::NOT_FOUND, "Secret not found."),
+        Ok(Err(users)) => json_error(
+            StatusCode::CONFLICT,
+            &format!("Secret '{name}' is in use by {}.", users.join(", ")),
+        ),
+        Err(e) => {
+            tracing::error!(error = %e, "cannot delete secret");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.")
+        }
+    }
+}
+
+/// Names of the managed targets a UI-managed deploy config delivers to.
+fn delivery_targets(config: &serde_json::Value) -> BTreeSet<String> {
+    crate::runtime_overlay::extract_deliveries(config)
+        .into_iter()
+        .map(|(_, target)| target)
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// Managed targets belong to the deploys that use them: of `candidates`
+/// (targets a deploy just stopped using), every one that no deploy uses any
+/// more is deleted, and each deletion is audited. Checking and deleting run in
+/// one store call, so a deploy saved meanwhile cannot lose a target it uses.
+async fn prune_unused_targets<B: Backends>(
+    app: &Arc<App<B>>,
+    actor: &str,
+    role: &str,
+    candidates: BTreeSet<String>,
+) {
+    if candidates.is_empty() {
+        return;
+    }
+    let deleted = app
+        .with_store(move |s| {
+            let mut in_use = BTreeSet::new();
+            for p in s.list_managed_projects()? {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&p.config_json) {
+                    in_use.extend(delivery_targets(&v));
+                }
+            }
+            let mut deleted = Vec::new();
+            for name in candidates.into_iter().filter(|n| !in_use.contains(n)) {
+                if s.delete_managed_target(&name)? {
+                    deleted.push(name);
+                }
+            }
+            Ok(deleted)
+        })
+        .await;
+    match deleted {
+        Ok(names) => {
+            for name in names {
+                record_audit_event(
+                    app,
+                    actor,
+                    role,
+                    "target.delete",
+                    "target",
+                    &name,
+                    json!({ "reason": "no deploy uses it" }),
+                )
+                .await;
+            }
+        }
+        Err(e) => tracing::error!(error = %e, "cannot prune unused targets"),
     }
 }
 

@@ -313,6 +313,22 @@ fn s3_target_validation() {
         invalid_paths(&target("          region: Europe\n")),
         ["projects.app.environments.prod.target.region"]
     );
+    Config::from_yaml(&target(
+        "          cache_control: public, max-age=31536000, immutable\n          no_cache: ['*.html', sw.js, 'docs/**']\n          acl: public-read\n",
+    ))
+    .expect("valid s3 cache settings");
+    assert_eq!(
+        invalid_paths(&target(
+            "          cache_control: \"max-age=60\\r\\nX-Evil: 1\"\n          no_cache: [/abs.html, '../up.html', 'a//b', '*.js']\n"
+        )),
+        [
+            "projects.app.environments.prod.target.cache_control",
+            "projects.app.environments.prod.target.no_cache[0]",
+            "projects.app.environments.prod.target.no_cache[1]",
+            "projects.app.environments.prod.target.no_cache[2]",
+        ]
+    );
+    assert_parse_error(&target("          acl: authenticated-read\n"));
     let yaml = with(
         "          type: script\n          command: [/usr/local/bin/deploy, app]",
         "          type: s3\n          bucket: My_Bucket",
@@ -489,6 +505,29 @@ fn invalid_notifications_are_rejected() {
             "notifications[0].secret_env",
             "notifications[0].events[1]",
             "notifications[0].projects[0]",
+            "notifications[1].events",
+        ]
+    );
+}
+
+#[test]
+fn messaging_notifications_parse_and_validate() {
+    let yaml = format!(
+        "{BASE}\nnotifications:\n  - type: teams\n    url: https://example.logic.azure.com/workflows/1\n  - type: discord\n    url: https://discord.com/api/webhooks/1/x\n  - type: google_chat\n    url: https://chat.googleapis.com/v1/spaces/X/messages\n  - type: telegram\n    bot_token_env: DEPLOYER_TELEGRAM_TOKEN\n    chat_id: '-1001234567890'\n  - type: telegram\n    bot_token_env: DEPLOYER_TELEGRAM_TOKEN\n    chat_id: '@deploys_channel'\n"
+    );
+    let config = Config::from_yaml(&yaml).expect("valid messaging notifications");
+    assert_eq!(config.notifications.len(), 5);
+
+    let yaml = format!(
+        "{BASE}\nnotifications:\n  - type: teams\n    url: http://example.com/x\n  - type: telegram\n    bot_token_env: 1BAD\n    chat_id: my chat\n    api_base: https://api.telegram.org/\n    events: []\n"
+    );
+    assert_eq!(
+        invalid_paths(&yaml),
+        [
+            "notifications[0].url",
+            "notifications[1].bot_token_env",
+            "notifications[1].chat_id",
+            "notifications[1].api_base",
             "notifications[1].events",
         ]
     );

@@ -28,7 +28,7 @@ pub use github::{
     OptionalGitHubReporter,
 };
 pub use mailer::{Mailer, NoopMailer, OptionalSmtpMailer, SmtpMailer, SmtpSettings};
-pub use notify::{DeployEvent, HttpNotifier, NoopNotifier, Notifier, hmac_sha256_hex};
+pub use notify::{DeployEvent, HttpNotifier, NoopNotifier, Notifier, UiChannel, hmac_sha256_hex};
 pub use ratelimit::{RateLimiter, RateLimits};
 
 /// Serializes deploys to one project/environment.
@@ -68,6 +68,15 @@ pub struct App<B: Backends> {
     pub(crate) rate_limits: RateLimits,
     pub(crate) started_at: Instant,
     locks: std::sync::Mutex<HashMap<(String, String), TargetLock>>,
+    config_source: RwLock<Option<ConfigSource>>,
+}
+
+/// Where the YAML configuration was loaded from, and each project's YAML text as
+/// written there (shown read-only in the admin panel).
+#[derive(Debug, Clone, Default)]
+pub struct ConfigSource {
+    pub path: std::path::PathBuf,
+    pub projects_yaml: std::collections::BTreeMap<String, String>,
 }
 
 impl<B: Backends> App<B> {
@@ -115,6 +124,7 @@ impl<B: Backends> App<B> {
             rate_limits: RateLimits::default(),
             started_at: Instant::now(),
             locks: std::sync::Mutex::new(HashMap::new()),
+            config_source: RwLock::new(None),
         })
     }
 
@@ -292,6 +302,50 @@ impl<B: Backends> App<B> {
     pub fn with_github_webhook_secret(mut self, secret: Vec<u8>) -> Self {
         self.github_webhook_secret = Some(secret);
         self
+    }
+
+    /// Hands the notification channels saved in the admin panel to the notifier.
+    /// Called at startup and after every save; a read error keeps the current set.
+    pub async fn load_ui_notifications(&self) {
+        match self
+            .with_store(|s| s.get_admin_setting("notifications"))
+            .await
+        {
+            Ok(raw) => {
+                let channels = admin::ui_channels_from_setting(raw.as_deref());
+                self.notifier.set_ui_channels(&channels);
+            }
+            Err(e) => tracing::error!(error = %e, "cannot load notification channels"),
+        }
+    }
+
+    /// Records the configuration file and the YAML text of its projects. Call it after
+    /// loading (and after every successful reload of) the file at `path`. A read error
+    /// only clears the record: the panel then shows no YAML.
+    pub fn load_config_source(&self, path: &std::path::Path) {
+        let source = match std::fs::read_to_string(path) {
+            Ok(text) => Some(ConfigSource {
+                // Absolute, so the panel can say exactly which file to edit.
+                path: std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+                projects_yaml: deployer_config::project_sources(&text),
+            }),
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "cannot read configuration source");
+                None
+            }
+        };
+        *self
+            .config_source
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = source;
+    }
+
+    /// The configuration file and its projects' YAML, if recorded.
+    pub(crate) fn config_source(&self) -> Option<ConfigSource> {
+        self.config_source
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Overrides the default in-memory rate limits (primarily for tests).

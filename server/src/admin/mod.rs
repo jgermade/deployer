@@ -8,10 +8,11 @@
 
 mod api;
 mod config_api;
+mod passkey_info;
 mod spa;
 mod ui;
 
-pub(crate) use config_api::lookup_custom_webhook_secret;
+pub(crate) use config_api::{lookup_custom_webhook_secret, ui_channels_from_setting};
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -38,9 +39,9 @@ use subtle::ConstantTimeEq as _;
 use url::Url;
 use uuid::Uuid;
 use webauthn_rs::prelude::{
-    CreationChallengeResponse, Passkey, PasskeyAuthentication, PasskeyRegistration,
-    PublicKeyCredential, RegisterPublicKeyCredential, RequestChallengeResponse, Webauthn,
-    WebauthnBuilder,
+    CreationChallengeResponse, DiscoverableAuthentication, DiscoverableKey, Passkey,
+    PasskeyAuthentication, PasskeyRegistration, PublicKeyCredential, RegisterPublicKeyCredential,
+    RequestChallengeResponse, Webauthn, WebauthnBuilder,
 };
 
 use crate::admin::ui::{EnvironmentSummary, SetupView};
@@ -53,12 +54,17 @@ const OTP_TTL_SECS: u64 = 600;
 const MAX_OTP_ATTEMPTS: i64 = 5;
 const CHALLENGE_TTL_SECS: u64 = 300;
 const MAX_PENDING_CHALLENGES: usize = 256;
+/// Sign-ins without an email are open to anyone, so they may hold at most this
+/// many of the pending ceremonies and never crowd out the others.
+const MAX_PENDING_DISCOVERABLE: usize = MAX_PENDING_CHALLENGES / 2;
 const DASHBOARD_DEPLOY_LIMIT: u32 = 50;
 const DASHBOARD_DENIAL_LIMIT: u32 = 30;
 const MAX_PASSKEY_NAME_LEN: usize = 64;
 
+/// `img-src 'self'` only allows same-origin images: the favicon under `/assets/`.
 const CSP_HEADER: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
-                          connect-src 'self'; form-action 'self' https://github.com; frame-ancestors 'none'; base-uri 'none'";
+                          img-src 'self'; connect-src 'self'; form-action 'self' https://github.com; \
+                          frame-ancestors 'none'; base-uri 'none'";
 
 /// Runtime state for the admin panel (only constructed when `config.admin` is `Some`).
 pub(crate) struct AdminState {
@@ -93,11 +99,18 @@ enum PendingCeremony {
         email: String,
         state: PasskeyAuthentication,
     },
+    /// Passkey sign-in without an email: the credential names the user.
+    Discoverable { state: DiscoverableAuthentication },
 }
 
 struct PendingChallenge {
     expires_at: u64,
     ceremony: PendingCeremony,
+}
+
+/// User name and display name stored in a new passkey: `DeployMatic:<email>`.
+pub(crate) fn passkey_user_label(email: &str) -> String {
+    format!("DeployMatic:{email}")
 }
 
 impl AdminState {
@@ -106,7 +119,7 @@ impl AdminState {
             Url::parse(&admin.public_url).map_err(|e| format!("invalid admin.public_url: {e}"))?;
         let webauthn = WebauthnBuilder::new(admin.rp_id(), &origin)
             .map_err(|e| format!("cannot configure WebAuthn: {e}"))?
-            .rp_name("deployer")
+            .rp_name("DeployMatic")
             .build()
             .map_err(|e| format!("cannot build WebAuthn engine: {e}"))?;
         let token = if has_owner {
@@ -149,6 +162,15 @@ impl AdminState {
         map.retain(|_, v| v.expires_at > now);
         if map.len() >= MAX_PENDING_CHALLENGES {
             return Err("too many pending authentication ceremonies; try again shortly");
+        }
+        if matches!(ceremony, PendingCeremony::Discoverable { .. })
+            && map
+                .values()
+                .filter(|c| matches!(c.ceremony, PendingCeremony::Discoverable { .. }))
+                .count()
+                >= MAX_PENDING_DISCOVERABLE
+        {
+            return Err("too many pending passkey sign-ins; try again shortly");
         }
         let id = random_token_b64url(24);
         map.insert(
@@ -201,21 +223,16 @@ pub(crate) fn router<B: Backends>() -> Router<Arc<App<B>>> {
         .merge(config_api::router::<B>());
 
     if spa::HAS_SPA {
-        base.route("/", get(spa::index))
-            .route("/setup", get(spa::index))
-            .route("/login", get(spa::index))
-            .route("/passkeys", get(spa::index))
-            .route("/deploys", get(spa::index))
-            .route("/deploys/{id}", get(spa::index))
-            .route("/users", get(spa::index))
-            .route("/settings", get(spa::index))
-            .route("/targets", get(spa::index))
-            .route("/integrations", get(spa::index))
-            .route("/projects", get(spa::index))
-            .route("/audit", get(spa::index))
-            .route("/admin", get(spa::index))
-            .route("/account", get(spa::index))
-            .route("/styleguide", get(spa::index))
+        // SPA pages use canonical trailing-slash URLs (`/targets/`, `/deploys/7/`),
+        // which map cleanly onto static hosting rewrites. The slash-less form
+        // permanently redirects to the canonical one, query string included.
+        let mut router = base.route("/", get(spa::index));
+        for page in SPA_PAGES {
+            router = router
+                .route(page, get(spa::redirect_to_slash))
+                .route(&format!("{page}/"), get(spa::index));
+        }
+        router
     } else {
         base.route("/assets/admin.css", get(asset_css))
             .route("/assets/admin.js", get(asset_js))
@@ -229,6 +246,26 @@ pub(crate) fn router<B: Backends>() -> Router<Arc<App<B>>> {
             .route("/styleguide", get(styleguide_get::<B>))
     }
 }
+
+/// SPA page routes, without their canonical trailing slash.
+const SPA_PAGES: &[&str] = &[
+    "/setup",
+    "/login",
+    "/passkeys",
+    "/deploys",
+    "/deploys/{id}",
+    "/users",
+    "/settings",
+    "/keys",
+    // Old address of the Keys page, kept so bookmarks still open it.
+    "/targets",
+    "/integrations",
+    "/projects",
+    "/audit",
+    "/admin",
+    "/account",
+    "/styleguide",
+];
 
 // --- Security headers & response helpers -----------------------------------
 
@@ -498,6 +535,14 @@ async fn create_session_and_cookie<B: Backends>(
     ))
 }
 
+/// "Browser on OS" for the request's User-Agent, if recognisable.
+fn request_device(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .and_then(passkey_info::describe_user_agent)
+}
+
 fn validate_passkey_name(raw: &str) -> Result<String, &'static str> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -623,7 +668,24 @@ struct PasskeyAuthFinishRequest {
 #[derive(Debug, Serialize)]
 struct PasskeyRegisterStartResponse {
     challenge_id: String,
-    options: CreationChallengeResponse,
+    options: serde_json::Value,
+}
+
+/// Registration options asking for a discoverable ("resident") passkey, so the
+/// account can sign in later without typing its email. `preferred` still lets
+/// a security key without free slots register a non-resident one; the server
+/// does not require either kind.
+fn prefer_resident_key(options: &CreationChallengeResponse) -> serde_json::Value {
+    let mut value = serde_json::to_value(options).unwrap_or(serde_json::Value::Null);
+    if let Some(public_key) = value.get_mut("publicKey").and_then(|v| v.as_object_mut()) {
+        let selection = public_key
+            .entry("authenticatorSelection")
+            .or_insert_with(|| json!({}));
+        if let Some(sel) = selection.as_object_mut() {
+            sel.insert("residentKey".to_owned(), json!("preferred"));
+        }
+    }
+    value
 }
 
 #[derive(Debug, Deserialize)]
@@ -1131,6 +1193,29 @@ async fn passkey_login_start<B: Backends>(
     if admin_state.is_setup_mode() {
         return json_error(StatusCode::CONFLICT, "initial setup is required");
     }
+    // No email: the browser offers the passkeys it holds for this site and
+    // the chosen one names the account (checked again in finish).
+    if req.email.trim().is_empty() {
+        let (options, state) = match admin_state.webauthn.start_discoverable_authentication() {
+            Ok(pair) => pair,
+            Err(e) => {
+                tracing::error!(error = %e, "cannot start discoverable passkey authentication");
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+            }
+        };
+        let challenge_id =
+            match admin_state.insert_challenge(PendingCeremony::Discoverable { state }, now()) {
+                Ok(id) => id,
+                Err(msg) => return json_error(StatusCode::TOO_MANY_REQUESTS, msg),
+            };
+        return with_security_headers(
+            Json(PasskeyAuthStartResponse {
+                challenge_id,
+                options,
+            })
+            .into_response(),
+        );
+    }
     let normalized_email = normalize_email(&req.email);
     if !normalized_email.is_empty()
         && let Err(retry) = app.rate_limiter.check(
@@ -1157,24 +1242,26 @@ async fn passkey_login_start<B: Backends>(
             return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
         }
     };
-    if stored.is_empty() {
+    // A corrupt row must not lock the account out of its other passkeys:
+    // skip it, log it, and let the owner delete it from the Admins page.
+    let passkeys: Vec<Passkey> = stored
+        .iter()
+        .filter_map(
+            |row| match serde_json::from_str::<Passkey>(&row.passkey_json) {
+                Ok(passkey) => Some(passkey),
+                Err(e) => {
+                    tracing::warn!(passkey_id = row.id, error = %e, "skipping corrupt stored passkey");
+                    None
+                }
+            },
+        )
+        .collect();
+    if passkeys.is_empty() {
         return json_error(
             StatusCode::BAD_REQUEST,
             "No passkey is registered for this account yet. Sign in with an email code first.",
         );
     }
-
-    let passkeys: Vec<Passkey> = match stored
-        .iter()
-        .map(|row| serde_json::from_str::<Passkey>(&row.passkey_json))
-        .collect()
-    {
-        Ok(list) => list,
-        Err(e) => {
-            tracing::error!(error = %e, "corrupt stored passkey");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
-        }
-    };
 
     let (options, auth_state) = match admin_state.webauthn.start_passkey_authentication(&passkeys) {
         Ok(pair) => pair,
@@ -1206,33 +1293,40 @@ async fn passkey_login_start<B: Backends>(
 
 async fn passkey_login_finish<B: Backends>(
     State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
     Json(req): Json<PasskeyAuthFinishRequest>,
 ) -> Response {
     let Some(admin_state) = app.admin.as_ref() else {
         return json_error(StatusCode::NOT_FOUND, "admin panel is disabled");
     };
     let now_secs = now();
-    let Some(PendingCeremony::Authenticate { email, state }) =
-        admin_state.take_challenge(&req.challenge_id, now_secs)
-    else {
-        return json_error(StatusCode::BAD_REQUEST, "challenge expired or invalid");
-    };
-
-    // Re-check policy at completion time.
-    let role = lookup_user_role(&app, &email).await;
-    let Ok((canonical_email, _)) = authorize_admin_login(&app.config(), &email, role) else {
-        return json_error(StatusCode::FORBIDDEN, "forbidden");
-    };
-
-    let auth_result = match admin_state
-        .webauthn
-        .finish_passkey_authentication(&req.credential, &state)
-    {
-        Ok(res) => res,
-        Err(e) => {
-            tracing::info!(error = %e, email = %canonical_email, "passkey authentication rejected");
-            return json_error(StatusCode::UNAUTHORIZED, "passkey verification failed");
+    let ceremony = admin_state.take_challenge(&req.challenge_id, now_secs);
+    let (canonical_email, auth_result) = match ceremony {
+        Some(PendingCeremony::Authenticate { email, state }) => {
+            // Re-check policy at completion time.
+            let role = lookup_user_role(&app, &email).await;
+            let Ok((canonical_email, _)) = authorize_admin_login(&app.config(), &email, role)
+            else {
+                return json_error(StatusCode::FORBIDDEN, "forbidden");
+            };
+            match admin_state
+                .webauthn
+                .finish_passkey_authentication(&req.credential, &state)
+            {
+                Ok(res) => (canonical_email, res),
+                Err(e) => {
+                    tracing::info!(error = %e, email = %canonical_email, "passkey authentication rejected");
+                    return json_error(StatusCode::UNAUTHORIZED, "passkey verification failed");
+                }
+            }
         }
+        Some(PendingCeremony::Discoverable { state }) => {
+            match finish_discoverable(&app, admin_state, &req.credential, state).await {
+                Ok(pair) => pair,
+                Err(resp) => return resp,
+            }
+        }
+        _ => return json_error(StatusCode::BAD_REQUEST, "challenge expired or invalid"),
     };
 
     let cred_id = URL_SAFE_NO_PAD.encode(auth_result.cred_id().as_slice());
@@ -1245,9 +1339,15 @@ async fn passkey_login_finish<B: Backends>(
         passkey.update_credential(&auth_result);
         if let Ok(updated_json) = serde_json::to_string(&passkey) {
             let pk_id = record.id;
+            let device = request_device(&headers);
             let _ = app
                 .with_store(move |s| {
-                    s.update_admin_passkey_auth(pk_id, &updated_json, db_time(now_secs))
+                    s.update_admin_passkey_auth(
+                        pk_id,
+                        &updated_json,
+                        db_time(now_secs),
+                        device.as_deref(),
+                    )
                 })
                 .await;
         }
@@ -1267,6 +1367,58 @@ async fn passkey_login_finish<B: Backends>(
         res.headers_mut().insert(SET_COOKIE, val);
     }
     with_security_headers(res)
+}
+
+/// Completes a sign-in without email: the credential's user handle and id must
+/// match a stored passkey, whose owner must still be allowed to sign in. Every
+/// failure answers the same, so it tells nothing about which accounts exist.
+async fn finish_discoverable<B: Backends>(
+    app: &Arc<App<B>>,
+    admin_state: &AdminState,
+    credential: &PublicKeyCredential,
+    state: DiscoverableAuthentication,
+) -> Result<(String, webauthn_rs::prelude::AuthenticationResult), Response> {
+    let rejected = || json_error(StatusCode::UNAUTHORIZED, "passkey verification failed");
+    let (user_uuid, cred_id) = admin_state
+        .webauthn
+        .identify_discoverable_authentication(credential)
+        .map_err(|e| {
+            tracing::info!(error = %e, "discoverable passkey not identified");
+            rejected()
+        })?;
+    let cred_b64 = URL_SAFE_NO_PAD.encode(cred_id);
+    let record = app
+        .with_store(move |s| s.find_admin_passkey_by_credential_id(&cred_b64))
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "cannot look up passkey");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+        })?
+        .filter(|r| r.user_uuid == user_uuid.to_string())
+        .ok_or_else(|| {
+            tracing::info!("discoverable passkey is not registered here");
+            rejected()
+        })?;
+
+    let role = lookup_user_role(app, &record.email).await;
+    let Ok((canonical_email, _)) = authorize_admin_login(&app.config(), &record.email, role) else {
+        return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
+    };
+    let passkey: Passkey = serde_json::from_str(&record.passkey_json).map_err(|e| {
+        tracing::warn!(passkey_id = record.id, error = %e, "rejecting corrupt stored passkey");
+        rejected()
+    })?;
+    // The `_v2` variant needs `Credential`, which webauthn-rs only exposes
+    // behind a `danger-*` feature; this one checks the same single key.
+    #[allow(deprecated)]
+    let result = admin_state
+        .webauthn
+        .finish_discoverable_authentication(credential, state, &[DiscoverableKey::from(&passkey)])
+        .map_err(|e| {
+            tracing::info!(error = %e, email = %canonical_email, "passkey authentication rejected");
+            rejected()
+        })?;
+    Ok((canonical_email, result))
 }
 
 // --- Handlers: dashboard, detail, cancel, rollback -------------------------
@@ -2028,10 +2180,13 @@ async fn passkey_register_start<B: Backends>(
         Some(exclude_ids)
     };
 
+    // Password managers list a passkey by its user name, so prefix the product name
+    // to tell DeployMatic passkeys apart from others saved for the same email.
+    let passkey_label = passkey_user_label(&auth.session.email);
     let (options, reg_state) = match admin_state.webauthn.start_passkey_registration(
         user_uuid,
-        &auth.session.email,
-        &auth.session.email,
+        &passkey_label,
+        &passkey_label,
         exclude,
     ) {
         Ok(pair) => pair,
@@ -2056,7 +2211,7 @@ async fn passkey_register_start<B: Backends>(
     with_security_headers(
         Json(PasskeyRegisterStartResponse {
             challenge_id,
-            options,
+            options: prefer_resident_key(&options),
         })
         .into_response(),
     )
@@ -2120,16 +2275,22 @@ async fn passkey_register_finish<B: Backends>(
     };
     let user_uuid_str = user_uuid.to_string();
     let email_for_store = email.clone();
+    // Labels only: the attestation object was verified above, and nothing here
+    // takes part in authentication.
+    let aaguid =
+        passkey_info::aaguid_from_attestation_object(&req.credential.response.attestation_object);
+    let device = request_device(&headers);
     if let Err(e) = app
         .with_store(move |s| {
-            s.insert_admin_passkey(
+            let id = s.insert_admin_passkey(
                 &email_for_store,
                 &user_uuid_str,
                 &cred_id,
                 &name,
                 &passkey_json,
                 db_time(now_secs),
-            )
+            )?;
+            s.set_admin_passkey_details(id, aaguid.as_deref(), device.as_deref())
         })
         .await
     {

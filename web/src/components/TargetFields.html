@@ -1,0 +1,147 @@
+<script :setup="{ form, targets, sshKeys, secrets, editing }">
+  const [{ S3_ACLS, autoTargetName, nameInvalid }] = await $importAll(["../lib/targets.js"]);
+</script>
+
+<!-- A target type's configure fields plus the optional name. `form` comes from
+     newTargetForm()/formFromTarget() and is edited in place. -->
+<div class="target-fields">
+  <div :if="form.kind === 'ssh'">
+    <div class="form-row">
+      <div>
+        <label for="ssh-host">Host</label>
+        <input id="ssh-host" type="text" required placeholder="prod1.example.com" :value="form.sshHost" @input="form.sshHost = $event.target.value" />
+      </div>
+      <div>
+        <label for="ssh-user">User</label>
+        <input id="ssh-user" type="text" required :value="form.sshUser" @input="form.sshUser = $event.target.value" />
+      </div>
+      <div>
+        <label for="ssh-port">Port</label>
+        <input id="ssh-port" type="number" min="1" max="65535" :value="form.sshPort" @input="form.sshPort = $event.target.value" />
+      </div>
+    </div>
+    <div class="form-row">
+      <div>
+        <label for="ssh-cmd">Remote command words (comma-separated)</label>
+        <input id="ssh-cmd" type="text" required :value="form.sshCommand" @input="form.sshCommand = $event.target.value" />
+      </div>
+      <div>
+        <label for="ssh-key">Dedicated SSH keypair</label>
+        <select id="ssh-key" class="cselect" :value="form.sshKeyName" @change="form.sshKeyName = $event.target.value">
+          <button type="button"><selectedcontent></selectedcontent></button>
+          <option value=""><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"/></svg>Host default SSH agent / key</option>
+          <option :each="k in sshKeys" :value="k.name"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg>{{ k.name }} ({{ k.fingerprint }})</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <div :elseif="form.kind === 'compose'">
+    <label for="c-dir">Project directory (absolute path)</label>
+    <input id="c-dir" type="text" required :value="form.composeDir" @input="form.composeDir = $event.target.value" />
+  </div>
+
+  <div :elseif="form.kind === 's3'" class="form-row">
+    <div>
+      <label for="s3-b">S3 Bucket</label>
+      <input id="s3-b" type="text" required placeholder="www.example.com" :value="form.s3Bucket" @input="form.s3Bucket = $event.target.value" />
+    </div>
+    <div>
+      <label for="s3-p">Prefix (optional)</label>
+      <input id="s3-p" type="text" placeholder="site/" :value="form.s3Prefix" @input="form.s3Prefix = $event.target.value" />
+    </div>
+    <div>
+      <label for="s3-r">AWS Region</label>
+      <input id="s3-r" type="text" required :value="form.s3Region" @input="form.s3Region = $event.target.value" />
+    </div>
+    <div>
+      <label for="s3-cf">CloudFront ID to invalidate (optional)</label>
+      <input id="s3-cf" type="text" placeholder="E2ABCDEF123456" :value="form.s3Cloudfront" @input="form.s3Cloudfront = $event.target.value" />
+      <p class="field-hint">After each deploy, the prefix is invalidated so the CDN serves the new files.</p>
+    </div>
+    <div>
+      <label for="s3-cc">Cache-Control (optional)</label>
+      <input id="s3-cc" type="text" class="mono" placeholder="public, max-age=31536000, immutable" :value="form.s3CacheControl" @input="form.s3CacheControl = $event.target.value" />
+      <p class="field-hint">Sent with every file except the No-Cache ones. Empty: no header.</p>
+    </div>
+    <div>
+      <label for="s3-nc">No-Cache files</label>
+      <input id="s3-nc" type="text" class="mono" placeholder="*.html, sw.js, docs/**" :value="form.s3NoCache" @input="form.s3NoCache = $event.target.value" />
+      <p class="field-hint">Comma-separated patterns uploaded with <code>no-cache</code>. <code>*.html</code> matches at any depth; <code>docs/**</code> a whole folder.</p>
+    </div>
+    <div>
+      <label for="s3-acl">Object ACL</label>
+      <select id="s3-acl" class="cselect" :value="form.s3Acl" @change="form.s3Acl = $event.target.value">
+        <button type="button"><selectedcontent></selectedcontent></button>
+        <option :each="a in S3_ACLS" :value="a.id">{{ a.label }}</option>
+      </select>
+      <p class="field-hint">Buckets with ACLs disabled (the default since 2023) reject any ACL; grant access with a bucket policy or CloudFront OAC instead.</p>
+    </div>
+  </div>
+
+  <div :elseif="form.kind === 'kubernetes'" class="form-row">
+    <div>
+      <label for="k8s-ns">Namespace</label>
+      <input id="k8s-ns" type="text" required :value="form.k8sNamespace" @input="form.k8sNamespace = $event.target.value" />
+    </div>
+    <div>
+      <label for="k8s-w">Workload</label>
+      <input id="k8s-w" type="text" required placeholder="deployment/my-app" :value="form.k8sWorkload" @input="form.k8sWorkload = $event.target.value" />
+    </div>
+    <div>
+      <label for="k8s-c">Container</label>
+      <input id="k8s-c" type="text" required :value="form.k8sContainer" @input="form.k8sContainer = $event.target.value" />
+    </div>
+  </div>
+
+  <div :elseif="form.kind === 'helm'" class="form-row">
+    <div>
+      <label for="h-rel">Release</label>
+      <input id="h-rel" type="text" required placeholder="my-app" :value="form.helmRelease" @input="form.helmRelease = $event.target.value" />
+    </div>
+    <div>
+      <label for="h-ns">Namespace</label>
+      <input id="h-ns" type="text" required :value="form.helmNamespace" @input="form.helmNamespace = $event.target.value" />
+    </div>
+    <div>
+      <label for="h-ch">Chart (path or oci://...)</label>
+      <input id="h-ch" type="text" required placeholder="oci://ghcr.io/org/charts/app" :value="form.helmChart" @input="form.helmChart = $event.target.value" />
+    </div>
+  </div>
+
+  <div :elseif="form.kind === 'webhook'">
+    <label for="w-url">Webhook URL</label>
+    <input id="w-url" type="text" required placeholder="https://hooks.example.com/deploy" :value="form.webhookUrl" @input="form.webhookUrl = $event.target.value" />
+    <label for="w-secret">Signing secret</label>
+    <select id="w-secret" class="cselect" :value="form.webhookSecret" @change="form.webhookSecret = $event.target.value">
+      <button type="button"><selectedcontent></selectedcontent></button>
+      <option value="">None (unsigned)</option>
+      <option :each="s in (secrets || [])" :value="s.name">{{ s.name }}</option>
+    </select>
+    <p class="field-hint">Signs the body with HMAC-SHA256 in <code>X-Deployer-Signature</code>. Secrets are added in Keys.</p>
+  </div>
+
+  <div :else>
+    <label for="sc-cmd">Command argv (comma-separated, absolute path first)</label>
+    <input id="sc-cmd" type="text" required :value="form.scriptCommand" @input="form.scriptCommand = $event.target.value" />
+  </div>
+  <div class="form-row target-name-row">
+    <div>
+      <label for="t-name">Name <span class="muted">(optional)</span></label>
+      <input
+        id="t-name"
+        type="text"
+        class="mono"
+        autocomplete="off"
+        spellcheck="false"
+        pattern="[a-z0-9][a-z0-9_\-]{0,47}"
+        :placeholder="autoTargetName(form, targets)"
+        :readonly="editing"
+        :value="form.name"
+        :aria-invalid="nameInvalid(form, editing) ? 'true' : 'false'"
+        @input="form.name = $event.target.value.toLowerCase()"
+      />
+      <p class="field-hint">{{ editing ? "The name can't be changed once the target exists." : "Leave empty to use the suggested name. Deploys reference the target by it." }}</p>
+    </div>
+  </div>
+</div>

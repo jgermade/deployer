@@ -1,8 +1,39 @@
-<script :setup>
-  const [{ store, apiGet, apiPost, navigate, notify, confirmAction }, fmt, { startSheetDrag }] =
-    await $importAll(["../lib/api.js", "../lib/format.js", "../lib/sheet.js"]);
+<script :setup="{ modalOnly }">
+  // `modalOnly`: mounted over another view (the Dashboard's "New deployment"
+  // button) to show just the create dialog, without the project list.
+  const [
+    { store, apiGet, apiPost, navigate, notify, confirmAction },
+    fmt,
+    { startSheetDrag },
+    EntityIcon,
+    { highlightYaml },
+    { afterSubModalExit, focusSubModal, handleDialogEscape, floatSubModalLists },
+    { TARGET_TYPES, TYPE_LIST, newTargetForm, formFromTarget, targetPayload, nameInvalid },
+    TargetFields,
+    { varMatches, insertVar },
+  ] = await $importAll([
+    "../lib/api.js",
+    "../lib/format.js",
+    "../lib/sheet.js",
+    "../components/EntityIcon.html",
+    "../lib/yaml-highlight.js",
+    "../lib/submodal.js",
+    "../lib/targets.js",
+    "../components/TargetFields.html",
+    "../lib/var-suggest.js",
+  ]);
+  floatSubModalLists();
 
   let yamlProjects = [];
+  // Path of the YAML config file the server loaded, if it reports one.
+  let configFile = "";
+  // For the GitHub Actions snippet: the `aud` UI-made OIDC triggers expect,
+  // and the issuers the config file declares (name → URL; null until loaded).
+  let oidcAudience = "";
+  let oidcIssuers = null;
+  // YAML viewer: the project shown and its highlighted lines.
+  let yamlView = null;
+  let yamlLines = [];
   let managedProjects = [];
   let targets = [];
   let busy = false;
@@ -11,10 +42,44 @@
   // Modal state (shared between New deploy & Edit deploy)
   let editingExisting = false;
   let activeTab = "triggers";
-
+  // Project list tabs: "managed" (UI) or "yaml" (read-only config file).
   // Deploy identity
   let deployName = "";
-  let defaultEnv = "production";
+  // The environment comes from step 4: the first target's.
+  // The deploy's default environment, picked in the modal header. New targets
+  // start in it, and targets still in the old one follow when it changes.
+  let deployEnv = "production";
+  const primaryEnv = () => deployEnv.trim() || deliveries[0]?.environment || "production";
+  // What the header field held when it was focused: on commit (pick or
+  // blur) targets in that environment move to the new one.
+  let deployEnvBase = "production";
+  const commitDeployEnv = () => {
+    const prev = deployEnvBase.trim();
+    const next = deployEnv.trim();
+    if (!next) deployEnv = prev || "production";
+    else if (prev && prev !== next) {
+      if (deliveries.some((d) => d.environment === prev)) {
+        deliveries = deliveries.map((d) => (d.environment === prev ? { ...d, environment: next } : d));
+      }
+      if (newDelivEnv.trim() === prev) newDelivEnv = next;
+    }
+    deployEnvBase = deployEnv;
+  };
+  const focusDeployEnv = () => {
+    deployEnvBase = deployEnv;
+    envField = "d-env";
+    envIdx = 0;
+  };
+  const blurDeployEnv = () => {
+    envField = null;
+    commitDeployEnv();
+  };
+
+  const targetKindLabel = (d) => {
+    const kind = d.draft?.kind || targets.find((t) => t.name === d.target)?.kind || d.target_kind;
+    const label = kind ? `${TARGET_TYPES[kind]?.name || kind} target` : "Unknown target";
+    return d.draft ? `${label} · saved with the deploy` : `${label} · digest-pinned`;
+  };
 
   // 01 // Triggers (Provider -> Type)
   let triggers = [];
@@ -33,6 +98,14 @@
   let glRegisteringHook = false;
   let newTrigProvider = "github";
   let newTrigKind = "github_release";
+  // Manual trigger: minimum admin-panel role allowed to dispatch (enforced by policy).
+  let newTrigMinRole = "admin";
+  const DISPATCH_ROLES = {
+    member: { label: "Anyone", hint: "Every signed-in user: members, admins and owners." },
+    admin: { label: "Admins and owners", hint: "Members can see the deploy but not dispatch it." },
+    owner: { label: "Owners only", hint: "Only owners can dispatch this deploy." },
+  };
+  const dispatchRoleLabel = (role) => (DISPATCH_ROLES[role] || DISPATCH_ROLES.admin).label;
   let newTrigIssuer = "github";
   let newTrigSub = "repo:org/app:environment:production";
   let newTrigRepo = "";
@@ -44,7 +117,11 @@
   // 02 // Fetches
   let fetches = [];
   let newFetchSource = "oci";
+  // GitHub Release only: minutes a missing asset (HTTP 404) is retried.
+  let newFetchAssetWait = "";
   let newFetchRef = "";
+  // HTTPS only: stored secret sent as a bearer token.
+  let newFetchAuthSecret = "";
   let newFetchPattern = "^v\\d+\\.\\d+\\.\\d+$";
   let newFetchCosignId = "";
   let newFetchCosignIssuer = "https://token.actions.githubusercontent.com";
@@ -67,6 +144,191 @@
 
 
   $: isOwner = store.user?.role === "owner";
+
+  // Template-variable suggestions: typing "{{" in one of these inputs lists
+  // the Stage 1 variables; arrows move, Enter/Tab insert, Esc closes the list.
+  const VAR_FIELDS = {
+    "ft-ref": (v) => (newFetchRef = v),
+    "tf-path": (v) => (newTransformPath = v),
+    "tf-to": (v) => (newTransformTo = v),
+  };
+  let varField = null;
+  let varItems = [];
+  let varIdx = 0;
+
+  const refreshVars = (el) => {
+    varItems = varMatches(el.value, el.selectionStart ?? el.value.length);
+    varField = varItems.length > 0 ? el.id : null;
+    if (varIdx >= varItems.length) varIdx = 0;
+  };
+
+  const onVarInput = (ev) => {
+    VAR_FIELDS[ev.target.id](ev.target.value);
+    varIdx = 0;
+    refreshVars(ev.target);
+  };
+
+  const pickVar = (id, name) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const next = insertVar(el.value, el.selectionStart ?? el.value.length, name);
+    VAR_FIELDS[id](next.value);
+    el.value = next.value;
+    el.setSelectionRange(next.caret, next.caret);
+    el.focus();
+    varField = null;
+    varItems = [];
+  };
+
+  const onVarKey = (ev) => {
+    if (varField !== ev.target.id || varItems.length === 0) return;
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      ev.preventDefault();
+      const step = ev.key === "ArrowDown" ? 1 : -1;
+      varIdx = (varIdx + step + varItems.length) % varItems.length;
+    } else if (ev.key === "Enter" || ev.key === "Tab") {
+      ev.preventDefault();
+      pickVar(ev.target.id, varItems[varIdx].name);
+    } else if (ev.key === "Escape") {
+      // Close the list only, not the panel or the dialog.
+      ev.preventDefault();
+      ev.stopPropagation();
+      varField = null;
+    }
+  };
+
+  const onVarBlur = () => {
+    varField = null;
+  };
+
+  // Step 4 cards: "Existing target" picks one; a type card (owners) creates a
+  // target of that type on the spot with the shared target fields.
+  //
+  // A target belongs to one deploy: "Existing target" offers only targets no
+  // other deploy uses. New and edited targets are drafts on the delivery,
+  // written when the deploy is saved, so a cancelled deploy leaves nothing
+  // behind; the server deletes targets once no deploy uses them.
+  let newTargetMode = false;
+  let tForm = newTargetForm();
+  let tEditing = false;
+  let editDelivIdx = -1;
+  let sshKeys = [];
+  // Keys → Secrets (names only), for the fetch token and webhook signing.
+  let secrets = [];
+  const loadSecrets = async () => {
+    try {
+      secrets = (await apiGet("/api/admin/secrets")).secrets || [];
+    } catch {
+      secrets = [];
+    }
+  };
+
+  // Targets other deploys deliver to (the one being edited excluded).
+  const targetsUsedElsewhere = () => {
+    const used = new Set();
+    for (const p of managedProjects) {
+      if (editingExisting && p.name === deployName) continue;
+      for (const d of normalizeDeliveries(p.config || {})) used.add(d.target);
+    }
+    return used;
+  };
+
+  const freeTargets = () => {
+    const used = targetsUsedElsewhere();
+    deliveries.forEach((d, i) => {
+      if (i !== editDelivIdx) used.add(d.target);
+    });
+    return targets.filter((t) => !used.has(t.name));
+  };
+
+  // Saved targets plus the drafts of this deploy, for unique auto names.
+  const knownTargets = () => [
+    ...targets,
+    ...deliveries.filter((d) => d.draft).map((d) => ({ name: d.target, kind: d.draft.kind })),
+  ];
+
+  const loadSshKeys = async () => {
+    try {
+      sshKeys = (await apiGet("/api/admin/ssh-keys")).keys || [];
+    } catch {
+      sshKeys = [];
+    }
+  };
+
+  const enterNewTarget = (kind = "ssh") => {
+    newTargetMode = true;
+    tEditing = false;
+    tForm = newTargetForm(kind);
+    loadSshKeys();
+  };
+
+  // Edit a delivery: its environment and, when it is ours to edit, its target.
+  const canEditDelivery = (d) => Boolean(d.draft || targets.some((t) => t.name === d.target));
+
+  const editDelivery = (idx) => {
+    const d = deliveries[idx];
+    const saved = targets.find((t) => t.name === d.target);
+    editDelivIdx = idx;
+    newDelivEnv = d.environment;
+    newDelivTarget = d.target;
+    newTargetMode = true;
+    tEditing = true;
+    tForm = formFromTarget(d.draft ? { ...d.draft } : saved);
+    loadSshKeys();
+    markClean("deliveries");
+    openAdd();
+  };
+
+  // Step 2 and 3 cards: each opens its sub-modal on that source / operation.
+  const FETCH_SOURCES = { oci: "OCI registry", github_release: "GitHub Release", https: "HTTPS archive" };
+  const TRANSFORM_TYPES = { extract_tar: "Extract tar", extract_zip: "Extract zip", subdir: "Subdirectory", strip_prefix: "Strip prefix", rename: "Rename", js: "JavaScript" };
+
+  const openFetchCard = (source) => {
+    newFetchSource = source;
+    markClean("fetches");
+    openAdd();
+  };
+
+  const openTransformCard = (type) => {
+    newTransformType = type;
+    markClean("transforms");
+    openAdd();
+  };
+
+  const openTargetCard = (kind) => {
+    editDelivIdx = -1;
+    newDelivEnv = primaryEnv();
+    if (kind) {
+      enterNewTarget(kind);
+    } else {
+      newTargetMode = false;
+      tEditing = false;
+      const free = freeTargets();
+      if (!free.some((t) => t.name === newDelivTarget)) newDelivTarget = free[0]?.name || "";
+    }
+    markClean("deliveries");
+    openAdd();
+  };
+
+
+  // The target typed in the panel, as the payload saved with the deploy;
+  // null while it is not valid.
+  const draftTarget = () => {
+    const panel = document.querySelector(".adhoc-target");
+    const fields = panel ? [...panel.querySelectorAll("input, select")] : [];
+    if (!fields.every((el) => el.reportValidity())) return null;
+    if (nameInvalid(tForm, tEditing)) {
+      notify("err", "Name must be lowercase letters, digits, '-' or '_' (max 48).");
+      return null;
+    }
+    const others = knownTargets().filter((t) => !(tEditing && t.name === tForm.name));
+    const payload = targetPayload(tForm, others, tEditing);
+    if (!tEditing && others.some((t) => t.name === payload.name)) {
+      notify("err", `A target named '${payload.name}' already exists.`);
+      return null;
+    }
+    return payload;
+  };
   $: stepIndex = activeTab === "triggers" ? 1 : activeTab === "fetches" ? 2 : activeTab === "transforms" ? 3 : 4;
 
   const loadBranches = async (fullName) => {
@@ -115,13 +377,14 @@
 
   const syncGithubOidcSub = () => {
     const repo = newTrigRepo.trim() || "org/app";
-    const env = defaultEnv.trim() || "production";
+    const env = primaryEnv();
     newTrigSub = `repo:${repo}:environment:${env}`;
   };
 
   const syncGitlabOidcSub = () => {
+    // Tags starting with "v": `*` matches within one `:` segment.
     const proj = newTrigGitlabProject.trim() || "group/app";
-    newTrigSub = `project_path:${proj}:ref_type:tag:ref:*`;
+    newTrigSub = `project_path:${proj}:ref_type:tag:ref:v*`;
   };
 
   const onGithubRepoChange = (val) => {
@@ -146,6 +409,87 @@
       syncGitlabOidcSub();
     }
     loadGitlabBranches(val);
+  };
+
+  // Environment typeahead (deploy environment and a delivery's environment):
+  // suggests every environment already in use and offers the typed name as a
+  // new one. `envField` is the input whose list is open.
+  let envField = null;
+  let envIdx = 0;
+  const ENV_FIELDS = {
+    "d-env": { get: () => deployEnv, set: (v) => (deployEnv = v), stage: null },
+    "dl-env": { get: () => newDelivEnv, set: (v) => (newDelivEnv = v), stage: "deliveries" },
+  };
+
+  const knownEnvironments = () => {
+    const names = new Set(["production", "staging"]);
+    for (const p of yamlProjects) for (const e of p.environments || []) names.add(e);
+    for (const p of managedProjects) {
+      const cfg = p.config || {};
+      if (cfg.default_environment) names.add(cfg.default_environment);
+      for (const d of normalizeDeliveries(cfg)) if (d.environment) names.add(d.environment);
+    }
+    // Not the value being typed: it is only "known" once something uses it.
+    for (const d of deliveries) if (d.environment) names.add(d.environment);
+    return [...names].sort();
+  };
+
+  const envOptions = (value) => {
+    const q = (value || "").trim().toLowerCase();
+    const known = knownEnvironments();
+    const list = (q ? known.filter((e) => e.toLowerCase().includes(q)) : known)
+      .slice(0, 20)
+      .map((name) => ({ name, isNew: false }));
+    if (q && !known.some((e) => e.toLowerCase() === q)) list.push({ name: value.trim(), isNew: true });
+    return list;
+  };
+
+  const onEnvInput = (field, value) => {
+    ENV_FIELDS[field].set(value);
+    envField = field;
+    envIdx = 0;
+  };
+
+  const focusEnv = (field) => {
+    envField = field;
+    envIdx = 0;
+  };
+
+  const pickEnv = (field, name) => {
+    ENV_FIELDS[field].set(name);
+    if (ENV_FIELDS[field].stage) markDirty(ENV_FIELDS[field].stage);
+    if (field === "d-env") commitDeployEnv();
+    envField = null;
+  };
+
+  const onEnvKey = (ev, field) => {
+    const opts = envOptions(ENV_FIELDS[field].get());
+    if (envField !== field) {
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        envField = field;
+        envIdx = 0;
+        ev.preventDefault();
+      }
+      return;
+    }
+    if (ev.key === "Escape") {
+      // Close the list only, not the sub-modal or the dialog.
+      ev.preventDefault();
+      ev.stopPropagation();
+      envField = null;
+      return;
+    }
+    if (opts.length === 0) return;
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      envIdx = (envIdx + 1) % opts.length;
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      envIdx = (envIdx - 1 + opts.length) % opts.length;
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      pickEnv(field, opts[Math.min(envIdx, opts.length - 1)].name);
+    }
   };
 
   // Typeahead state for GitHub / GitLab repos & branches
@@ -333,12 +677,6 @@
       ghConnected = Boolean(ghData.connected);
       ghRepos = ghData.repos || [];
       ghLoaded = true;
-      if (ghConnected && ghRepos.length > 0 && (!newTrigRepo || newTrigRepo === "org/app")) {
-        newTrigRepo = ghRepos[0].full_name;
-        newTrigBranch = ghRepos[0].default_branch || "main";
-        if (newTrigKind === "github_oidc") syncGithubOidcSub();
-        if (newTrigKind === "github_branch") loadBranches(newTrigRepo);
-      }
     } catch {
       ghConnected = false;
       ghRepos = [];
@@ -355,12 +693,6 @@
       glConnected = Boolean(glData.connected);
       glProjects = glData.projects || [];
       glLoaded = true;
-      if (glConnected && glProjects.length > 0 && (!newTrigGitlabProject || newTrigGitlabProject === "group/app")) {
-        newTrigGitlabProject = glProjects[0].path_with_namespace;
-        newTrigBranch = glProjects[0].default_branch || "main";
-        if (newTrigKind === "gitlab_oidc") syncGitlabOidcSub();
-        if (newTrigKind === "gitlab_branch") loadGitlabBranches(newTrigGitlabProject);
-      }
     } catch {
       glConnected = false;
       glProjects = [];
@@ -376,21 +708,16 @@
       newTrigKind = "github_release";
       newTrigIssuer = "github";
       ensureGithubRepos();
-      if (ghConnected && ghRepos.length > 0 && (!newTrigRepo || newTrigRepo === "org/app")) {
-        onGithubRepoChange(ghRepos[0].full_name);
-      }
     } else if (provider === "gitlab") {
       newTrigKind = "gitlab_release";
       newTrigIssuer = "gitlab";
       ensureGitlabProjects();
-      if (glConnected && glProjects.length > 0 && (!newTrigGitlabProject || newTrigGitlabProject === "group/app")) {
-        onGitlabProjectChange(glProjects[0].path_with_namespace);
-      }
     } else if (provider === "custom") {
       newTrigKind = "custom_webhook";
       newTrigIssuer = "oidc";
     } else {
       newTrigKind = "manual";
+      newTrigMinRole = "admin";
     }
   };
 
@@ -416,6 +743,9 @@
         apiGet("/api/admin/targets"),
       ]);
       yamlProjects = pData.yaml_projects || [];
+      configFile = pData.config_file || "";
+      oidcAudience = pData.oidc_audience || "";
+      oidcIssuers = pData.oidc_issuers || {};
       managedProjects = pData.managed_projects || [];
       targets = tData.targets || [];
       if (!newDelivTarget && targets.length > 0) {
@@ -425,6 +755,8 @@
         store.openNewDeployModal = false;
         if (store.user?.role === "owner") {
           window.requestAnimationFrame(() => openNewModal());
+        } else if (modalOnly) {
+          store.newDeployOverlay = false;
         }
       }
     } catch (e) {
@@ -439,10 +771,11 @@
     newTrigProvider = "github";
     newTrigKind = "github_release";
     newTrigIssuer = "github";
-    newTrigRepo = ghConnected && ghRepos.length > 0 ? ghRepos[0].full_name : "";
-    newTrigGitlabProject = glConnected && glProjects.length > 0 ? glProjects[0].path_with_namespace : "";
-    newTrigBranch = ghConnected && ghRepos.length > 0 ? ghRepos[0].default_branch || "main" : "main";
-    newTrigSub = `repo:${newTrigRepo || "org/app"}:environment:${defaultEnv || "production"}`;
+    // Repository / project start empty: the user picks one explicitly.
+    newTrigRepo = "";
+    newTrigGitlabProject = "";
+    newTrigBranch = "main";
+    newTrigSub = `repo:${newTrigRepo || "org/app"}:environment:${primaryEnv()}`;
     newTrigCreators = "";
     newTrigRefPattern = "^v\\d+\\.\\d+\\.\\d+$";
     if (ghConnected && ghRepos.length > 0) {
@@ -450,6 +783,8 @@
     }
 
     newFetchSource = "oci";
+    newFetchAssetWait = "";
+    newFetchAuthSecret = "";
     newFetchRef = "";
     newFetchPattern = "^v\\d+\\.\\d+\\.\\d+$";
     newFetchCosignId = "";
@@ -460,35 +795,38 @@
     newTransformStrip = "1";
     newTransformTo = "";
 
-    newDelivEnv = defaultEnv || "production";
-    newDelivTarget = targets.length > 0 ? targets[0].name : "";
+    newDelivEnv = primaryEnv();
+    newDelivTarget = "";
+    newTargetMode = false;
+    tEditing = false;
+    editDelivIdx = -1;
+    tForm = newTargetForm();
   };
 
   const getDialog = () => document.getElementById("deploy-modal");
 
   const showModal = () => {
+    addOpen = false;
+    addClosing = false;
     const dlg = getDialog();
     if (dlg && !dlg.open) dlg.showModal();
     ensureGithubRepos();
+    if (isOwner) loadSecrets();
   };
 
   const openNewModal = () => {
     editingExisting = false;
     activeTab = "triggers";
     deployName = "";
-    defaultEnv = "production";
-    triggers = [
-      {
-        kind: "manual",
-        summary: "Manual UI dispatch (owner / admin)",
-      },
-    ];
+    deployEnv = "production";
+    deployEnvBase = deployEnv;
+    // No default trigger: the operator picks one from the provider cards.
+    triggers = [];
     // No placeholder fetch: a deploy must point at a real artifact.
     fetches = [];
     transforms = [];
-    deliveries = targets.length > 0
-      ? [{ environment: "production", target: targets[0].name }]
-      : [];
+    // No default target: each deploy has its own.
+    deliveries = [];
     resetDraftFields();
     showModal();
   };
@@ -542,18 +880,33 @@
     editingExisting = true;
     activeTab = "triggers";
     deployName = project.name;
-    defaultEnv = cfg.default_environment || cfg.delivery?.environment || "production";
     triggers = normalizeTriggers(cfg);
     fetches = normalizeFetches(cfg);
     transforms = normalizeTransforms(cfg);
     deliveries = normalizeDeliveries(cfg);
+    deployEnv = cfg.default_environment || deliveries[0]?.environment || "production";
+    deployEnvBase = deployEnv;
     resetDraftFields();
     showModal();
   };
 
   const forceCloseModal = () => {
+    addOpen = false;
+    addClosing = false;
     const dlg = getDialog();
     if (dlg && dlg.open) dlg.close();
+  };
+
+  // Every way of closing ends in the native `close` event; in modal-only mode
+  // that unmounts this component again.
+  const onDialogClosed = () => {
+    if (!modalOnly) return;
+    // Unmount only after the close transition, or the sheet vanishes mid-way;
+    // skip it if the dialog was opened again meanwhile.
+    window.setTimeout(() => {
+      const dlg = getDialog();
+      if (!dlg || !dlg.open) store.newDeployOverlay = false;
+    }, 320);
   };
 
   // --- Unsaved stage drafts ---------------------------------------------------
@@ -602,7 +955,7 @@
     runAction(action);
   };
 
-  const addPendingAndContinue = () => {
+  const addPendingAndContinue = async () => {
     const action = pendingAction;
     const add =
       activeTab === "triggers"
@@ -612,7 +965,7 @@
           : activeTab === "transforms"
             ? addTransform
             : addDelivery;
-    if (add()) runAction(action);
+    if (await add()) runAction(action);
   };
 
   const discardPendingAndContinue = () => {
@@ -625,7 +978,84 @@
     pendingAction = null;
   };
 
-  const closeModal = () => requestAction("close");
+  // With the add panel open, closing goes to the panel first.
+  const closeModal = () => (addOpen ? cancelAdd() : requestAction("close"));
+
+  // --- Stage add sub-modal ------------------------------------------------------
+  // Each step lists what is attached; its cards open the add form in a panel
+  // inside the deploy dialog, over its body and footer, which go inert;
+  // the stepper still switches steps (see selectTab). Esc, the backdrop and
+  // Cancel close the panel, not the dialog.
+  let addOpen = false;
+  let addClosing = false;
+  const ADDERS = { triggers: () => addTrigger(), fetches: () => addFetch(), transforms: () => addTransform(), deliveries: () => addDelivery() };
+
+  let addOpener = null;
+
+  const openAdd = () => {
+    addOpener = document.activeElement;
+    addClosing = false;
+    addOpen = true;
+    focusSubModal(getDialog());
+  };
+
+  // Plays the exit animation, then unmounts the panel.
+  // Resolves once the panel is gone.
+  const closeAdd = (refocus = true) =>
+    new Promise((resolve) => {
+      if (!addOpen || addClosing) return resolve();
+      addClosing = true;
+      afterSubModalExit(document.querySelector("#deploy-modal .sub-modal-layer"), () => {
+        addOpen = false;
+        addClosing = false;
+        if (refocus) (addOpener && addOpener.isConnected ? addOpener : document.querySelector("#deploy-modal .stage-add-open"))?.focus();
+        resolve();
+      });
+    });
+
+  // Triggers: the step shows the provider cards; picking one opens the add form
+  // for that provider (nothing typed yet, so not a draft).
+  const TRIGGER_PROVIDERS = {
+    github: { title: "Add GitHub trigger", desc: "Release, tag or push events from a repository" },
+    gitlab: { title: "Add GitLab trigger", desc: "Release, tag or push events from a project" },
+    custom: { title: "Add webhook trigger", desc: "Signed custom webhook or OIDC token" },
+    manual: { title: "Add manual trigger", desc: "Dispatch from the dashboard" },
+  };
+
+  const openTrigger = (provider) => {
+    selectTrigProvider(provider);
+    markClean("triggers");
+    openAdd();
+  };
+
+  // Empty-state cards: a new deploy that opens on this trigger's form.
+  const startWithTrigger = (provider) => {
+    openNewModal();
+    openTrigger(provider);
+  };
+
+  const submitAdd = async () => {
+    if (busy) return;
+    if (await ADDERS[activeTab]()) closeAdd();
+  };
+
+  // Closing with typed but unadded values asks before dropping them.
+  const cancelAdd = async () => {
+    if (dirty[activeTab]) {
+      const ok = await confirmAction({
+        title: `Discard this ${STAGE_NOUN[activeTab]}?`,
+        body: "What you typed has not been added to the deploy.",
+        confirmLabel: "Discard",
+      });
+      if (!ok) return;
+      markClean(activeTab);
+    }
+    closeAdd();
+  };
+
+  const onAddBackdrop = (ev) => {
+    if (ev.target === ev.currentTarget) cancelAdd();
+  };
 
   const onDialogClick = (ev) => {
     const dlg = ev.currentTarget;
@@ -645,10 +1075,28 @@
     closeModal();
   };
 
+  // Esc on keydown, before it becomes a close request (see lib/submodal.js).
+  const onDialogKeydown = (ev) => handleDialogEscape(ev, closeModal);
+
   const onSheetDrag = (ev) => startSheetDrag(ev, () => closeModal());
 
-  const selectTab = (tab) => {
-    if (tab !== activeTab) requestAction(`tab:${tab}`);
+  // The stepper stays usable with a panel open: leaving drops what was typed
+  // there (after asking), closes the panel, then switches step.
+  const selectTab = async (tab) => {
+    if (tab === activeTab) return;
+    if (addOpen) {
+      if (dirty[activeTab]) {
+        const ok = await confirmAction({
+          title: `Discard this ${STAGE_NOUN[activeTab]}?`,
+          body: "What you typed has not been added to the deploy.",
+          confirmLabel: "Discard",
+        });
+        if (!ok) return;
+        markClean(activeTab);
+      }
+      await closeAdd(false);
+    }
+    requestAction(`tab:${tab}`);
   };
 
   const prevTab = () => {
@@ -668,6 +1116,41 @@
   // digits joined by '-'. Patterns are checked by the server's regex engine
   // (the browser's accepts syntax the server rejects).
   const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/;
+  // Without a typed name, the deploy is named after its source: the first
+  // trigger's repository, else the first fetch's artifact; "-2", "-3"… if taken.
+  const slugPart = (v) =>
+    String(v || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+
+  const sourceName = () => {
+    const trig = triggers.find((t) => t.github_repo || t.gitlab_project);
+    if (trig) return String(trig.github_repo || trig.gitlab_project).split("/").pop();
+    const ref = fetches[0]?.image || "";
+    if (!ref) return "";
+    if (ref.includes("://")) {
+      try {
+        const parts = new URL(ref).pathname.split("/").filter(Boolean);
+        // https://github.com/<owner>/<repo>/… names the repository.
+        return parts.length >= 2 ? parts[1] : parts[0] || "";
+      } catch {
+        return "";
+      }
+    }
+    return ref.split("@")[0].split("/").pop().split(":")[0];
+  };
+
+  const autoDeploySlug = () => {
+    const base = (slugPart(sourceName()) || "deploy").slice(0, 44).replace(/-+$/, "");
+    const taken = new Set([...yamlProjects, ...managedProjects].map((p) => p.name));
+    let slug = base;
+    for (let n = 2; taken.has(slug); n += 1) slug = `${base}-${n}`;
+    return slug;
+  };
+
+  const effectiveSlug = () => deployName.trim() || autoDeploySlug();
+
   $: slugError =
     deployName && !SLUG_RE.test(deployName.trim())
       ? "Use lowercase letters and digits, joined by single '-' (e.g. web-api)."
@@ -740,6 +1223,10 @@
         notify("err", "OIDC subject (sub) is required.");
         return false;
       }
+      if (subPatternProblem()) {
+        notify("err", subPatternProblem());
+        return false;
+      }
       const issuer =
         newTrigKind === "github_oidc"
           ? "github"
@@ -807,8 +1294,8 @@
       }
       triggers = [...triggers, entry];
     } else if (newTrigKind === "custom_webhook") {
-      const slug = deployName.trim() || "<deploy>";
-      const env = defaultEnv.trim() || "production";
+      const slug = effectiveSlug();
+      const env = primaryEnv();
       triggers = [
         ...triggers,
         {
@@ -823,7 +1310,7 @@
         {
           kind: "manual",
           provider: "manual",
-          summary: "Manual UI dispatch (owner / admin)",
+          min_role: DISPATCH_ROLES[newTrigMinRole] ? newTrigMinRole : "admin",
         },
       ];
     }
@@ -869,9 +1356,10 @@
       return `${t.gitlab_project || "—"} · ${t.ref_pattern || "*"}`;
     }
     if (t.kind === "custom_webhook") {
-      return t.endpoint || `/v1/webhooks/custom/${deployName || "<deploy>"}/${defaultEnv || "production"}`;
+      return `/v1/webhooks/custom/${effectiveSlug()}/${primaryEnv()}`;
     }
-    return t.summary || "Dispatched from the dashboard";
+    // Triggers saved before roles existed mean admins and owners.
+    return `Dispatched from the dashboard · ${dispatchRoleLabel(t.min_role || "admin")}`;
   };
 
   // --- Stage 02: Fetches -----------------------------------------------------
@@ -889,6 +1377,10 @@
       {
         source: newFetchSource,
         image: newFetchRef.trim(),
+        ...(newFetchSource === "https" && newFetchAuthSecret ? { auth_secret: newFetchAuthSecret } : {}),
+        ...(newFetchSource === "github_release" && Number(newFetchAssetWait) > 0
+          ? { asset_wait_secs: Math.min(30, Math.round(Number(newFetchAssetWait))) * 60 }
+          : {}),
         version_pattern: newFetchPattern.trim() || "^v\\d+\\.\\d+\\.\\d+$",
         cosign:
           newFetchSource === "oci"
@@ -916,7 +1408,9 @@
   const fetchDetail = (f) => {
     const ref = f.image || f.url || "—";
     const pat = f.version_pattern ? ` · ${f.version_pattern}` : "";
-    return `${ref}${pat}`;
+    const wait = f.asset_wait_secs ? ` · waits ${Math.round(f.asset_wait_secs / 60)} min for the asset` : "";
+    const token = f.auth_secret ? ` · token ${f.auth_secret}` : "";
+    return `${ref}${pat}${wait}${token}`;
   };
 
   // --- Stage 03: Transforms --------------------------------------------------
@@ -991,20 +1485,30 @@
   };
 
   // --- Stage 04: Deliveries --------------------------------------------------
-  const addDelivery = () => {
-    if (!newDelivEnv.trim() || !newDelivTarget.trim()) {
-      notify("err", "Environment and target destination are required.");
+  const addDelivery = async () => {
+    if (!newDelivEnv.trim()) {
+      notify("err", "Environment is required.");
       return false;
     }
-    const targetObj = targets.find((t) => t.name === newDelivTarget);
-    deliveries = [
-      ...deliveries,
-      {
-        environment: newDelivEnv.trim(),
-        target: newDelivTarget,
-        target_kind: targetObj?.kind || "",
-      },
-    ];
+    let entry;
+    if (newTargetMode) {
+      const draft = draftTarget();
+      if (!draft) return false;
+      entry = { environment: newDelivEnv.trim(), target: draft.name, target_kind: draft.kind, draft };
+    } else {
+      if (!newDelivTarget.trim()) {
+        notify("err", "Pick a target.");
+        return false;
+      }
+      const targetObj = targets.find((t) => t.name === newDelivTarget);
+      entry = { environment: newDelivEnv.trim(), target: newDelivTarget, target_kind: targetObj?.kind || "" };
+    }
+    deliveries = editDelivIdx >= 0
+      ? deliveries.map((d, i) => (i === editDelivIdx ? entry : d))
+      : [...deliveries, entry];
+    editDelivIdx = -1;
+    newTargetMode = false;
+    tEditing = false;
     markClean("deliveries");
     return true;
   };
@@ -1015,13 +1519,9 @@
 
   // --- Save & Delete ---------------------------------------------------------
   const saveDeploy = async () => {
-    const slug = deployName.trim();
-    if (!slug) {
-      notify("err", "Deploy slug is required.");
-      return;
-    }
+    const slug = effectiveSlug();
     if (!SLUG_RE.test(slug)) {
-      notify("err", `Deploy slug: ${slugError}`);
+      notify("err", `Name: ${slugError}`);
       return;
     }
     if (fetches.length === 0) {
@@ -1031,20 +1531,29 @@
     }
     if (deliveries.length === 0) {
       activeTab = "deliveries";
-      notify("err", "Add at least one delivery in step 4: without one the deploy never runs.");
+      notify("err", "Add at least one target in step 4: without one the deploy never runs.");
       return;
     }
     busy = true;
     try {
+      // Targets typed in step 4 first: the deploy references them by name.
+      for (const d of deliveries) {
+        if (d.draft) await apiPost("/api/admin/targets", d.draft);
+      }
       const primaryFetch = fetches[0];
       const res = await apiPost("/api/admin/projects", {
         name: slug,
         config: {
-          default_environment: defaultEnv.trim() || "production",
-          triggers,
+          default_environment: primaryEnv(),
+          // The custom webhook endpoint carries the final name.
+          triggers: triggers.map((t) =>
+            t.kind === "custom_webhook"
+              ? { ...t, endpoint: `/v1/webhooks/custom/${slug}/${primaryEnv()}` }
+              : t,
+          ),
           fetches,
           transforms,
-          deliveries,
+          deliveries: deliveries.map(({ draft, ...d }) => d),
           image: primaryFetch?.image || "",
         },
       });
@@ -1072,7 +1581,154 @@
     }
   };
 
-  const countTriggers = (p) => normalizeTriggers(p.config || {}).length;
+  const yamlDialog = () => document.getElementById("yaml-dialog");
+
+  const openYaml = (p) => {
+    yamlView = p;
+    yamlLines = highlightYaml(p.yaml || "");
+    const dlg = yamlDialog();
+    if (dlg && !dlg.open) dlg.showModal();
+  };
+
+  const closeYaml = () => {
+    const dlg = yamlDialog();
+    if (dlg && dlg.open) dlg.close();
+  };
+
+  const onYamlClick = (ev) => {
+    if (ev.target === ev.currentTarget) {
+      const r = ev.currentTarget.getBoundingClientRect();
+      const inside = ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
+      if (!inside) closeYaml();
+    }
+  };
+
+  const onYamlDrag = (ev) => startSheetDrag(ev, () => closeYaml());
+
+  // GitHub Actions workflow for an OIDC trigger: the job asks GitHub for a
+  // token with our audience and posts the deploy request with it. A `sub`
+  // naming a GitHub environment needs the job to run in that environment.
+  const ghWorkflowText = () => {
+    const aud = oidcAudience || window.location.origin;
+    const project = deployName.trim() || "my-app";
+    const env = primaryEnv();
+    const ghEnv = (newTrigSub.trim().match(/:environment:([^:]+)$/) || [])[1];
+    const body = `{\\"project\\":\\"${project}\\",\\"environment\\":\\"${env}\\",\\"version\\":\\"$GITHUB_REF_NAME\\"}`;
+    return [
+      "name: deploy",
+      "on:",
+      "  release:",
+      "    types: [published]",
+      "",
+      "jobs:",
+      "  deploy:",
+      "    runs-on: ubuntu-latest",
+      ...(ghEnv && !ghEnv.includes("*") ? [`    environment: ${ghEnv}`] : []),
+      ...(ghEnv && ghEnv.includes("*") ? [`    environment: CHANGE_ME   # a GitHub environment matching ${ghEnv}`] : []),
+      "    permissions:",
+      "      id-token: write",
+      "      contents: read",
+      "    steps:",
+      "      - name: Request deploy",
+      "        run: |",
+      `          AUD="${aud}"`,
+      '          TOKEN=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \\',
+      '            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUD" | jq -r .value)',
+      '          curl -fsS -X POST "$AUD/v1/deploys" \\',
+      '            -H "Authorization: Bearer $TOKEN" \\',
+      '            -H "Content-Type: application/json" \\',
+      `            -d "${body}"`,
+      "",
+    ].join("\n");
+  };
+  const ghWorkflowLines = () => highlightYaml(ghWorkflowText());
+  // The trigger only works when the config file declares a `github` issuer.
+  const ghIssuerMissing = () => oidcIssuers !== null && !oidcIssuers.github;
+  // GitLab CI job for an OIDC trigger: `id_tokens` gives the job a token for
+  // our audience. The `sub` names the ref, so the job runs only on that ref;
+  // a tag ref deploys the tag as the version, a branch its short commit SHA.
+  const glSubRef = () => {
+    const m = newTrigSub.trim().match(/:ref_type:(branch|tag):ref:(.+)$/);
+    return m ? { type: m[1], ref: m[2] } : null;
+  };
+  // Mirrors `sub_pattern_error` (core/config): `*` only after the first three
+  // `:` segments, so a pattern never trusts another repository or every event.
+  const subPatternProblem = () => {
+    const sub = newTrigSub.trim();
+    if (!sub.includes("*")) return "";
+    const seg = sub.split(":");
+    if (seg.length < 4 || seg.slice(0, 3).some((x) => !x || x.includes("*"))) {
+      return "Wildcards are allowed only after the first three ':' segments (e.g. repo:owner/app:ref:refs/tags/v*).";
+    }
+    return "";
+  };
+  // A GitLab `rules:` condition for a ref that may hold `*`.
+  const glRefRule = (variable, ref) => {
+    if (!ref.includes("*")) return `${variable} == "${ref}"`;
+    const re = ref
+      .split("*")
+      .map((part) => part.replace(/[.+?^${}()|[\]\\/]/g, "\\$&"))
+      .join(".*");
+    return `${variable} =~ /^${re}$/`;
+  };
+  const glCiText = () => {
+    const aud = oidcAudience || window.location.origin;
+    const project = deployName.trim() || "my-app";
+    const env = primaryEnv();
+    const sub = glSubRef() || { type: "branch", ref: "main" };
+    const isTag = sub.type === "tag";
+    const version = isTag ? "$CI_COMMIT_TAG" : "$CI_COMMIT_SHORT_SHA";
+    const rule = glRefRule(isTag ? "$CI_COMMIT_TAG" : "$CI_COMMIT_BRANCH", sub.ref);
+    const body = `{\\"project\\":\\"${project}\\",\\"environment\\":\\"${env}\\",\\"version\\":\\"${version}\\"}`;
+    return [
+      "deploy:",
+      "  stage: deploy",
+      "  image:",
+      "    name: curlimages/curl:latest",
+      '    entrypoint: [""]',
+      "  id_tokens:",
+      "    DEPLOY_ID_TOKEN:",
+      `      aud: ${aud}`,
+      "  rules:",
+      `    - if: '${rule}'`,
+      "  script:",
+      "    - >",
+      `      curl -fsS -X POST "${aud}/v1/deploys"`,
+      '      -H "Authorization: Bearer $DEPLOY_ID_TOKEN"',
+      '      -H "Content-Type: application/json"',
+      `      -d "${body}"`,
+      "",
+    ].join("\n");
+  };
+  const glCiLines = () => highlightYaml(glCiText());
+  const glIssuerMissing = () => oidcIssuers !== null && !oidcIssuers.gitlab;
+  const copyGlCi = async () => {
+    try {
+      await navigator.clipboard.writeText(glCiText());
+      notify("ok", "Copied the CI job to the clipboard.");
+    } catch {
+      notify("err", "Could not copy to the clipboard.");
+    }
+  };
+
+  const copyGhWorkflow = async () => {
+    try {
+      await navigator.clipboard.writeText(ghWorkflowText());
+      notify("ok", "Copied the workflow to the clipboard.");
+    } catch {
+      notify("err", "Could not copy to the clipboard.");
+    }
+  };
+
+  const copyYaml = async () => {
+    try {
+      await navigator.clipboard.writeText(yamlView ? yamlView.yaml || "" : "");
+      notify("ok", "Copied the project's YAML to the clipboard.");
+    } catch {
+      notify("err", "Could not copy to the clipboard.");
+    }
+  };
+
   const summarizeTriggers = (p) => {
     const list = normalizeTriggers(p.config || {});
     if (list.length === 0) return "none";
@@ -1091,105 +1747,228 @@
     if (list.length === 0) return "pass-through";
     return list.map((t) => t.type).join(" → ");
   };
+  // Targets are meant to belong to one deploy: a target two deploys deliver to
+  // gets a warning on both. Returns the other deploys using `target`.
+  const otherUsers = (target, project) =>
+    managedProjects
+      .filter((p) => p.name !== project && normalizeDeliveries(p.config || {}).some((d) => d.target === target))
+      .map((p) => p.name);
+
+  const sharedTargetWarning = (p) => {
+    const shared = normalizeDeliveries(p.config || {})
+      .map((d) => [d.target, otherUsers(d.target, p.name)])
+      .filter(([, others]) => others.length > 0);
+    if (shared.length === 0) return "";
+    return shared.map(([t, others]) => `${t} is also used by ${others.join(", ")}`).join("; ");
+  };
+
   const summarizeDeliveries = (p) => {
     const list = normalizeDeliveries(p.config || {});
     if (list.length === 0) return "—";
     return list.map((d) => `${d.environment}:${d.target}`).join(", ");
   };
 
-  const goTargets = () => {
-    forceCloseModal();
-    navigate("/targets");
-  };
-
   const goIntegrations = () => {
     forceCloseModal();
-    navigate("/integrations");
+    navigate("/integrations/");
   };
 
   await load();
 </script>
 
-<main class="wrap view-enter">
+<main class="wrap view-enter" :if="!modalOnly">
   <header class="page-header">
     <div>
-      <h1>Projects</h1>
+      <h1>Deployments</h1>
       <p class="lede">
-        Configure deployment pipelines: Triggers → Fetches → Transforms → Deliveries.
+        Configure deployment pipelines: Triggers → Fetches → Transforms → Targets.
       </p>
-    </div>
-    <div class="page-actions" :if="isOwner">
-      <button type="button" class="btn" @click="openNewModal">+ New deployment</button>
     </div>
   </header>
 
-  <div class="section-bar">
-    <h2>UI-managed projects</h2>
-    <span class="mono muted">{{ managedProjects.length }} configured</span>
+  <div class="section-bar section-bar-first section-bar-action">
+    <div class="section-bar-title">
+      <h2>UI-managed</h2>
+      <span class="muted">{{ managedProjects.length }} {{ managedProjects.length === 1 ? "project" : "projects" }}</span>
+    </div>
+    <button type="button" class="btn sm" :if="isOwner" @click="openNewModal">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      New deployment
+    </button>
   </div>
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th>Project</th>
-          <th>Triggers</th>
-          <th>Fetches</th>
-          <th>Transforms</th>
-          <th>Deliveries</th>
-          <th>Updated</th>
-          <th :if="isOwner">Actions</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr :if="managedProjects.length === 0">
-          <td colspan="7" class="empty-state">
-            No UI-managed projects yet. Click <strong>+ New deployment</strong> to configure one.
-          </td>
-        </tr>
-        <tr :each="p in managedProjects">
-          <td class="mono"><strong>{{ p.name }}</strong></td>
-          <td>
-            <span class="badge accent">{{ countTriggers(p) }}</span>
-            <span class="mono muted ml-sm">{{ summarizeTriggers(p) }}</span>
-          </td>
-          <td class="mono muted">{{ summarizeFetches(p) }}</td>
-          <td class="mono muted">{{ summarizeTransforms(p) }}</td>
-          <td class="mono">{{ summarizeDeliveries(p) }}</td>
-          <td class="mono muted">{{ fmt.fmtTime(p.updated_at) }}</td>
-          <td :if="isOwner">
-            <div class="row-actions">
-              <button type="button" class="btn secondary sm" @click="openEditModal(p)">Edit</button>
-              <button type="button" class="btn danger sm" @click="deleteProject(p.name)">Delete</button>
-            </div>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+  <div class="card">
+    <ul class="entity-list" :if="managedProjects.length > 0">
+      <li class="entity-item" :each="p in managedProjects">
+        <EntityIcon :kind="'project'" />
+        <div class="entity-meta">
+          <div class="entity-title">
+            <strong>{{ p.name }}</strong>
+            <span class="badge warn" :if="sharedTargetWarning(p)" :title="sharedTargetWarning(p)">Shared target</span>
+          </div>
+          <p class="shared-target-note" :if="sharedTargetWarning(p)">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/></svg>
+            {{ sharedTargetWarning(p) }}: each deploy should have its own.
+          </p>
+          <div class="entity-sub">
+            {{ summarizeTriggers(p) }} → {{ summarizeFetches(p) }}{{ summarizeTransforms(p) !== "pass-through" ? (" → " + summarizeTransforms(p)) : "" }} → {{ summarizeDeliveries(p) }} ·
+            <span :title="fmt.fmtTime(p.updated_at)">updated {{ fmt.relTime(p.updated_at) }}</span>
+          </div>
+        </div>
+        <div class="row-actions" :if="isOwner">
+          <button type="button" class="btn secondary sm" @click="openEditModal(p)">Edit</button>
+          <button type="button" class="btn danger sm" @click="deleteProject(p.name)">Delete</button>
+        </div>
+      </li>
+    </ul>
+    <!-- Empty: the trigger types are the way in; each opens a new deploy with
+         that trigger's form already open. -->
+    <div class="empty-types" :elseif="isOwner">
+      <p class="empty-types-hint" id="empty-trig-label">No UI-managed projects yet. Start a deploy from its trigger:</p>
+      <div class="provider-cards stage-add-cards" role="group" aria-labelledby="empty-trig-label">
+          <button
+            type="button"
+            class="provider-card"
+            @click="startWithTrigger('github')"
+          >
+            <span class="provider-card-icon tone-github" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
+              </svg>
+            </span>
+            <span class="provider-card-text">
+              <span class="provider-card-name">GitHub</span>
+              <span class="provider-card-desc">GitHub App integration</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class="provider-card"
+            @click="startWithTrigger('gitlab')"
+          >
+            <span class="provider-card-icon tone-gitlab" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none">
+                <path d="M22.65 14.39 12 22.13 1.35 14.39a.84.84 0 0 1-.3-.94l1.22-3.78 2.44-7.51a.42.42 0 0 1 .82 0l2.44 7.51h8.06l2.44-7.51a.42.42 0 0 1 .82 0l2.44 7.51 1.22 3.78a.84.84 0 0 1-.3.94z" fill="#fc6d26"/>
+                <path d="M12 22.13 16.03 9.67H7.97L12 22.13z" fill="#e24329"/>
+                <path d="M12 22.13 7.97 9.67H2.27L12 22.13z" fill="#fc6d26"/>
+                <path d="M2.27 9.67 1.05 13.45a.84.84 0 0 0 .3.94L12 22.13 2.27 9.67z" fill="#fca326"/>
+                <path d="M12 22.13 16.03 9.67h5.7L12 22.13z" fill="#fc6d26"/>
+                <path d="m21.73 9.67 1.22 3.78a.84.84 0 0 1-.3.94L12 22.13l9.73-12.46z" fill="#fca326"/>
+              </svg>
+            </span>
+            <span class="provider-card-text">
+              <span class="provider-card-name">GitLab</span>
+              <span class="provider-card-desc">GitLab integration</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class="provider-card"
+            @click="startWithTrigger('custom')"
+          >
+            <span class="provider-card-icon tone-webhook" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path class="hook-grey" d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/>
+                <path class="hook-pink" d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/>
+                <path class="hook-grey" d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/>
+              </svg>
+            </span>
+            <span class="provider-card-text">
+              <span class="provider-card-name">Webhook</span>
+              <span class="provider-card-desc">Custom webhook / OIDC</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class="provider-card"
+            @click="startWithTrigger('manual')"
+          >
+            <span class="provider-card-icon tone-manual" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m4 4 7.07 17 2.51-7.39L21 11.07z"/>
+                <path d="m13.58 13.61 4.42 4.39"/>
+              </svg>
+            </span>
+            <span class="provider-card-text">
+              <span class="provider-card-name">Manual</span>
+              <span class="provider-card-desc">UI dispatch</span>
+            </span>
+          </button>
+        </div>
+    </div>
+    <div class="empty-state" :else>No UI-managed projects yet.</div>
   </div>
 
-  <div class="section-bar">
-    <h2>YAML-configured projects (read-only)</h2>
-    <span class="mono muted">{{ yamlProjects.length }} loaded</span>
+  <div class="section-bar section-bar-action">
+    <div class="section-bar-title">
+      <h2>YAML-configured</h2>
+      <span class="muted">{{ yamlProjects.length }} {{ yamlProjects.length === 1 ? "project" : "projects" }}</span>
+    </div>
+    <span class="muted section-bar-note">Read-only</span>
   </div>
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr><th>Project</th><th>Fetch (OCI image)</th><th>Environments</th><th>Source</th></tr>
-      </thead>
-      <tbody>
-        <tr :if="yamlProjects.length === 0">
-          <td colspan="4" class="empty-state">No YAML projects loaded.</td>
-        </tr>
-        <tr :each="p in yamlProjects">
-          <td class="mono"><strong>{{ p.name }}</strong></td>
-          <td class="mono muted">{{ p.image }}</td>
-          <td class="mono">{{ (p.environments || []).join(", ") }}</td>
-          <td><span class="badge muted">YAML</span></td>
-        </tr>
-      </tbody>
-    </table>
+  <p class="section-help">
+    Defined under <code>projects:</code> in the server's config file<span :if="configFile"> (<code>{{ configFile }}</code>)</span>.
+    Edit the file, then reload it with <code>systemctl reload deployer</code> (it sends
+    <code>SIGHUP</code>; an invalid file is rejected and the running config kept) or restart the server.
+  </p>
+  <div class="card">
+    <ul class="entity-list" :if="yamlProjects.length > 0">
+      <li class="entity-item entity-item-link" :each="p in yamlProjects">
+        <EntityIcon :kind="'yaml'" />
+        <div class="entity-meta">
+          <div class="entity-title">
+            <button type="button" class="entity-link" :disabled="!p.yaml" @click="openYaml(p)">
+              <strong>{{ p.name }}</strong>
+            </button>
+            <span class="badge muted">YAML</span>
+          </div>
+          <div class="entity-sub">
+            <span class="mono">{{ p.image }}</span> · {{ (p.environments || []).join(", ") }}
+          </div>
+        </div>
+        <svg class="entity-chevron" :if="p.yaml" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+      </li>
+    </ul>
+    <div class="empty-state" :else>No projects in the YAML config file.</div>
   </div>
 </main>
+
+<!-- Read-only YAML of a project defined in the config file -->
+<dialog
+  id="yaml-dialog"
+  class="modal-dialog wizard-dialog"
+  aria-labelledby="yaml-dialog-title"
+  :if="!modalOnly"
+  @click="onYamlClick"
+>
+  <div class="sheet-grab" aria-hidden="true" @pointerdown="onYamlDrag"><span class="sheet-handle"></span></div>
+  <div class="modal-head" @pointerdown="onYamlDrag">
+    <div class="modal-head-title">
+      <EntityIcon :kind="'yaml'" />
+      <div>
+        <h2 id="yaml-dialog-title">{{ yamlView ? yamlView.name : "" }}</h2>
+        <div class="modal-head-sub mono">{{ configFile || "config file" }} · read-only</div>
+      </div>
+    </div>
+    <button type="button" class="icon-btn" aria-label="Close" @click="closeYaml"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+  </div>
+  <div class="modal-body">
+    <pre class="code-block yaml" tabindex="0" aria-label="Project YAML"><code><span class="code-line" :each="line in yamlLines"><span :each="tok in line" :class="tok.c">{{ tok.t }}</span></span></code></pre>
+  </div>
+  <div class="modal-foot">
+    <div class="row-actions">
+      <button type="button" class="btn ghost" @click="closeYaml">Close</button>
+    </div>
+    <div class="row-actions">
+      <button type="button" class="btn secondary" @click="copyYaml">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        Copy YAML
+      </button>
+    </div>
+  </div>
+</dialog>
 
 <!-- Shared Create / Edit Deploy Modal -->
 <dialog
@@ -1198,6 +1977,8 @@
   aria-labelledby="deploy-modal-title"
   @click="onDialogClick"
   @cancel="onDialogCancel"
+  @keydown="onDialogKeydown"
+  @close="onDialogClosed"
 >
     <div class="sheet-grab" aria-hidden="true" @pointerdown="onSheetDrag"><span class="sheet-handle"></span></div>
     <div class="modal-head" @pointerdown="onSheetDrag">
@@ -1210,17 +1991,68 @@
             <path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/>
           </svg>
         </span>
-        <div>
+        <div class="modal-head-text">
           <h2 id="deploy-modal-title">{{ editingExisting ? "Edit deploy" : "New deploy" }}</h2>
-          <div class="modal-head-sub">
-            {{ editingExisting ? (deployName || "Update the pipeline") : "Configure a four-stage pipeline" }}
+          <div class="modal-head-sub mono" :if="editingExisting">{{ deployName }}</div>
+          <div class="modal-head-name" :else>
+            <input
+              id="d-slug"
+              type="text"
+              class="mono"
+              aria-label="Deploy name (optional)"
+              title="Name (optional). Leave empty to use the suggested one."
+              autocomplete="off"
+              spellcheck="false"
+              :placeholder="autoDeploySlug()"
+              :aria-invalid="Boolean(slugError)"
+              aria-describedby="d-slug-hint"
+              :value="deployName"
+              @input="deployName = $event.target.value.toLowerCase()"
+            />
+            <p class="field-error-text" id="d-slug-hint" :if="slugError">{{ slugError }}</p>
           </div>
         </div>
       </div>
-      <button type="button" class="icon-btn" aria-label="Close" @click="closeModal">×</button>
+      <div class="modal-head-actions">
+        <div class="typeahead head-env">
+          <label for="d-env" class="head-env-label">Environment</label>
+          <input
+            id="d-env"
+            type="text"
+            class="mono"
+            autocomplete="off"
+            spellcheck="false"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-controls="d-env-list"
+            title="Default environment: new targets start in it"
+            :aria-expanded="envField === 'd-env' ? 'true' : 'false'"
+            placeholder="production"
+            :value="deployEnv"
+            @focus="focusDeployEnv()"
+            @blur="blurDeployEnv()"
+            @input="onEnvInput('d-env', $event.target.value)"
+            @keydown="onEnvKey($event, 'd-env')"
+          />
+          <ul class="typeahead-list" id="d-env-list" role="listbox" :if="envField === 'd-env' && envOptions(deployEnv).length > 0">
+            <li
+              class="typeahead-opt"
+              role="option"
+              :each="(o, idx) in envOptions(deployEnv)"
+              :class.active="idx === envIdx"
+              :aria-selected="idx === envIdx ? 'true' : 'false'"
+              @mousedown.prevent="pickEnv('d-env', o.name)"
+            >
+              <span class="mono">{{ o.name }}</span>
+              <span class="badge accent" :if="o.isNew">New environment</span>
+            </li>
+          </ul>
+        </div>
+        <button type="button" class="icon-btn" aria-label="Close" @click="closeModal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      </div>
     </div>
 
-    <div class="modal-stepper" role="tablist" aria-label="Deploy pipeline stages">
+    <div class="modal-stepper stepper-plain" role="tablist" aria-label="Deploy pipeline stages">
       <button
         type="button"
         role="tab"
@@ -1231,7 +2063,6 @@
         :class.has-items="triggers.length > 0"
         @click="selectTab('triggers')"
       >
-        <span class="step-num">1</span>
         <span class="step-label">Triggers</span>
         <span class="count" :if="triggers.length > 0">{{ triggers.length }}</span>
       </button>
@@ -1246,7 +2077,6 @@
         :class.has-items="fetches.length > 0"
         @click="selectTab('fetches')"
       >
-        <span class="step-num">2</span>
         <span class="step-label">Fetches</span>
         <span class="count" :if="fetches.length > 0">{{ fetches.length }}</span>
       </button>
@@ -1261,7 +2091,6 @@
         :class.has-items="transforms.length > 0"
         @click="selectTab('transforms')"
       >
-        <span class="step-num">3</span>
         <span class="step-label">Transforms</span>
         <span class="count" :if="transforms.length > 0">{{ transforms.length }}</span>
       </button>
@@ -1272,703 +2101,882 @@
         class="step-btn"
         :class.active="activeTab === 'deliveries'"
         :aria-selected="activeTab === 'deliveries'"
-        :aria-label="`Step 4: Deliveries`"
+        :aria-label="`Step 4: Targets`"
         :class.has-items="deliveries.length > 0"
         @click="selectTab('deliveries')"
       >
-        <span class="step-num">4</span>
-        <span class="step-label">Deliveries</span>
+        <span class="step-label">Targets</span>
         <span class="count" :if="deliveries.length > 0">{{ deliveries.length }}</span>
       </button>
     </div>
 
-    <div class="modal-body">
-      <div class="modal-identity">
-        <div class="form-row">
-          <div>
-            <label for="d-slug">Deploy slug</label>
-            <input
-              id="d-slug"
-              type="text"
-              required
-              placeholder="web-api"
-              autocomplete="off"
-              spellcheck="false"
-              :disabled="editingExisting"
-              :aria-invalid="Boolean(slugError)"
-              aria-describedby="d-slug-hint"
-              :value="deployName"
-              @input="deployName = $event.target.value"
-            />
-            <p class="field-error-text" id="d-slug-hint" :if="slugError">{{ slugError }}</p>
+  <div class="modal-stack">
+      <div class="modal-body" :inert="addOpen">
+        <!-- TAB 1: TRIGGERS -->
+        <div :if="activeTab === 'triggers'">
+          <div class="stage-item-list" :if="triggers.length > 0">
+            <div class="stage-item" :each="(t, idx) in triggers">
+              <div class="stage-item-meta">
+                <div class="stage-item-title">{{ triggerLabel(t) }}</div>
+                <div class="stage-item-sub">{{ triggerDetail(t) }}</div>
+              </div>
+              <button type="button" class="btn danger sm" @click="removeTrigger(idx)">Remove</button>
+            </div>
           </div>
-          <div>
-            <label for="d-env">Environment</label>
-            <input
-              id="d-env"
-              type="text"
-              placeholder="production"
-              :value="defaultEnv"
-              @input="defaultEnv = $event.target.value"
-            />
-          </div>
+          <p class="muted" :if="triggers.length === 0">No triggers attached yet. Add at least one trigger below.</p>
+
+          <p class="stage-add-label" id="trig-add-label">Add a trigger</p>
+          <div class="provider-cards stage-add-cards" role="group" aria-labelledby="trig-add-label">
+          <button
+            type="button"
+            class="provider-card"
+            @click="openTrigger('github')"
+          >
+            <span class="provider-card-icon tone-github" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
+              </svg>
+            </span>
+            <span class="provider-card-text">
+              <span class="provider-card-name">GitHub</span>
+              <span class="provider-card-desc">GitHub App integration</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class="provider-card"
+            @click="openTrigger('gitlab')"
+          >
+            <span class="provider-card-icon tone-gitlab" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none">
+                <path d="M22.65 14.39 12 22.13 1.35 14.39a.84.84 0 0 1-.3-.94l1.22-3.78 2.44-7.51a.42.42 0 0 1 .82 0l2.44 7.51h8.06l2.44-7.51a.42.42 0 0 1 .82 0l2.44 7.51 1.22 3.78a.84.84 0 0 1-.3.94z" fill="#fc6d26"/>
+                <path d="M12 22.13 16.03 9.67H7.97L12 22.13z" fill="#e24329"/>
+                <path d="M12 22.13 7.97 9.67H2.27L12 22.13z" fill="#fc6d26"/>
+                <path d="M2.27 9.67 1.05 13.45a.84.84 0 0 0 .3.94L12 22.13 2.27 9.67z" fill="#fca326"/>
+                <path d="M12 22.13 16.03 9.67h5.7L12 22.13z" fill="#fc6d26"/>
+                <path d="m21.73 9.67 1.22 3.78a.84.84 0 0 1-.3.94L12 22.13l9.73-12.46z" fill="#fca326"/>
+              </svg>
+            </span>
+            <span class="provider-card-text">
+              <span class="provider-card-name">GitLab</span>
+              <span class="provider-card-desc">GitLab integration</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class="provider-card"
+            @click="openTrigger('custom')"
+          >
+            <span class="provider-card-icon tone-webhook" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path class="hook-grey" d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/>
+                <path class="hook-pink" d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/>
+                <path class="hook-grey" d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/>
+              </svg>
+            </span>
+            <span class="provider-card-text">
+              <span class="provider-card-name">Webhook</span>
+              <span class="provider-card-desc">Custom webhook / OIDC</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class="provider-card"
+            @click="openTrigger('manual')"
+          >
+            <span class="provider-card-icon tone-manual" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m4 4 7.07 17 2.51-7.39L21 11.07z"/>
+                <path d="m13.58 13.61 4.42 4.39"/>
+              </svg>
+            </span>
+            <span class="provider-card-text">
+              <span class="provider-card-name">Manual</span>
+              <span class="provider-card-desc">UI dispatch</span>
+            </span>
+          </button>
         </div>
-      </div>
 
-      <!-- TAB 1: TRIGGERS -->
-      <div :if="activeTab === 'triggers'">
-        <div class="stage-item-list" :if="triggers.length > 0">
-          <div class="stage-item" :each="(t, idx) in triggers">
-            <div class="stage-item-meta">
-              <div class="stage-item-title">{{ triggerLabel(t) }}</div>
-              <div class="stage-item-sub">{{ triggerDetail(t) }}</div>
-            </div>
-            <button type="button" class="btn danger sm" @click="removeTrigger(idx)">Remove</button>
-          </div>
         </div>
-        <p class="muted" :if="triggers.length === 0">No triggers attached yet. Add at least one trigger below.</p>
 
-        <div class="stage-add-box" :class.has-draft="dirty.triggers" @input="markDirty('triggers')" @change="markDirty('triggers')">
-          <div class="stage-box-head">
-            <div class="stage-box-title">
-              <span class="stage-box-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/>
-                </svg>
-              </span>
-              <div>
-                <h3>Trigger configuration</h3>
-                <div class="stage-box-sub">Select the event provider</div>
+        <!-- TAB 2: FETCHES -->
+        <div :elseif="activeTab === 'fetches'">
+          <div class="stage-item-list" :if="fetches.length > 0">
+            <div class="stage-item" :each="(f, idx) in fetches">
+              <div class="stage-item-meta">
+                <div class="stage-item-title">{{ fetchTitle(f) }}</div>
+                <div class="stage-item-sub">{{ fetchDetail(f) }}</div>
               </div>
-            </div>
-            <div class="stage-pills">
-              <span class="badge ok" :if="triggers.length > 0">✓ {{ triggers.length }} added</span>
-              <span class="badge queued" :if="dirty.triggers">Not added yet</span>
+              <button type="button" class="btn danger sm" @click="removeFetch(idx)">Remove</button>
             </div>
           </div>
+          <p class="muted" :if="fetches.length === 0">No fetch sources configured yet.</p>
 
-          <div class="provider-cards" role="group" aria-label="Trigger provider">
-            <button
-              type="button"
-              class="provider-card"
-              :class.active="newTrigProvider === 'github'"
-              :aria-pressed="newTrigProvider === 'github'"
-              @click="selectTrigProvider('github')"
-            >
-              <span class="provider-card-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
-                </svg>
-              </span>
+          <p class="stage-add-label" id="ft-add-label">Add a fetch source</p>
+          <div class="provider-cards stage-add-cards" role="group" aria-labelledby="ft-add-label">
+            <button type="button" class="provider-card" @click="openFetchCard('oci')">
+              <span class="provider-card-icon tone-oci" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg></span>
               <span class="provider-card-text">
-                <span class="provider-card-name">GitHub</span>
-                <span class="provider-card-desc">GitHub App integration</span>
+                <span class="provider-card-name">OCI registry</span>
+                <span class="provider-card-desc">Digest + cosign</span>
               </span>
-              <span class="provider-card-check" :if="newTrigProvider === 'github'" aria-hidden="true">✓</span>
             </button>
-
-            <button
-              type="button"
-              class="provider-card"
-              :class.active="newTrigProvider === 'gitlab'"
-              :aria-pressed="newTrigProvider === 'gitlab'"
-              @click="selectTrigProvider('gitlab')"
-            >
-              <span class="provider-card-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none">
-                  <path d="M22.65 14.39 12 22.13 1.35 14.39a.84.84 0 0 1-.3-.94l1.22-3.78 2.44-7.51a.42.42 0 0 1 .82 0l2.44 7.51h8.06l2.44-7.51a.42.42 0 0 1 .82 0l2.44 7.51 1.22 3.78a.84.84 0 0 1-.3.94z" fill="#fc6d26"/>
-                  <path d="M12 22.13 16.03 9.67H7.97L12 22.13z" fill="#e24329"/>
-                  <path d="M12 22.13 7.97 9.67H2.27L12 22.13z" fill="#fc6d26"/>
-                  <path d="M2.27 9.67 1.05 13.45a.84.84 0 0 0 .3.94L12 22.13 2.27 9.67z" fill="#fca326"/>
-                  <path d="M12 22.13 16.03 9.67h5.7L12 22.13z" fill="#fc6d26"/>
-                  <path d="m21.73 9.67 1.22 3.78a.84.84 0 0 1-.3.94L12 22.13l9.73-12.46z" fill="#fca326"/>
-                </svg>
-              </span>
+            <button type="button" class="provider-card" @click="openFetchCard('github_release')">
+              <span class="provider-card-icon tone-github" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-2.12c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg></span>
               <span class="provider-card-text">
-                <span class="provider-card-name">GitLab</span>
-                <span class="provider-card-desc">GitLab integration</span>
+                <span class="provider-card-name">GitHub Release</span>
+                <span class="provider-card-desc">Asset + SHA-256</span>
               </span>
-              <span class="provider-card-check" :if="newTrigProvider === 'gitlab'" aria-hidden="true">✓</span>
             </button>
-
-            <button
-              type="button"
-              class="provider-card"
-              :class.active="newTrigProvider === 'custom'"
-              :aria-pressed="newTrigProvider === 'custom'"
-              @click="selectTrigProvider('custom')"
-            >
-              <span class="provider-card-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/>
-                  <path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/>
-                  <path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/>
-                </svg>
-              </span>
+            <button type="button" class="provider-card" @click="openFetchCard('https')">
+              <span class="provider-card-icon tone-https" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 4 10 15 15 0 0 1-4 10 15 15 0 0 1-4-10 15 15 0 0 1 4-10Z"/></svg></span>
               <span class="provider-card-text">
-                <span class="provider-card-name">Webhook</span>
-                <span class="provider-card-desc">Custom webhook / OIDC</span>
+                <span class="provider-card-name">HTTPS archive</span>
+                <span class="provider-card-desc">URL + checksum</span>
               </span>
-              <span class="provider-card-check" :if="newTrigProvider === 'custom'" aria-hidden="true">✓</span>
-            </button>
-
-            <button
-              type="button"
-              class="provider-card"
-              :class.active="newTrigProvider === 'manual'"
-              :aria-pressed="newTrigProvider === 'manual'"
-              @click="selectTrigProvider('manual')"
-            >
-              <span class="provider-card-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="m4 4 7.07 17 2.51-7.39L21 11.07z"/>
-                  <path d="m13.58 13.61 4.42 4.39"/>
-                </svg>
-              </span>
-              <span class="provider-card-text">
-                <span class="provider-card-name">Manual</span>
-                <span class="provider-card-desc">UI dispatch</span>
-              </span>
-              <span class="provider-card-check" :if="newTrigProvider === 'manual'" aria-hidden="true">✓</span>
             </button>
           </div>
 
-          <!-- Provider: GitHub -->
-          <div :if="newTrigProvider === 'github'">
-            <div class="form-row">
-              <div>
-                <label for="tr-gh-kind">Event</label>
-                <select id="tr-gh-kind" class="cselect" :value="newTrigKind" @change="selectTrigKind($event.target.value)">
-                  <button type="button"><selectedcontent></selectedcontent></button>
-                  <option value="github_release">Release published (Webhook)</option>
-                  <option value="github_tag">Tag push — refs/tags/* (Webhook)</option>
-                  <option value="github_branch">Branch push — refs/heads/* (Webhook)</option>
-                  <option value="github_deployment">GitHub Deployment / Environment (Webhook)</option>
-                  <option value="github_oidc">GitHub Actions (OIDC JWT)</option>
-                </select>
-              </div>
+        </div>
 
-              <div class="typeahead">
-                <label for="tr-repo">
-                  {{ ghLoadingRepos ? "Repository (loading…)" : (ghConnected && ghRepos.length > 0 ? "Repository (connected via GitHub App)" : "GitHub repo (owner/repo)") }}
-                </label>
-                <input
-                  id="tr-repo"
-                  type="text"
-                  autocomplete="off"
-                  role="combobox"
-                  aria-autocomplete="list"
-                  :aria-expanded="ghRepoOpen && (ghLoadingRepos || filteredGhRepos.length > 0)"
-                  :placeholder="ghLoadingRepos ? 'Loading repositories…' : 'Search or type owner/repo…'"
-                  :value="newTrigRepo"
-                  @focus="ghRepoOpen = true"
-                  @blur="ghRepoOpen = false"
-                  @input="onGhRepoInput($event.target.value)"
-                  @keydown="onGhRepoKey($event)"
-                />
-                <ul class="typeahead-list" role="listbox" :if="ghRepoOpen && (ghLoadingRepos || (ghConnected && filteredGhRepos.length > 0))">
-                  <li class="typeahead-opt muted" :if="ghLoadingRepos">Loading repositories…</li>
-                  <li
-                    class="typeahead-opt"
-                    role="option"
-                    :each="(r, idx) in filteredGhRepos"
-                    :class.active="idx === ghRepoIdx"
-                    @mousedown.prevent="pickGhRepo(r.full_name)"
-                  >
-                    <span class="mono">{{ r.full_name }}</span>
-                    <span class="badge" :if="r.private">private</span>
-                  </li>
-                </ul>
+        <!-- TAB 3: TRANSFORMS -->
+        <div :elseif="activeTab === 'transforms'">
+          <div class="stage-item-list" :if="transforms.length > 0">
+            <div class="stage-item" :each="(tr, idx) in transforms">
+              <div class="stage-item-meta">
+                <div class="stage-item-title">#{{ idx + 1 }} · {{ tr.type }}</div>
+                <div class="stage-item-sub">{{ transformDetail(tr) }}</div>
               </div>
-            </div>
-
-            <p class="muted" :if="!ghConnected && !ghLoadingRepos">
-              Tip: <a class="link" href="/integrations" @click.prevent="goIntegrations">Connect GitHub App in 1 click</a> to auto-list repositories, branches, and register webhooks automatically.
-            </p>
-
-            <div class="form-row" :if="newTrigKind === 'github_branch'">
-              <div class="typeahead">
-                <label for="tr-gh-branch">{{ ghLoadingBranches ? "Branch (loading…)" : "Branch" }}</label>
-                <input
-                  id="tr-gh-branch"
-                  type="text"
-                  autocomplete="off"
-                  role="combobox"
-                  aria-autocomplete="list"
-                  :aria-expanded="ghBranchOpen && (ghLoadingBranches || filteredGhBranches.length > 0)"
-                  :placeholder="ghLoadingBranches ? 'Loading branches…' : 'main'"
-                  :value="newTrigBranch"
-                  @focus="ghBranchOpen = true"
-                  @blur="ghBranchOpen = false"
-                  @input="onGhBranchInput($event.target.value)"
-                  @keydown="onGhBranchKey($event)"
-                />
-                <ul class="typeahead-list" role="listbox" :if="ghBranchOpen && (ghLoadingBranches || (ghConnected && filteredGhBranches.length > 0))">
-                  <li class="typeahead-opt muted" :if="ghLoadingBranches">Loading branches…</li>
-                  <li
-                    class="typeahead-opt"
-                    role="option"
-                    :each="(b, idx) in filteredGhBranches"
-                    :class.active="idx === ghBranchIdx"
-                    @mousedown.prevent="pickGhBranch(b)"
-                  >
-                    <span class="mono">{{ b }}</span>
-                  </li>
-                </ul>
-              </div>
-              <div>
-                <label for="tr-gh-creators-b">Allowed authors (optional, comma-separated)</label>
-                <input id="tr-gh-creators-b" type="text" placeholder="octocat, release-bot" :value="newTrigCreators" @input="newTrigCreators = $event.target.value" />
-              </div>
-            </div>
-
-            <div class="form-row" :elseif="newTrigKind === 'github_oidc'">
-              <div>
-                <label for="tr-gh-sub">Allowed OIDC subject (sub)</label>
-                <input id="tr-gh-sub" type="text" :value="newTrigSub" @input="newTrigSub = $event.target.value" />
-              </div>
-            </div>
-
-            <div class="form-row" :else>
-              <div>
-                <label for="tr-ref">{{ newTrigKind === "github_tag" ? "Tag regex" : "Ref / tag regex" }}</label>
-                <input
-                  id="tr-ref"
-                  type="text"
-                  class="mono"
-                  spellcheck="false"
-                  autocomplete="off"
-                  :aria-invalid="patternState.trig.status === 'err'"
-                  aria-describedby="tr-ref-fb"
-                  :value="newTrigRefPattern"
-                  @input="onPatternInput('trig', $event.target.value)"
-                />
-                <div class="field-feedback" id="tr-ref-fb" aria-live="polite">
-                  <span class="badge muted" :if="patternState.trig.status === 'checking'">Checking…</span>
-                  <span class="badge ok" :elseif="patternState.trig.status === 'ok'">✓ Valid pattern</span>
-                  <span class="badge queued" :elseif="patternState.trig.status === 'unknown'">{{ patternState.trig.message }}</span>
-                  <span class="badge err field-error" :else>✕ {{ patternState.trig.message }}</span>
-                </div>
-              </div>
-              <div>
-                <label for="tr-creators">Allowed creators (optional, comma-separated)</label>
-                <input id="tr-creators" type="text" placeholder="octocat, release-bot" :value="newTrigCreators" @input="newTrigCreators = $event.target.value" />
+              <div class="row-actions">
+                <button type="button" class="btn secondary sm" :if="idx > 0" @click="moveTransformUp(idx)">↑</button>
+                <button type="button" class="btn danger sm" @click="removeTransform(idx)">Remove</button>
               </div>
             </div>
           </div>
-
-          <!-- Provider: GitLab -->
-          <div :elseif="newTrigProvider === 'gitlab'">
-            <div class="form-row">
-              <div>
-                <label for="tr-gl-kind">Event</label>
-                <select id="tr-gl-kind" class="cselect" :value="newTrigKind" @change="selectTrigKind($event.target.value)">
-                  <button type="button"><selectedcontent></selectedcontent></button>
-                  <option value="gitlab_release">Release created (Webhook)</option>
-                  <option value="gitlab_tag">Tag push — refs/tags/* (Webhook)</option>
-                  <option value="gitlab_branch">Branch push — refs/heads/* (Webhook)</option>
-                  <option value="gitlab_oidc">GitLab CI (OIDC JWT)</option>
-                </select>
-              </div>
-
-              <div class="typeahead">
-                <label for="tr-gl-proj">
-                  {{ glLoadingProjects ? "GitLab project (loading…)" : (glConnected && glProjects.length > 0 ? "GitLab project (connected)" : "GitLab project (group/repo)") }}
-                </label>
-                <input
-                  id="tr-gl-proj"
-                  type="text"
-                  autocomplete="off"
-                  role="combobox"
-                  aria-autocomplete="list"
-                  :aria-expanded="glProjOpen && (glLoadingProjects || filteredGlProjects.length > 0)"
-                  :placeholder="glLoadingProjects ? 'Loading GitLab projects…' : 'Search or type group/app…'"
-                  :value="newTrigGitlabProject"
-                  @focus="glProjOpen = true"
-                  @blur="glProjOpen = false"
-                  @input="onGlProjInput($event.target.value)"
-                  @keydown="onGlProjKey($event)"
-                />
-                <ul class="typeahead-list" role="listbox" :if="glProjOpen && (glLoadingProjects || (glConnected && filteredGlProjects.length > 0))">
-                  <li class="typeahead-opt muted" :if="glLoadingProjects">Loading GitLab projects…</li>
-                  <li
-                    class="typeahead-opt"
-                    role="option"
-                    :each="(p, idx) in filteredGlProjects"
-                    :class.active="idx === glProjIdx"
-                    @mousedown.prevent="pickGlProj(p.path_with_namespace)"
-                  >
-                    <span class="mono">{{ p.path_with_namespace }}</span>
-                    <span class="badge">{{ p.visibility }}</span>
-                  </li>
-                </ul>
-              </div>
-            </div>
-
-            <p class="muted" :if="!glConnected && !glLoadingProjects">
-              Tip: <a class="link" href="/integrations" @click.prevent="goIntegrations">Connect GitLab in Integrations</a> to auto-list projects, branches, and register webhooks in 1 click.
-            </p>
-
-            <div class="form-row" :if="newTrigKind === 'gitlab_branch'">
-              <div class="typeahead">
-                <label for="tr-gl-branch">{{ glLoadingBranches ? "Branch (loading…)" : "Branch" }}</label>
-                <input
-                  id="tr-gl-branch"
-                  type="text"
-                  autocomplete="off"
-                  role="combobox"
-                  aria-autocomplete="list"
-                  :aria-expanded="glBranchOpen && (glLoadingBranches || filteredGlBranches.length > 0)"
-                  :placeholder="glLoadingBranches ? 'Loading branches…' : 'main'"
-                  :value="newTrigBranch"
-                  @focus="glBranchOpen = true"
-                  @blur="glBranchOpen = false"
-                  @input="onGlBranchInput($event.target.value)"
-                  @keydown="onGlBranchKey($event)"
-                />
-                <ul class="typeahead-list" role="listbox" :if="glBranchOpen && (glLoadingBranches || (glConnected && filteredGlBranches.length > 0))">
-                  <li class="typeahead-opt muted" :if="glLoadingBranches">Loading branches…</li>
-                  <li
-                    class="typeahead-opt"
-                    role="option"
-                    :each="(b, idx) in filteredGlBranches"
-                    :class.active="idx === glBranchIdx"
-                    @mousedown.prevent="pickGlBranch(b)"
-                  >
-                    <span class="mono">{{ b }}</span>
-                  </li>
-                </ul>
-              </div>
-            </div>
-
-            <div class="form-row" :elseif="newTrigKind === 'gitlab_oidc'">
-              <div>
-                <label for="tr-gl-sub">Allowed GitLab CI OIDC subject (sub)</label>
-                <input id="tr-gl-sub" type="text" placeholder="project_path:group/app:ref_type:tag:ref:*" :value="newTrigSub" @input="newTrigSub = $event.target.value" />
-              </div>
-            </div>
-
-            <div class="form-row" :else>
-              <div>
-                <label for="tr-gl-ref">{{ newTrigKind === "gitlab_tag" ? "Tag regex" : "Release tag regex" }}</label>
-                <input
-                  id="tr-gl-ref"
-                  type="text"
-                  class="mono"
-                  spellcheck="false"
-                  autocomplete="off"
-                  :aria-invalid="patternState.trig.status === 'err'"
-                  aria-describedby="tr-gl-ref-fb"
-                  :value="newTrigRefPattern"
-                  @input="onPatternInput('trig', $event.target.value)"
-                />
-                <div class="field-feedback" id="tr-gl-ref-fb" aria-live="polite">
-                  <span class="badge muted" :if="patternState.trig.status === 'checking'">Checking…</span>
-                  <span class="badge ok" :elseif="patternState.trig.status === 'ok'">✓ Valid pattern</span>
-                  <span class="badge queued" :elseif="patternState.trig.status === 'unknown'">{{ patternState.trig.message }}</span>
-                  <span class="badge err field-error" :else>✕ {{ patternState.trig.message }}</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="row-actions mb-1" :if="glConnected && newTrigKind !== 'gitlab_oidc'">
-              <button type="button" class="btn secondary sm" :disabled="glRegisteringHook" @click="registerGitlabHook">
-                {{ glRegisteringHook ? "Registering webhook…" : "Auto-register webhook on GitLab" }}
-              </button>
-            </div>
-          </div>
-
-          <!-- Provider: Custom / Generic -->
-          <div :elseif="newTrigProvider === 'custom'">
-            <div class="form-row">
-              <div>
-                <label for="tr-custom-kind">Event</label>
-                <select id="tr-custom-kind" class="cselect" :value="newTrigKind" @change="selectTrigKind($event.target.value)">
-                  <button type="button"><selectedcontent></selectedcontent></button>
-                  <option value="custom_webhook">Signed Generic Webhook (HMAC-SHA256)</option>
-                  <option value="oidc">Custom OIDC JWT</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="form-row" :if="newTrigKind === 'oidc'">
-              <div>
-                <label for="tr-iss">OIDC Issuer</label>
-                <input id="tr-iss" type="text" :value="newTrigIssuer" @input="newTrigIssuer = $event.target.value" />
-              </div>
-              <div>
-                <label for="tr-sub">Allowed subject (sub)</label>
-                <input id="tr-sub" type="text" :value="newTrigSub" @input="newTrigSub = $event.target.value" />
-              </div>
-            </div>
-
-            <p class="muted" :elseif="newTrigKind === 'custom_webhook'">
-              Endpoint: <code class="mono">/v1/webhooks/custom/{{ deployName || "&lt;deploy&gt;" }}/{{ defaultEnv || "production" }}</code>.
-              Manage signing secrets in <a class="link" href="/integrations" @click.prevent="goIntegrations">Integrations → Inbound Webhooks</a>.
-            </p>
-          </div>
-
-          <!-- Provider: Manual -->
-          <p class="muted" :else>
-            Allows <strong>owner</strong> and <strong>admin</strong> users to dispatch this deploy manually from the dashboard.
+          <p class="muted" :if="transforms.length === 0">
+            No transform steps configured — artifacts pass through directly (Identity).
           </p>
 
-          <button type="button" class="btn secondary sm" @click="addTrigger">+ Add trigger</button>
+          <p class="stage-add-label" id="tf-add-label">Add a transform</p>
+          <div class="provider-cards stage-add-cards" role="group" aria-labelledby="tf-add-label">
+            <button type="button" class="provider-card" @click="openTransformCard('extract_tar')">
+              <span class="provider-card-icon tone-tar" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"/></svg></span>
+              <span class="provider-card-text">
+                <span class="provider-card-name">Extract tar</span>
+                <span class="provider-card-desc">.tar / .tar.gz / .tgz</span>
+              </span>
+            </button>
+            <button type="button" class="provider-card" @click="openTransformCard('extract_zip')">
+              <span class="provider-card-icon tone-zip" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"/></svg></span>
+              <span class="provider-card-text">
+                <span class="provider-card-name">Extract zip</span>
+                <span class="provider-card-desc">.zip archive</span>
+              </span>
+            </button>
+            <button type="button" class="provider-card" @click="openTransformCard('subdir')">
+              <span class="provider-card-icon tone-folder" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></span>
+              <span class="provider-card-text">
+                <span class="provider-card-name">Subdirectory</span>
+                <span class="provider-card-desc">Keep one, e.g. dist/</span>
+              </span>
+            </button>
+            <button type="button" class="provider-card" @click="openTransformCard('strip_prefix')">
+              <span class="provider-card-icon tone-strip" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/></svg></span>
+              <span class="provider-card-text">
+                <span class="provider-card-name">Strip prefix</span>
+                <span class="provider-card-desc">Drop a leading path</span>
+              </span>
+            </button>
+            <button type="button" class="provider-card" @click="openTransformCard('rename')">
+              <span class="provider-card-icon tone-rename" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg></span>
+              <span class="provider-card-text">
+                <span class="provider-card-name">Rename</span>
+                <span class="provider-card-desc">Move a file in the bundle</span>
+              </span>
+            </button>
+            <button type="button" class="provider-card" @click="openTransformCard('js')">
+              <span class="provider-card-icon tone-js" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg></span>
+              <span class="provider-card-text">
+                <span class="provider-card-name">JavaScript</span>
+                <span class="provider-card-desc">Sandboxed, no fs/net</span>
+              </span>
+            </button>
+          </div>
+
+        </div>
+
+        <!-- TAB 4: TARGETS (deliveries: environment → target) -->
+        <div :else>
+          <div class="stage-item-list" :if="deliveries.length > 0">
+            <div class="stage-item" :each="(d, idx) in deliveries">
+              <div class="stage-item-meta">
+                <div class="stage-item-title">{{ d.environment }} → {{ d.target }}</div>
+                <div class="stage-item-sub">{{ targetKindLabel(d) }}</div>
+                <p class="shared-target-note" :if="otherUsers(d.target, editingExisting ? deployName : '').length > 0">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/></svg>
+                  Also used by {{ otherUsers(d.target, editingExisting ? deployName : "").join(", ") }}: changes to it affect that deploy too.
+                </p>
+              </div>
+              <div class="row-actions">
+                <button type="button" class="btn secondary sm" :if="isOwner && canEditDelivery(d)" @click="editDelivery(idx)">Edit</button>
+                <button type="button" class="btn danger sm" @click="removeDelivery(idx)">Remove</button>
+              </div>
+            </div>
+          </div>
+          <p class="muted" :if="deliveries.length === 0">No targets yet. Add one, with the environment it deploys.</p>
+
+          <p class="stage-add-label" id="tgt-add-label">Add a target</p>
+          <div class="provider-cards stage-add-cards" role="group" aria-labelledby="tgt-add-label">
+            <button type="button" class="provider-card" :if="freeTargets().length > 0" @click="openTargetCard('')">
+              <span class="provider-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg></span>
+              <span class="provider-card-text">
+                <span class="provider-card-name">Existing target</span>
+                <span class="provider-card-desc">{{ freeTargets().length }} not in use</span>
+              </span>
+            </button>
+            <button type="button" class="provider-card" :each="tt in (isOwner ? TYPE_LIST : [])" @click="openTargetCard(tt.id)">
+              <EntityIcon :kind="tt.id" />
+              <span class="provider-card-text">
+                <span class="provider-card-name">{{ tt.name }}</span>
+                <span class="provider-card-desc">New target</span>
+              </span>
+            </button>
+          </div>
+          <p class="muted" :if="freeTargets().length === 0 && !isOwner">
+            No free targets. An owner can create one here.
+          </p>
+
         </div>
       </div>
 
-      <!-- TAB 2: FETCHES -->
-      <div :elseif="activeTab === 'fetches'">
-        <div class="stage-item-list" :if="fetches.length > 0">
-          <div class="stage-item" :each="(f, idx) in fetches">
-            <div class="stage-item-meta">
-              <div class="stage-item-title">{{ fetchTitle(f) }}</div>
-              <div class="stage-item-sub">{{ fetchDetail(f) }}</div>
-            </div>
-            <button type="button" class="btn danger sm" @click="removeFetch(idx)">Remove</button>
-          </div>
+      <div class="pending-bar" role="alert" :if="pendingAction" :inert="addOpen">
+        <p>
+          <strong>This {{ pendingNoun }} hasn't been added yet.</strong>
+          Add it to the deploy, or discard what you typed?
+        </p>
+        <div class="row-actions">
+          <button type="button" class="btn sm" @click="addPendingAndContinue">Add {{ pendingNoun }}</button>
+          <button type="button" class="btn sm danger" @click="discardPendingAndContinue">Discard</button>
+          <button type="button" class="btn sm ghost" @click="keepEditing">Keep editing</button>
         </div>
-        <p class="muted" :if="fetches.length === 0">No fetch sources configured yet.</p>
+      </div>
 
-        <div class="stage-add-box" :class.has-draft="dirty.fetches" @input="markDirty('fetches')" @change="markDirty('fetches')">
-          <div class="stage-box-head">
-            <div class="stage-box-title">
-              <span class="stage-box-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                  <polyline points="7 10 12 15 17 10"/>
-                  <line x1="12" y1="15" x2="12" y2="3"/>
-                </svg>
-              </span>
-              <div>
-                <h3>Artifact fetch source</h3>
-                <div class="stage-box-sub">Variables available from Stage 1: <code class="mono">{{ triggerVarsHint }}</code></div>
-              </div>
-            </div>
-            <div class="stage-pills">
-              <span class="badge ok" :if="fetches.length > 0">✓ {{ fetches.length }} added</span>
-              <span class="badge queued" :if="dirty.fetches">Not added yet</span>
+      <div class="modal-foot" :inert="addOpen">
+        <div class="row-actions">
+          <button type="button" class="btn ghost" :if="activeTab === 'triggers'" :disabled="busy" @click="closeModal">Cancel</button>
+          <button type="button" class="btn ghost" :else :disabled="busy" @click="requestAction('back')">← Back</button>
+        </div>
+        <div class="row-actions">
+          <button type="button" class="btn secondary" :disabled="busy" :if="activeTab !== 'deliveries'" @click="requestAction('save')">
+            {{ busy ? "Saving…" : (editingExisting ? "Save" : "Save now") }}
+          </button>
+          <button type="button" class="btn" :if="activeTab !== 'deliveries'" :disabled="busy" @click="requestAction('next')">
+            Continue →
+          </button>
+          <button type="button" class="btn" :else :disabled="busy" @click="requestAction('save')">
+            {{ busy ? "Saving…" : (editingExisting ? "Save deploy" : "Create deploy") }}
+          </button>
+        </div>
+      </div>
+
+    <!-- Sub-modal: a stage's add form, inside the deploy dialog. Its overlay covers
+         the body and the footer; the stepper above it still switches steps. -->
+    <div :class="`sub-modal-layer${addClosing ? ' closing' : ''}`" :if="addOpen" @click="onAddBackdrop">
+      <section class="sub-modal" role="dialog" aria-modal="true" aria-labelledby="stage-add-title" tabindex="-1" :if="activeTab === 'triggers'">
+        <div class="modal-head">
+          <div class="modal-head-title">
+          <button type="button" class="icon-btn sub-modal-back" aria-label="Back" @click="cancelAdd"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"/></svg></button>
+            <span :class="`modal-head-icon trig-${newTrigProvider}`" aria-hidden="true">
+              <svg :if="newTrigProvider === 'github'" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+              <svg :elseif="newTrigProvider === 'gitlab'" viewBox="0 0 24 24" fill="none"><path d="M22.65 14.39 12 22.13 1.35 14.39a.84.84 0 0 1-.3-.94l1.22-3.78 2.44-7.51a.42.42 0 0 1 .82 0l2.44 7.51h8.06l2.44-7.51a.42.42 0 0 1 .82 0l2.44 7.51 1.22 3.78a.84.84 0 0 1-.3.94z" fill="#fc6d26"/><path d="M12 22.13 16.03 9.67H7.97L12 22.13z" fill="#e24329"/><path d="M12 22.13 7.97 9.67H2.27L12 22.13z" fill="#fc6d26"/><path d="M2.27 9.67 1.05 13.45a.84.84 0 0 0 .3.94L12 22.13 2.27 9.67z" fill="#fca326"/><path d="M12 22.13 16.03 9.67h5.7L12 22.13z" fill="#fc6d26"/><path d="m21.73 9.67 1.22 3.78a.84.84 0 0 1-.3.94L12 22.13l9.73-12.46z" fill="#fca326"/></svg>
+              <svg :elseif="newTrigProvider === 'custom'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path class="hook-grey" d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/><path class="hook-pink" d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/><path class="hook-grey" d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/></svg>
+              <svg :else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 4 7.07 17 2.51-7.39L21 11.07z"/><path d="m13.58 13.61 4.42 4.39"/></svg>
+            </span>
+            <div>
+              <h2 id="stage-add-title">{{ TRIGGER_PROVIDERS[newTrigProvider].title }}</h2>
+              <div class="modal-head-sub">{{ TRIGGER_PROVIDERS[newTrigProvider].desc }}</div>
             </div>
           </div>
+          <button type="button" class="icon-btn sub-modal-close" aria-label="Close" @click="cancelAdd"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        </div>
+        <div class="modal-body" @input="markDirty('triggers')" @change="markDirty('triggers')">
 
+
+        <!-- Provider: GitHub -->
+        <div :if="newTrigProvider === 'github'">
           <div class="form-row">
             <div>
-              <label for="ft-src">Source</label>
-              <select id="ft-src" class="cselect" :value="newFetchSource" @change="newFetchSource = $event.target.value">
+              <label for="tr-gh-kind">Event</label>
+              <select id="tr-gh-kind" class="cselect" :value="newTrigKind" @change="selectTrigKind($event.target.value)">
                 <button type="button"><selectedcontent></selectedcontent></button>
-                <option value="oci">OCI Registry (digest + cosign)</option>
-                <option value="github_release">GitHub Release asset (SHA-256)</option>
-                <option value="https">HTTPS Archive (checksum)</option>
+                <option value="github_release"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7Z"/><path d="m3 7 9 5 9-5M12 12v10"/></svg>Release published (Webhook)</option>
+                <option value="github_tag"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2H2v10l9.3 9.3a1 1 0 0 0 1.4 0l7.3-7.3a1 1 0 0 0 0-1.4Z"/><circle cx="7" cy="7" r="1.5"/></svg>Tag push — refs/tags/* (Webhook)</option>
+                <option value="github_branch"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 3v12M18 9a9 9 0 0 1-9 9"/></svg>Branch push — refs/heads/* (Webhook)</option>
+                <option value="github_deployment"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 13v8M8 17l4-4 4 4"/><path d="M20 16.6A5 5 0 0 0 18 7h-1.3A8 8 0 1 0 4 15.3"/></svg>GitHub Deployment / Environment (Webhook)</option>
+                <option value="github_oidc"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg>GitHub Actions (OIDC JWT)</option>
               </select>
             </div>
-            <div>
-              <label for="ft-ref">Image / Repo / URL</label>
-              <input id="ft-ref" type="text" placeholder="ghcr.io/org/app" required :value="newFetchRef" @input="newFetchRef = $event.target.value" />
+
+            <div class="typeahead">
+              <label for="tr-repo">
+                {{ ghLoadingRepos ? "Repository (loading…)" : (ghConnected && ghRepos.length > 0 ? "Repository (connected via GitHub App)" : "GitHub repo (owner/repo)") }}
+              </label>
+              <input
+                id="tr-repo"
+                type="text"
+                autocomplete="off"
+                role="combobox"
+                aria-autocomplete="list"
+                :aria-expanded="ghRepoOpen && (ghLoadingRepos || filteredGhRepos.length > 0)"
+                :placeholder="ghLoadingRepos ? 'Loading repositories…' : 'Search or type owner/repo…'"
+                :value="newTrigRepo"
+                @focus="ghRepoOpen = true"
+                @blur="ghRepoOpen = false"
+                @input="onGhRepoInput($event.target.value)"
+                @keydown="onGhRepoKey($event)"
+              />
+              <ul class="typeahead-list" role="listbox" :if="ghRepoOpen && (ghLoadingRepos || (ghConnected && filteredGhRepos.length > 0))">
+                <li class="typeahead-opt muted" :if="ghLoadingRepos">Loading repositories…</li>
+                <li
+                  class="typeahead-opt"
+                  role="option"
+                  :each="(r, idx) in filteredGhRepos"
+                  :class.active="idx === ghRepoIdx"
+                  @mousedown.prevent="pickGhRepo(r.full_name)"
+                >
+                  <span class="mono">{{ r.full_name }}</span>
+                  <span class="badge" :if="r.private">private</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          <p class="muted" :if="!ghConnected && !ghLoadingRepos">
+            Tip: <a class="link" href="/integrations/" @click.prevent="goIntegrations">Connect GitHub App in 1 click</a> to auto-list repositories, branches, and register webhooks automatically.
+          </p>
+
+          <div class="form-row" :if="newTrigKind === 'github_branch'">
+            <div class="typeahead">
+              <label for="tr-gh-branch">{{ ghLoadingBranches ? "Branch (loading…)" : "Branch" }}</label>
+              <input
+                id="tr-gh-branch"
+                type="text"
+                autocomplete="off"
+                role="combobox"
+                aria-autocomplete="list"
+                :aria-expanded="ghBranchOpen && (ghLoadingBranches || filteredGhBranches.length > 0)"
+                :placeholder="ghLoadingBranches ? 'Loading branches…' : 'main'"
+                :value="newTrigBranch"
+                @focus="ghBranchOpen = true"
+                @blur="ghBranchOpen = false"
+                @input="onGhBranchInput($event.target.value)"
+                @keydown="onGhBranchKey($event)"
+              />
+              <ul class="typeahead-list" role="listbox" :if="ghBranchOpen && (ghLoadingBranches || (ghConnected && filteredGhBranches.length > 0))">
+                <li class="typeahead-opt muted" :if="ghLoadingBranches">Loading branches…</li>
+                <li
+                  class="typeahead-opt"
+                  role="option"
+                  :each="(b, idx) in filteredGhBranches"
+                  :class.active="idx === ghBranchIdx"
+                  @mousedown.prevent="pickGhBranch(b)"
+                >
+                  <span class="mono">{{ b }}</span>
+                </li>
+              </ul>
             </div>
             <div>
-              <label for="ft-pat">Version pattern (regex)</label>
+              <label for="tr-gh-creators-b">Allowed authors (optional, comma-separated)</label>
+              <input id="tr-gh-creators-b" type="text" placeholder="octocat, release-bot" :value="newTrigCreators" @input="newTrigCreators = $event.target.value" />
+            </div>
+          </div>
+
+          <div class="form-row" :elseif="newTrigKind === 'github_oidc'">
+            <div>
+              <label for="tr-gh-sub">Allowed OIDC subject (sub)</label>
+              <input id="tr-gh-sub" type="text" :value="newTrigSub" @input="newTrigSub = $event.target.value" />
+            </div>
+          </div>
+
+          <div class="oidc-snippet" :if="newTrigKind === 'github_oidc'">
+            <p class="oidc-warn" role="alert" :if="subPatternProblem()">{{ subPatternProblem() }}</p>
+            <p class="oidc-warn" role="alert" :if="ghIssuerMissing()">
+              The server's config file declares no <code>github</code> issuer, so these deploys
+              will be refused. Add it under <code>issuers:</code> with
+              <code>url: https://token.actions.githubusercontent.com</code>.
+            </p>
+            <div class="oidc-snippet-head">
+              <span class="oidc-snippet-title">GitHub Actions workflow</span>
+              <button type="button" class="btn secondary sm" @click="copyGhWorkflow">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                Copy
+              </button>
+            </div>
+            <p class="muted oidc-snippet-help">
+              Save it as <code>.github/workflows/deploy.yml</code>. The job asks GitHub for a
+              short-lived token for this server; no secret is stored in the repository.
+            </p>
+            <pre class="code-block yaml" tabindex="0" aria-label="GitHub Actions workflow"><code><span class="code-line" :each="line in ghWorkflowLines()"><span :each="tok in line" :class="tok.c">{{ tok.t }}</span></span></code></pre>
+          </div>
+
+          <div class="form-row" :else>
+            <div>
+              <label for="tr-ref">{{ newTrigKind === "github_tag" ? "Tag regex" : "Ref / tag regex" }}</label>
               <input
-                id="ft-pat"
+                id="tr-ref"
                 type="text"
                 class="mono"
                 spellcheck="false"
                 autocomplete="off"
-                :aria-invalid="patternState.fetch.status === 'err'"
-                aria-describedby="ft-pat-fb"
-                :value="newFetchPattern"
-                @input="onPatternInput('fetch', $event.target.value)"
+                :aria-invalid="patternState.trig.status === 'err'"
+                aria-describedby="tr-ref-fb"
+                :value="newTrigRefPattern"
+                @input="onPatternInput('trig', $event.target.value)"
               />
-              <div class="field-feedback" id="ft-pat-fb" aria-live="polite">
-                <span class="badge muted" :if="patternState.fetch.status === 'checking'">Checking…</span>
-                <span class="badge ok" :elseif="patternState.fetch.status === 'ok'">✓ Valid pattern</span>
-                <span class="badge queued" :elseif="patternState.fetch.status === 'unknown'">{{ patternState.fetch.message }}</span>
-                <span class="badge err field-error" :else>✕ {{ patternState.fetch.message }}</span>
+              <div class="field-feedback" id="tr-ref-fb" aria-live="polite">
+                <span class="badge muted" :if="patternState.trig.status === 'checking'">Checking…</span>
+                <span class="badge ok" :elseif="patternState.trig.status === 'ok'">✓ Valid pattern</span>
+                <span class="badge queued" :elseif="patternState.trig.status === 'unknown'">{{ patternState.trig.message }}</span>
+                <span class="badge err field-error" :else>✕ {{ patternState.trig.message }}</span>
               </div>
             </div>
-          </div>
-
-          <div class="form-row" :if="newFetchSource === 'oci'">
             <div>
-              <label for="ft-cid">Cosign signer identity</label>
-              <input id="ft-cid" type="text" placeholder="https://github.com/org/app/.github/workflows/build.yml@refs/heads/main" :value="newFetchCosignId" @input="newFetchCosignId = $event.target.value" />
-            </div>
-            <div>
-              <label for="ft-ciss">Cosign OIDC issuer</label>
-              <input id="ft-ciss" type="text" :value="newFetchCosignIssuer" @input="newFetchCosignIssuer = $event.target.value" />
-            </div>
-          </div>
-
-          <button type="button" class="btn secondary sm" @click="addFetch">+ Add fetch</button>
-        </div>
-      </div>
-
-      <!-- TAB 3: TRANSFORMS -->
-      <div :elseif="activeTab === 'transforms'">
-        <div class="stage-item-list" :if="transforms.length > 0">
-          <div class="stage-item" :each="(tr, idx) in transforms">
-            <div class="stage-item-meta">
-              <div class="stage-item-title">#{{ idx + 1 }} · {{ tr.type }}</div>
-              <div class="stage-item-sub">{{ transformDetail(tr) }}</div>
-            </div>
-            <div class="row-actions">
-              <button type="button" class="btn secondary sm" :if="idx > 0" @click="moveTransformUp(idx)">↑</button>
-              <button type="button" class="btn danger sm" @click="removeTransform(idx)">Remove</button>
+              <label for="tr-creators">Allowed creators (optional, comma-separated)</label>
+              <input id="tr-creators" type="text" placeholder="octocat, release-bot" :value="newTrigCreators" @input="newTrigCreators = $event.target.value" />
             </div>
           </div>
         </div>
-        <p class="muted" :if="transforms.length === 0">
-          No transform steps configured — artifacts pass through directly (Identity).
-        </p>
 
-        <div class="stage-add-box" :class.has-draft="dirty.transforms" @input="markDirty('transforms')" @change="markDirty('transforms')">
-          <div class="stage-box-head">
-            <div class="stage-box-title">
-              <span class="stage-box-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="16 3 21 3 21 8"/>
-                  <line x1="4" y1="20" x2="21" y2="3"/>
-                  <polyline points="21 16 21 21 16 21"/>
-                  <line x1="15" y1="15" x2="21" y2="21"/>
-                  <line x1="4" y1="4" x2="9" y2="9"/>
-                </svg>
-              </span>
-              <div>
-                <h3>Transform step (sandboxed, no shell)</h3>
-                <div class="stage-box-sub">Path arguments support Stage 1 variables (<code class="mono">{{ triggerVarsHint }}</code>)</div>
-              </div>
-            </div>
-            <div class="stage-pills">
-              <span class="badge ok" :if="transforms.length > 0">✓ {{ transforms.length }} added</span>
-              <span class="badge queued" :if="dirty.transforms">Not added yet</span>
-            </div>
-          </div>
-
+        <!-- Provider: GitLab -->
+        <div :elseif="newTrigProvider === 'gitlab'">
           <div class="form-row">
             <div>
-              <label for="tf-type">Operation</label>
-              <select id="tf-type" class="cselect" :value="newTransformType" @change="newTransformType = $event.target.value">
+              <label for="tr-gl-kind">Event</label>
+              <select id="tr-gl-kind" class="cselect" :value="newTrigKind" @change="selectTrigKind($event.target.value)">
                 <button type="button"><selectedcontent></selectedcontent></button>
-                <option value="extract_tar">extract_tar (.tar / .tar.gz / .tgz, anti zip-slip &amp; gzip-bomb)</option>
-                <option value="extract_zip">extract_zip (.zip archive, anti zip-slip &amp; zip-bomb)</option>
-                <option value="subdir">subdir (select subdirectory, e.g. dist/)</option>
-                <option value="strip_prefix">strip_prefix (strip leading path prefix)</option>
-                <option value="rename">rename (move/rename file inside bundle)</option>
-                <option value="js">js (sandboxed QuickJS / LLRT engine — no fs/net/shell)</option>
+                <option value="gitlab_release"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7Z"/><path d="m3 7 9 5 9-5M12 12v10"/></svg>Release created (Webhook)</option>
+                <option value="gitlab_tag"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2H2v10l9.3 9.3a1 1 0 0 0 1.4 0l7.3-7.3a1 1 0 0 0 0-1.4Z"/><circle cx="7" cy="7" r="1.5"/></svg>Tag push — refs/tags/* (Webhook)</option>
+                <option value="gitlab_branch"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 3v12M18 9a9 9 0 0 1-9 9"/></svg>Branch push — refs/heads/* (Webhook)</option>
+                <option value="gitlab_oidc"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg>GitLab CI (OIDC JWT)</option>
               </select>
             </div>
 
-            <div :if="newTransformType === 'extract_tar' || newTransformType === 'extract_zip'">
-              <label for="tf-strip">Strip leading components</label>
-              <input id="tf-strip" type="number" min="0" max="8" :value="newTransformStrip" @input="newTransformStrip = $event.target.value" />
+            <div class="typeahead">
+              <label for="tr-gl-proj">
+                {{ glLoadingProjects ? "GitLab project (loading…)" : (glConnected && glProjects.length > 0 ? "GitLab project (connected)" : "GitLab project (group/repo)") }}
+              </label>
+              <input
+                id="tr-gl-proj"
+                type="text"
+                autocomplete="off"
+                role="combobox"
+                aria-autocomplete="list"
+                :aria-expanded="glProjOpen && (glLoadingProjects || filteredGlProjects.length > 0)"
+                :placeholder="glLoadingProjects ? 'Loading GitLab projects…' : 'Search or type group/app…'"
+                :value="newTrigGitlabProject"
+                @focus="glProjOpen = true"
+                @blur="glProjOpen = false"
+                @input="onGlProjInput($event.target.value)"
+                @keydown="onGlProjKey($event)"
+              />
+              <ul class="typeahead-list" role="listbox" :if="glProjOpen && (glLoadingProjects || (glConnected && filteredGlProjects.length > 0))">
+                <li class="typeahead-opt muted" :if="glLoadingProjects">Loading GitLab projects…</li>
+                <li
+                  class="typeahead-opt"
+                  role="option"
+                  :each="(p, idx) in filteredGlProjects"
+                  :class.active="idx === glProjIdx"
+                  @mousedown.prevent="pickGlProj(p.path_with_namespace)"
+                >
+                  <span class="mono">{{ p.path_with_namespace }}</span>
+                  <span class="badge">{{ p.visibility }}</span>
+                </li>
+              </ul>
             </div>
+          </div>
 
-            <div :if="newTransformType === 'subdir' || newTransformType === 'strip_prefix' || newTransformType === 'rename'">
-              <label for="tf-path">{{ newTransformType === "rename" ? "From path" : "Path / Prefix" }}</label>
-              <input id="tf-path" type="text" placeholder="dist" :value="newTransformPath" @input="newTransformPath = $event.target.value" />
-            </div>
+          <p class="muted" :if="!glConnected && !glLoadingProjects">
+            Tip: <a class="link" href="/integrations/" @click.prevent="goIntegrations">Connect GitLab in Integrations</a> to auto-list projects, branches, and register webhooks in 1 click.
+          </p>
 
-            <div :if="newTransformType === 'rename'">
-              <label for="tf-to">To path</label>
-              <input id="tf-to" type="text" placeholder="index.html" :value="newTransformTo" @input="newTransformTo = $event.target.value" />
+          <div class="form-row" :if="newTrigKind === 'gitlab_branch'">
+            <div class="typeahead">
+              <label for="tr-gl-branch">{{ glLoadingBranches ? "Branch (loading…)" : "Branch" }}</label>
+              <input
+                id="tr-gl-branch"
+                type="text"
+                autocomplete="off"
+                role="combobox"
+                aria-autocomplete="list"
+                :aria-expanded="glBranchOpen && (glLoadingBranches || filteredGlBranches.length > 0)"
+                :placeholder="glLoadingBranches ? 'Loading branches…' : 'main'"
+                :value="newTrigBranch"
+                @focus="glBranchOpen = true"
+                @blur="glBranchOpen = false"
+                @input="onGlBranchInput($event.target.value)"
+                @keydown="onGlBranchKey($event)"
+              />
+              <ul class="typeahead-list" role="listbox" :if="glBranchOpen && (glLoadingBranches || (glConnected && filteredGlBranches.length > 0))">
+                <li class="typeahead-opt muted" :if="glLoadingBranches">Loading branches…</li>
+                <li
+                  class="typeahead-opt"
+                  role="option"
+                  :each="(b, idx) in filteredGlBranches"
+                  :class.active="idx === glBranchIdx"
+                  @mousedown.prevent="pickGlBranch(b)"
+                >
+                  <span class="mono">{{ b }}</span>
+                </li>
+              </ul>
             </div>
+          </div>
 
-            <div :if="newTransformType === 'js'">
-              <label for="tf-timeout">CPU timeout (ms, max 10000)</label>
-              <input id="tf-timeout" type="number" min="10" max="10000" :value="newTransformTimeoutMs" @input="newTransformTimeoutMs = $event.target.value" />
+          <div class="form-row" :elseif="newTrigKind === 'gitlab_oidc'">
+            <div>
+              <label for="tr-gl-sub">Allowed GitLab CI OIDC subject (sub)</label>
+              <input id="tr-gl-sub" type="text" placeholder="project_path:group/app:ref_type:tag:ref:v*" :value="newTrigSub" @input="newTrigSub = $event.target.value" />
             </div>
+          </div>
+
+          <div class="oidc-snippet" :if="newTrigKind === 'gitlab_oidc'">
+            <p class="oidc-warn" role="alert" :if="glIssuerMissing()">
+              The server's config file declares no <code>gitlab</code> issuer, so these deploys
+              will be refused. Add it under <code>issuers:</code> with
+              <code>url: https://gitlab.com</code> (or your GitLab's URL).
+            </p>
+            <p class="oidc-warn" role="alert" :if="subPatternProblem()">{{ subPatternProblem() }}</p>
+            <div class="oidc-snippet-head">
+              <span class="oidc-snippet-title">GitLab CI job</span>
+              <button type="button" class="btn secondary sm" @click="copyGlCi">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                Copy
+              </button>
+            </div>
+            <p class="muted oidc-snippet-help">
+              Add it to <code>.gitlab-ci.yml</code>. GitLab gives the job a short-lived token
+              for this server; no CI/CD variable or secret is needed.
+            </p>
+            <pre class="code-block yaml" tabindex="0" aria-label="GitLab CI job"><code><span class="code-line" :each="line in glCiLines()"><span :each="tok in line" :class="tok.c">{{ tok.t }}</span></span></code></pre>
+          </div>
+
+          <div class="form-row" :else>
+            <div>
+              <label for="tr-gl-ref">{{ newTrigKind === "gitlab_tag" ? "Tag regex" : "Release tag regex" }}</label>
+              <input
+                id="tr-gl-ref"
+                type="text"
+                class="mono"
+                spellcheck="false"
+                autocomplete="off"
+                :aria-invalid="patternState.trig.status === 'err'"
+                aria-describedby="tr-gl-ref-fb"
+                :value="newTrigRefPattern"
+                @input="onPatternInput('trig', $event.target.value)"
+              />
+              <div class="field-feedback" id="tr-gl-ref-fb" aria-live="polite">
+                <span class="badge muted" :if="patternState.trig.status === 'checking'">Checking…</span>
+                <span class="badge ok" :elseif="patternState.trig.status === 'ok'">✓ Valid pattern</span>
+                <span class="badge queued" :elseif="patternState.trig.status === 'unknown'">{{ patternState.trig.message }}</span>
+                <span class="badge err field-error" :else>✕ {{ patternState.trig.message }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="row-actions mb-1" :if="glConnected && newTrigKind !== 'gitlab_oidc'">
+            <button type="button" class="btn secondary sm" :disabled="glRegisteringHook" @click="registerGitlabHook">
+              {{ glRegisteringHook ? "Registering webhook…" : "Auto-register webhook on GitLab" }}
+            </button>
+          </div>
+        </div>
+
+        <!-- Provider: Custom / Generic -->
+        <div :elseif="newTrigProvider === 'custom'">
+          <div class="form-row">
+            <div>
+              <label for="tr-custom-kind">Event</label>
+              <select id="tr-custom-kind" class="cselect" :value="newTrigKind" @change="selectTrigKind($event.target.value)">
+                <button type="button"><selectedcontent></selectedcontent></button>
+                <option value="custom_webhook"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>Signed Generic Webhook (HMAC-SHA256)</option>
+                <option value="oidc"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg>Custom OIDC JWT</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-row" :if="newTrigKind === 'oidc'">
+            <div>
+              <label for="tr-iss">OIDC Issuer</label>
+              <input id="tr-iss" type="text" :value="newTrigIssuer" @input="newTrigIssuer = $event.target.value" />
+            </div>
+            <div>
+              <label for="tr-sub">Allowed subject (sub)</label>
+              <input id="tr-sub" type="text" :value="newTrigSub" @input="newTrigSub = $event.target.value" />
+            </div>
+          </div>
+
+          <p class="muted" :elseif="newTrigKind === 'custom_webhook'">
+            Endpoint: <code class="mono">/v1/webhooks/custom/{{ effectiveSlug() }}/{{ primaryEnv() }}</code>.
+            Manage signing secrets in <a class="link" href="/integrations/" @click.prevent="goIntegrations">Integrations → Inbound Webhooks</a>.
+          </p>
+        </div>
+
+        <!-- Provider: Manual -->
+        <div :else>
+          <label for="tr-manual-role">Who can dispatch</label>
+          <select id="tr-manual-role" class="cselect" :value="newTrigMinRole" @change="newTrigMinRole = $event.target.value">
+            <button type="button"><selectedcontent></selectedcontent></button>
+            <option value="member"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>Anyone</option>
+            <option value="admin"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>Admins and owners</option>
+            <option value="owner"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 4 3 12h14l3-12-6 7-4-7-4 7-6-7zM5 20h14"/></svg>Owners only</option>
+          </select>
+          <p class="field-hint">{{ DISPATCH_ROLES[newTrigMinRole].hint }} Without a manual trigger, nobody can dispatch this deploy by hand.</p>
+        </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn ghost" @click="cancelAdd">Cancel</button>
+          <button type="button" class="btn" @click="submitAdd">Add trigger</button>
+        </div>
+      </section>
+      <section class="sub-modal" role="dialog" aria-modal="true" aria-labelledby="stage-add-title" tabindex="-1" :if="activeTab === 'fetches'">
+        <div class="modal-head">
+          <div class="modal-head-title">
+          <button type="button" class="icon-btn sub-modal-back" aria-label="Back" @click="cancelAdd"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"/></svg></button>
+            <span class="modal-head-icon" aria-hidden="true" :if="newFetchSource === 'oci'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg></span>
+<span class="modal-head-icon" aria-hidden="true" :elseif="newFetchSource === 'github_release'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-2.12c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg></span>
+<span class="modal-head-icon" aria-hidden="true" :elseif="newFetchSource === 'https'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 4 10 15 15 0 0 1-4 10 15 15 0 0 1-4-10 15 15 0 0 1 4-10Z"/></svg></span>
+            <div>
+              <h2 id="stage-add-title">Fetch · {{ FETCH_SOURCES[newFetchSource] }}</h2>
+              <div class="modal-head-sub">Type <code class="mono">{{ "{{" }}</code> for Stage 1 variables: <code class="mono">{{ triggerVarsHint }}</code></div>
+            </div>
+          </div>
+          <button type="button" class="icon-btn sub-modal-close" aria-label="Close" @click="cancelAdd"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        </div>
+        <div class="modal-body" @input="markDirty('fetches')" @change="markDirty('fetches')">
+
+
+        <div class="form-row">
+          <div class="typeahead">
+            <label for="ft-ref">Image / Repo / URL</label>
+            <input id="ft-ref" type="text" placeholder="ghcr.io/org/app" required autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="ft-ref-vars" :aria-expanded="varField === 'ft-ref' ? 'true' : 'false'" @keydown="onVarKey" @blur="onVarBlur" @click="refreshVars($event.target)" :value="newFetchRef" @input="onVarInput" />
+            <ul class="typeahead-list" id="ft-ref-vars" role="listbox" :if="varField === 'ft-ref'">
+              <li
+                class="typeahead-opt"
+                role="option"
+                :each="(v, idx) in varItems"
+                :class.active="idx === varIdx"
+                :aria-selected="idx === varIdx ? 'true' : 'false'"
+                @mousedown.prevent="pickVar('ft-ref', v.name)"
+              >
+                <span class="mono">{{ v.token }}</span>
+                <span class="muted">{{ v.desc }}</span>
+              </li>
+            </ul>
+          </div>
+          <div>
+            <label for="ft-pat">Version pattern (regex)</label>
+            <input
+              id="ft-pat"
+              type="text"
+              class="mono"
+              spellcheck="false"
+              autocomplete="off"
+              :aria-invalid="patternState.fetch.status === 'err'"
+              aria-describedby="ft-pat-fb"
+              :value="newFetchPattern"
+              @input="onPatternInput('fetch', $event.target.value)"
+            />
+            <div class="field-feedback" id="ft-pat-fb" aria-live="polite">
+              <span class="badge muted" :if="patternState.fetch.status === 'checking'">Checking…</span>
+              <span class="badge ok" :elseif="patternState.fetch.status === 'ok'">✓ Valid pattern</span>
+              <span class="badge queued" :elseif="patternState.fetch.status === 'unknown'">{{ patternState.fetch.message }}</span>
+              <span class="badge err field-error" :else>✕ {{ patternState.fetch.message }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-row" :if="newFetchSource === 'https'">
+          <div>
+            <label for="ft-auth">Access token</label>
+            <select id="ft-auth" class="cselect" :value="newFetchAuthSecret" @change="newFetchAuthSecret = $event.target.value">
+              <button type="button"><selectedcontent></selectedcontent></button>
+              <option value="">None (public URL)</option>
+              <option :each="s in secrets" :value="s.name">{{ s.name }}</option>
+            </select>
+            <p class="field-hint">Sent as <code>Authorization: Bearer …</code> to this URL's host only, never to a host it redirects to. Secrets are added in Keys.</p>
+          </div>
+        </div>
+
+        <div class="form-row" :if="newFetchSource === 'github_release'">
+          <div>
+            <label for="ft-wait">Wait for the asset (minutes, optional)</label>
+            <input id="ft-wait" type="number" min="0" max="30" step="1" placeholder="0" :value="newFetchAssetWait" @input="newFetchAssetWait = $event.target.value" />
+            <p class="field-hint">A release can be published before CI uploads its files. While the asset returns 404, the fetch retries for up to this long (max 30).</p>
+          </div>
+        </div>
+
+        <div class="form-row" :if="newFetchSource === 'oci'">
+          <div>
+            <label for="ft-cid">Cosign signer identity</label>
+            <input id="ft-cid" type="text" placeholder="https://github.com/org/app/.github/workflows/build.yml@refs/heads/main" :value="newFetchCosignId" @input="newFetchCosignId = $event.target.value" />
+          </div>
+          <div>
+            <label for="ft-ciss">Cosign OIDC issuer</label>
+            <input id="ft-ciss" type="text" :value="newFetchCosignIssuer" @input="newFetchCosignIssuer = $event.target.value" />
+          </div>
+        </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn ghost" @click="cancelAdd">Cancel</button>
+          <button type="button" class="btn" @click="submitAdd">Add fetch</button>
+        </div>
+      </section>
+      <section class="sub-modal" role="dialog" aria-modal="true" aria-labelledby="stage-add-title" tabindex="-1" :if="activeTab === 'transforms'">
+        <div class="modal-head">
+          <div class="modal-head-title">
+          <button type="button" class="icon-btn sub-modal-back" aria-label="Back" @click="cancelAdd"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"/></svg></button>
+            <span class="modal-head-icon" aria-hidden="true" :if="newTransformType === 'extract_tar'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"/></svg></span>
+<span class="modal-head-icon" aria-hidden="true" :elseif="newTransformType === 'extract_zip'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"/></svg></span>
+<span class="modal-head-icon" aria-hidden="true" :elseif="newTransformType === 'subdir'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></span>
+<span class="modal-head-icon" aria-hidden="true" :elseif="newTransformType === 'strip_prefix'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/></svg></span>
+<span class="modal-head-icon" aria-hidden="true" :elseif="newTransformType === 'rename'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg></span>
+<span class="modal-head-icon" aria-hidden="true" :elseif="newTransformType === 'js'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg></span>
+            <div>
+              <h2 id="stage-add-title">Transform · {{ TRANSFORM_TYPES[newTransformType] }}</h2>
+              <div class="modal-head-sub">Sandboxed, no shell. Paths take Stage 1 variables: type <code class="mono">{{ "{{" }}</code> for the list</div>
+            </div>
+          </div>
+          <button type="button" class="icon-btn sub-modal-close" aria-label="Close" @click="cancelAdd"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        </div>
+        <div class="modal-body" @input="markDirty('transforms')" @change="markDirty('transforms')">
+
+
+        <div class="form-row">
+
+          <div :if="newTransformType === 'extract_tar' || newTransformType === 'extract_zip'">
+            <label for="tf-strip">Strip leading components</label>
+            <input id="tf-strip" type="number" min="0" max="8" :value="newTransformStrip" @input="newTransformStrip = $event.target.value" />
+          </div>
+
+          <div class="typeahead" :if="newTransformType === 'subdir' || newTransformType === 'strip_prefix' || newTransformType === 'rename'">
+            <label for="tf-path">{{ newTransformType === "rename" ? "From path" : "Path / Prefix" }}</label>
+            <input id="tf-path" type="text" placeholder="dist" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="tf-path-vars" :aria-expanded="varField === 'tf-path' ? 'true' : 'false'" @keydown="onVarKey" @blur="onVarBlur" @click="refreshVars($event.target)" :value="newTransformPath" @input="onVarInput" />
+            <ul class="typeahead-list" id="tf-path-vars" role="listbox" :if="varField === 'tf-path'">
+              <li
+                class="typeahead-opt"
+                role="option"
+                :each="(v, idx) in varItems"
+                :class.active="idx === varIdx"
+                :aria-selected="idx === varIdx ? 'true' : 'false'"
+                @mousedown.prevent="pickVar('tf-path', v.name)"
+              >
+                <span class="mono">{{ v.token }}</span>
+                <span class="muted">{{ v.desc }}</span>
+              </li>
+            </ul>
+          </div>
+
+          <div class="typeahead" :if="newTransformType === 'rename'">
+            <label for="tf-to">To path</label>
+            <input id="tf-to" type="text" placeholder="index.html" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="tf-to-vars" :aria-expanded="varField === 'tf-to' ? 'true' : 'false'" @keydown="onVarKey" @blur="onVarBlur" @click="refreshVars($event.target)" :value="newTransformTo" @input="onVarInput" />
+            <ul class="typeahead-list" id="tf-to-vars" role="listbox" :if="varField === 'tf-to'">
+              <li
+                class="typeahead-opt"
+                role="option"
+                :each="(v, idx) in varItems"
+                :class.active="idx === varIdx"
+                :aria-selected="idx === varIdx ? 'true' : 'false'"
+                @mousedown.prevent="pickVar('tf-to', v.name)"
+              >
+                <span class="mono">{{ v.token }}</span>
+                <span class="muted">{{ v.desc }}</span>
+              </li>
+            </ul>
           </div>
 
           <div :if="newTransformType === 'js'">
-            <label for="tf-js">JavaScript transform: <code class="mono">(files, ctx) =&gt; files</code> (64 MiB cap, zero fs/net/env)</label>
-            <textarea id="tf-js" class="code-textarea" :value="newTransformScript" @input="newTransformScript = $event.target.value"></textarea>
+            <label for="tf-timeout">CPU timeout (ms, max 10000)</label>
+            <input id="tf-timeout" type="number" min="10" max="10000" :value="newTransformTimeoutMs" @input="newTransformTimeoutMs = $event.target.value" />
           </div>
-
-          <button type="button" class="btn secondary sm" @click="addTransform">+ Add transform</button>
         </div>
-      </div>
 
-      <!-- TAB 4: DELIVERIES -->
-      <div :else>
-        <div class="stage-item-list" :if="deliveries.length > 0">
-          <div class="stage-item" :each="(d, idx) in deliveries">
-            <div class="stage-item-meta">
-              <div class="stage-item-title">{{ d.environment }} → {{ d.target }}</div>
-              <div class="stage-item-sub">{{ d.target_kind ? `Target kind: ${d.target_kind}` : "Digest-pinned delivery" }}</div>
+        <div :if="newTransformType === 'js'">
+          <label for="tf-js">JavaScript transform: <code class="mono">(files, ctx) =&gt; files</code> (64 MiB cap, zero fs/net/env)</label>
+          <textarea id="tf-js" class="code-textarea" :value="newTransformScript" @input="newTransformScript = $event.target.value"></textarea>
+        </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn ghost" @click="cancelAdd">Cancel</button>
+          <button type="button" class="btn" @click="submitAdd">Add transform</button>
+        </div>
+      </section>
+      <section class="sub-modal" role="dialog" aria-modal="true" aria-labelledby="stage-add-title" tabindex="-1" :if="activeTab === 'deliveries'">
+        <div class="modal-head">
+          <div class="modal-head-title">
+          <button type="button" class="icon-btn sub-modal-back" aria-label="Back" @click="cancelAdd"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"/></svg></button>
+            <EntityIcon :kind="tForm.kind" :if="newTargetMode" />
+            <span class="modal-head-icon" aria-hidden="true" :else><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg></span>
+            <div>
+              <h2 id="stage-add-title">{{ newTargetMode ? `${tEditing ? "Edit" : "New"} ${TARGET_TYPES[tForm.kind].name} target` : "Existing target" }}</h2>
+              <div class="modal-head-sub">{{ newTargetMode ? "Saved with the deploy" : "A target no other deploy uses" }}</div>
             </div>
-            <button type="button" class="btn danger sm" @click="removeDelivery(idx)">Remove</button>
           </div>
+          <button type="button" class="icon-btn sub-modal-close" aria-label="Close" @click="cancelAdd"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
-        <p class="muted" :if="deliveries.length === 0">No delivery destinations attached yet.</p>
+        <div class="modal-body" @input="markDirty('deliveries')" @change="markDirty('deliveries')">
 
-        <div class="stage-add-box" :class.has-draft="dirty.deliveries" @input="markDirty('deliveries')" @change="markDirty('deliveries')">
-          <div class="stage-box-head">
-            <div class="stage-box-title">
-              <span class="stage-box-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <line x1="22" y1="2" x2="11" y2="13"/>
-                  <polygon points="22 2 15 22 11 13 2 9 22 2"/>
-                </svg>
-              </span>
-              <div>
-                <h3>Delivery destination</h3>
-                <div class="stage-box-sub">Map environments to digest-pinned targets</div>
+
+        <div class="form-row">
+          <div :if="!newTargetMode">
+            <label for="dl-tgt">Target</label>
+            <select id="dl-tgt" class="cselect" :value="newDelivTarget" @change="newDelivTarget = $event.target.value">
+              <button type="button"><selectedcontent></selectedcontent></button>
+              <option value=""><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>Select target…</option>
+              <option :each="t in freeTargets()" :value="t.name"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>{{ t.name }} ({{ t.kind }})</option>
+            </select>
+          </div>
+          <div class="typeahead">
+                <label for="dl-env">Environment</label>
+                <input
+                  id="dl-env"
+                  type="text"
+                  autocomplete="off"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-controls="dl-env-list"
+                  :aria-expanded="envField === 'dl-env' ? 'true' : 'false'"
+                  placeholder="production"
+                  :value="newDelivEnv"
+                  @focus="focusEnv('dl-env')"
+                  @blur="envField = null"
+                  @input="onEnvInput('dl-env', $event.target.value)"
+                  @keydown="onEnvKey($event, 'dl-env')"
+                />
+                <ul class="typeahead-list" id="dl-env-list" role="listbox" :if="envField === 'dl-env' && envOptions(newDelivEnv).length > 0">
+                  <li
+                    class="typeahead-opt"
+                    role="option"
+                    :each="(o, idx) in envOptions(newDelivEnv)"
+                    :class.active="idx === envIdx"
+                    :aria-selected="idx === envIdx ? 'true' : 'false'"
+                    @mousedown.prevent="pickEnv('dl-env', o.name)"
+                  >
+                    <span class="mono">{{ o.name }}</span>
+                    <span class="badge accent" :if="o.isNew">New environment</span>
+                  </li>
+                </ul>
               </div>
-            </div>
-            <div class="stage-pills">
-              <span class="badge ok" :if="deliveries.length > 0">✓ {{ deliveries.length }} added</span>
-              <span class="badge queued" :if="dirty.deliveries">Not added yet</span>
-            </div>
-          </div>
-
-          <div class="form-row">
-            <div>
-              <label for="dl-env">Environment</label>
-              <input id="dl-env" type="text" placeholder="production" :value="newDelivEnv" @input="newDelivEnv = $event.target.value" />
-            </div>
-            <div>
-              <label for="dl-tgt">Target destination</label>
-              <select id="dl-tgt" class="cselect" :value="newDelivTarget" @change="newDelivTarget = $event.target.value">
-                <button type="button"><selectedcontent></selectedcontent></button>
-                <option value="">Select target…</option>
-                <option :each="t in targets" :value="t.name">{{ t.name }} ({{ t.kind }})</option>
-              </select>
-            </div>
-          </div>
-          <p class="muted" :if="targets.length === 0">
-            No targets defined yet. Create one in <a class="link" href="/targets" @click.prevent="goTargets">Targets</a>.
-          </p>
-          <button type="button" class="btn secondary sm" @click="addDelivery">+ Add delivery</button>
         </div>
-      </div>
+        <div class="adhoc-target" :if="newTargetMode">
+          <TargetFields :form="tForm" :targets="knownTargets()" :ssh-keys="sshKeys" :secrets="secrets" :editing="tEditing" />
+        </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn ghost" @click="cancelAdd">Cancel</button>
+          <button type="button" class="btn" @click="submitAdd">{{ editDelivIdx >= 0 ? "Save target" : "Add target" }}</button>
+        </div>
+      </section>
     </div>
-
-    <div class="pending-bar" role="alert" :if="pendingAction">
-      <p>
-        <strong>This {{ pendingNoun }} hasn't been added yet.</strong>
-        Add it to the deploy, or discard what you typed?
-      </p>
-      <div class="row-actions">
-        <button type="button" class="btn sm" @click="addPendingAndContinue">Add {{ pendingNoun }}</button>
-        <button type="button" class="btn sm danger" @click="discardPendingAndContinue">Discard</button>
-        <button type="button" class="btn sm ghost" @click="keepEditing">Keep editing</button>
-      </div>
-    </div>
-
-    <div class="modal-foot">
-      <div class="row-actions">
-        <button type="button" class="btn ghost" :if="activeTab === 'triggers'" :disabled="busy" @click="closeModal">Cancel</button>
-        <button type="button" class="btn ghost" :else :disabled="busy" @click="requestAction('back')">← Back</button>
-      </div>
-      <div class="row-actions">
-        <button type="button" class="btn secondary" :disabled="busy" :if="activeTab !== 'deliveries'" @click="requestAction('save')">
-          {{ busy ? "Saving…" : (editingExisting ? "Save" : "Save now") }}
-        </button>
-        <button type="button" class="btn" :if="activeTab !== 'deliveries'" :disabled="busy" @click="requestAction('next')">
-          Continue →
-        </button>
-        <button type="button" class="btn" :else :disabled="busy" @click="requestAction('save')">
-          {{ busy ? "Saving…" : (editingExisting ? "Save deploy" : "Create deploy") }}
-        </button>
-      </div>
-    </div>
+  </div>
 </dialog>

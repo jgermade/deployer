@@ -1,11 +1,11 @@
 //! S3 sync logic against an in-memory artifact source and object store.
 
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
-use deployer_config::Target;
+use deployer_config::{S3Acl, Target, default_no_cache};
 use deployer_targets::s3::{
-    self, ArtifactFile, ArtifactSource, Bucket, Object, ObjectStore, content_type, key_prefix,
-    validate_path,
+    self, ArtifactFile, ArtifactSource, Bucket, Object, ObjectStore, content_type, glob_matches,
+    key_prefix, validate_path,
 };
 use deployer_targets::{Job, Runner, TargetRunner, Tools};
 
@@ -66,6 +66,7 @@ struct FakeStore {
     fail_put: Option<String>,
     ops: Mutex<Vec<Op>>,
     bodies: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    acls: Mutex<std::collections::HashMap<String, Option<String>>>,
 }
 
 impl FakeStore {
@@ -117,6 +118,10 @@ impl ObjectStore for FakeStore {
             .lock()
             .expect("lock")
             .insert(object.key.to_owned(), object.bytes.to_vec());
+        self.acls
+            .lock()
+            .expect("lock")
+            .insert(object.key.to_owned(), object.acl.map(Into::into));
         self.ops.lock().expect("lock").push(Op::Put {
             key: object.key.into(),
             content_type: object.content_type.into(),
@@ -148,13 +153,103 @@ impl ObjectStore for FakeStore {
     }
 }
 
+static DEFAULT_NO_CACHE: LazyLock<Vec<String>> = LazyLock::new(default_no_cache);
+
 fn bucket(prefix: Option<&'static str>, cloudfront: Option<&'static str>) -> Bucket<'static> {
     Bucket {
         bucket: "www.example.com",
         prefix,
         region: Some("eu-west-1"),
         cloudfront_distribution_id: cloudfront,
+        cache_control: None,
+        no_cache: &DEFAULT_NO_CACHE,
+        acl: None,
     }
+}
+
+fn cache_controls(store: &FakeStore) -> Vec<(String, Option<String>)> {
+    store
+        .ops()
+        .into_iter()
+        .filter_map(|op| match op {
+            Op::Put {
+                key, cache_control, ..
+            } => Some((key, cache_control)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn cache_control_applies_to_files_outside_the_no_cache_patterns() {
+    let source = files(&["index.html", "assets/app.3f2a.js", "sw.js", "docs/a.json"]);
+    let store = FakeStore::default();
+    let no_cache = vec![
+        "*.html".to_owned(),
+        "sw.js".to_owned(),
+        "docs/**".to_owned(),
+    ];
+    let config = Bucket {
+        cache_control: Some("public, max-age=31536000, immutable"),
+        no_cache: &no_cache,
+        ..bucket(None, None)
+    };
+    s3::sync(&source, &store, config, &job())
+        .await
+        .expect("synced");
+    let immutable = Some("public, max-age=31536000, immutable".to_owned());
+    let no = Some("no-cache".to_owned());
+    assert_eq!(
+        cache_controls(&store),
+        [
+            ("assets/app.3f2a.js".to_owned(), immutable),
+            ("docs/a.json".to_owned(), no.clone()),
+            ("sw.js".to_owned(), no.clone()),
+            ("index.html".to_owned(), no),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_empty_no_cache_list_caches_pages_too_and_the_acl_is_sent() {
+    let source = files(&["index.html", "app.js"]);
+    let store = FakeStore::default();
+    let config = Bucket {
+        cache_control: Some("max-age=60"),
+        no_cache: &[],
+        acl: Some(S3Acl::PublicRead),
+        ..bucket(None, None)
+    };
+    s3::sync(&source, &store, config, &job())
+        .await
+        .expect("synced");
+    assert!(
+        cache_controls(&store)
+            .iter()
+            .all(|(_, cc)| cc.as_deref() == Some("max-age=60"))
+    );
+    let acls = store.acls.lock().expect("lock").clone();
+    assert_eq!(acls["index.html"].as_deref(), Some("public-read"));
+    assert_eq!(acls["app.js"].as_deref(), Some("public-read"));
+}
+
+#[test]
+fn file_globs() {
+    // Without '/', the file name is matched at any depth.
+    assert!(glob_matches("*.html", "index.html"));
+    assert!(glob_matches("*.html", "a/b/page.HTML"));
+    assert!(!glob_matches("*.html", "index.html.bak"));
+    assert!(glob_matches("sw.js", "sw.js"));
+    assert!(glob_matches("sw.js", "nested/sw.js"));
+    assert!(glob_matches("app.?.js", "app.1.js"));
+    // With '/', the whole path; '*' stays in a segment, '**' crosses them.
+    assert!(glob_matches("docs/*.json", "docs/a.json"));
+    assert!(!glob_matches("docs/*.json", "docs/v1/a.json"));
+    assert!(glob_matches("docs/**/*.json", "docs/a.json"));
+    assert!(glob_matches("docs/**/*.json", "docs/v1/v2/a.json"));
+    assert!(glob_matches("docs/**", "docs/v1/a.json"));
+    assert!(!glob_matches("docs/**", "other/docs/a.json"));
+    assert!(!glob_matches("docs/*", "docs/v1/a.json"));
 }
 
 #[tokio::test]
@@ -340,6 +435,9 @@ async fn runner_dispatches_s3_targets() {
         prefix: None,
         region: Some("eu-west-1".into()),
         cloudfront_distribution_id: None,
+        cache_control: None,
+        no_cache: default_no_cache(),
+        acl: None,
     };
     runner.run(&target, &job()).await.expect("deployed");
     assert_eq!(runner.objects.put_keys(), ["index.html"]);
@@ -442,6 +540,9 @@ async fn sync_applies_subdir_rename_and_js_transforms_with_trigger_context_befor
             prefix: None,
             region: Some("eu-west-1"),
             cloudfront_distribution_id: None,
+            cache_control: None,
+            no_cache: &DEFAULT_NO_CACHE,
+            acl: None,
         },
         &j,
     )
@@ -509,6 +610,7 @@ async fn sync_fetches_github_release_zip_verifies_sha256_transforms_and_delivers
         asset_template: "site-{{version}}.zip".into(),
         base_url: Some(format!("http://{addr}")),
         expected_sha256: Some(expected_sha),
+        asset_wait_secs: 0,
     });
     j.transforms = vec![
         deployer_targets::TransformStep::ExtractZip {
@@ -528,6 +630,9 @@ async fn sync_fetches_github_release_zip_verifies_sha256_transforms_and_delivers
             prefix: None,
             region: Some("eu-west-1"),
             cloudfront_distribution_id: None,
+            cache_control: None,
+            no_cache: &DEFAULT_NO_CACHE,
+            acl: None,
         },
         &j,
     )
@@ -550,6 +655,7 @@ async fn sync_fetches_github_release_zip_verifies_sha256_transforms_and_delivers
         expected_sha256: Some(
             "sha256:0000000000000000000000000000000000000000000000000000000000000000".into(),
         ),
+        asset_wait_secs: 0,
     });
     let err = s3::sync(
         &deployer_targets::Unavailable,
@@ -559,6 +665,9 @@ async fn sync_fetches_github_release_zip_verifies_sha256_transforms_and_delivers
             prefix: None,
             region: Some("eu-west-1"),
             cloudfront_distribution_id: None,
+            cache_control: None,
+            no_cache: &DEFAULT_NO_CACHE,
+            acl: None,
         },
         &j,
     )

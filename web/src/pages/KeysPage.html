@@ -1,0 +1,403 @@
+<script :setup>
+  const [
+    { store, apiGet, apiPost, notify, confirmAction },
+    fmt,
+    { startSheetDrag },
+    EntityIcon,
+  ] = await $importAll([
+    "../lib/api.js",
+    "../lib/format.js",
+    "../lib/sheet.js",
+    "../components/EntityIcon.html",
+  ]);
+
+  let sshKeys = [];
+  let busy = false;
+
+  // New SSH keypair wizard: step 1 name, step 2 install (after generating).
+  let keyName = "";
+  let lastGeneratedKey = null;
+  let keyStep = 1;
+
+  $: isOwner = store.user?.role === "owner";
+
+  // Secrets: names and usage only; a value is typed once and never shown.
+  let secrets = [];
+  let secretName = "";
+  let secretValue = "";
+  let secretReplacing = false;
+  let secretReveal = false;
+
+  const load = async () => {
+    try {
+      sshKeys = (await apiGet("/api/admin/ssh-keys")).keys || [];
+    } catch (e) {
+      notify("err", e.message);
+    }
+    if (isOwner) {
+      try {
+        secrets = (await apiGet("/api/admin/secrets")).secrets || [];
+      } catch (e) {
+        notify("err", e.message);
+      }
+    }
+  };
+
+  const secretDialog = () => document.getElementById("secret-dialog");
+
+  const openSecret = (existing) => {
+    secretReplacing = Boolean(existing);
+    secretName = existing ? existing.name : "";
+    secretValue = "";
+    secretReveal = false;
+    const dlg = secretDialog();
+    if (dlg && !dlg.open) dlg.showModal();
+  };
+
+  const closeSecret = () => {
+    secretValue = "";
+    const dlg = secretDialog();
+    if (dlg && dlg.open) dlg.close();
+  };
+
+  const onSecretCancel = (ev) => {
+    ev.preventDefault();
+    closeSecret();
+  };
+
+  const onSecretClick = (ev) => {
+    if (ev.target === ev.currentTarget) {
+      const r = ev.currentTarget.getBoundingClientRect();
+      const inside = ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
+      if (!inside) closeSecret();
+    }
+  };
+
+  const onSecretDrag = (ev) => startSheetDrag(ev, () => closeSecret());
+
+  const saveSecret = async () => {
+    busy = true;
+    try {
+      // Pasted values often carry a trailing newline.
+      const res = await apiPost("/api/admin/secrets", { name: secretName.trim(), value: secretValue.trim() });
+      notify("ok", res.message || "Secret saved.");
+      closeSecret();
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      busy = false;
+    }
+  };
+
+  const deleteSecret = async (sec) => {
+    if (!(await confirmAction({ title: `Delete secret ${sec.name}?`, body: "Its value is deleted. Nothing uses it now.", confirmLabel: "Delete secret" }))) return;
+    try {
+      const res = await apiPost(`/api/admin/secrets/${encodeURIComponent(sec.name)}/delete`);
+      notify("ok", res.message || `Deleted ${sec.name}.`);
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  const generateKey = async () => {
+    busy = true;
+    try {
+      const res = await apiPost("/api/admin/ssh-keys/generate", {
+        name: keyName,
+      });
+      notify("ok", res.message || "SSH keypair generated.");
+      lastGeneratedKey = res.key || null;
+      keyName = "";
+      if (lastGeneratedKey) keyStep = 2;
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      busy = false;
+    }
+  };
+
+  const deleteKey = async (kName) => {
+    if (!(await confirmAction({ title: `Revoke SSH key ${kName}?`, body: "The private key is deleted. Targets that use it can no longer connect.", confirmLabel: "Revoke key" }))) return;
+    try {
+      const res = await apiPost(`/api/admin/ssh-keys/${encodeURIComponent(kName)}/delete`);
+      notify("ok", res.message || `Revoked ${kName}.`);
+      if (lastGeneratedKey?.name === kName) lastGeneratedKey = null;
+      await load();
+    } catch (e) {
+      notify("err", e.message);
+    }
+  };
+
+  const copyText = async (text, label) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify("ok", `Copied ${label} to clipboard.`);
+    } catch {
+      notify("err", "Clipboard write failed.");
+    }
+  };
+
+  const keyDialog = () => document.getElementById("key-wizard");
+
+  const openKeyWizard = () => {
+    keyName = "";
+    lastGeneratedKey = null;
+    keyStep = 1;
+    const dlg = keyDialog();
+    if (dlg && !dlg.open) dlg.showModal();
+  };
+
+  const closeKeyWizard = () => {
+    const dlg = keyDialog();
+    if (dlg && dlg.open) dlg.close();
+  };
+
+  const onKeyWizardCancel = (ev) => {
+    ev.preventDefault();
+    closeKeyWizard();
+  };
+
+  const onKeyWizardClick = (ev) => {
+    if (ev.target === ev.currentTarget) {
+      const r = ev.currentTarget.getBoundingClientRect();
+      const inside = ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
+      if (!inside) closeKeyWizard();
+    }
+  };
+
+  const onKeyWizardDrag = (ev) => startSheetDrag(ev, () => closeKeyWizard());
+
+  await load();
+</script>
+<main class="wrap view-enter">
+  <header class="page-header">
+    <div>
+      <h1>Keys</h1>
+      <p class="lede">
+        SSH keypairs for SSH targets, and secrets that deploys use: access tokens for fetches and signing secrets for webhooks.
+      </p>
+    </div>
+  </header>
+
+  <div class="section-bar section-bar-first section-bar-action">
+    <div class="section-bar-title">
+      <h2>SSH keypairs</h2>
+      <span class="muted">{{ sshKeys.length }} {{ sshKeys.length === 1 ? "keypair" : "keypairs" }}</span>
+    </div>
+    <button type="button" class="btn sm" :if="isOwner" @click="openKeyWizard">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      New keypair
+    </button>
+  </div>
+  <div class="card">
+    <ul class="entity-list" :if="sshKeys.length > 0">
+      <li class="entity-item" :each="k in sshKeys">
+        <EntityIcon :kind="'key'" />
+        <div class="entity-meta">
+          <div class="entity-title">
+            <strong>{{ k.name }}</strong>
+            <span class="badge muted">ed25519</span>
+          </div>
+          <div class="entity-sub">
+            <span class="mono">{{ k.fingerprint }}</span> ·
+            <span :title="fmt.fmtTime(k.created_at)">created {{ fmt.relTime(k.created_at) }}</span>
+          </div>
+        </div>
+        <div class="row-actions">
+          <button type="button" class="btn secondary sm" @click="copyText(k.authorized_keys_example, 'authorized_keys line')">Copy authorized_keys</button>
+          <button type="button" class="btn danger sm" :if="isOwner" @click="deleteKey(k.name)">Revoke</button>
+        </div>
+      </li>
+    </ul>
+    <div class="empty-state" :else>No SSH keypairs yet. Private keys are generated on, and never leave, the DeployMatic host.</div>
+  </div>
+
+  <div class="section-bar section-bar-action" :if="isOwner">
+    <div class="section-bar-title">
+      <h2>Secrets</h2>
+      <span class="muted">{{ secrets.length }} {{ secrets.length === 1 ? "secret" : "secrets" }}</span>
+    </div>
+    <button type="button" class="btn sm" @click="openSecret(null)">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      New secret
+    </button>
+  </div>
+  <div class="card" :if="isOwner">
+    <ul class="entity-list" :if="secrets.length > 0">
+      <li class="entity-item" :each="sec in secrets">
+        <EntityIcon :kind="'secret'" />
+        <div class="entity-meta">
+          <div class="entity-title">
+            <strong>{{ sec.name }}</strong>
+            <span class="badge muted" :if="sec.used_by.length === 0">Not used</span>
+          </div>
+          <div class="entity-sub">
+            <span :if="sec.used_by.length > 0">Used by {{ sec.used_by.join(", ") }} · </span>
+            <span :title="fmt.fmtTime(sec.updated_at)">updated {{ fmt.relTime(sec.updated_at) }} by {{ sec.updated_by }}</span>
+          </div>
+        </div>
+        <div class="row-actions">
+          <button type="button" class="btn secondary sm" @click="openSecret(sec)">Replace value</button>
+          <button
+            type="button"
+            class="btn danger sm"
+            :disabled="sec.used_by.length > 0"
+            :title="sec.used_by.length > 0 ? 'In use: remove it from those deploys first' : null"
+            @click="deleteSecret(sec)"
+          >Delete</button>
+        </div>
+      </li>
+    </ul>
+    <div class="empty-state" :else>No secrets yet. Values are stored on the DeployMatic host and are never shown again once saved.</div>
+  </div>
+</main>
+
+<!-- New secret / replace a secret's value -->
+<dialog
+  id="secret-dialog"
+  class="modal-dialog wizard-dialog"
+  aria-labelledby="secret-dialog-title"
+  @click="onSecretClick"
+  @cancel="onSecretCancel"
+>
+  <div class="sheet-grab" aria-hidden="true" @pointerdown="onSecretDrag"><span class="sheet-handle"></span></div>
+  <div class="modal-head" @pointerdown="onSecretDrag">
+    <div class="modal-head-title">
+      <EntityIcon :kind="'secret'" />
+      <div>
+        <h2 id="secret-dialog-title">{{ secretReplacing ? "Replace secret value" : "New secret" }}</h2>
+        <div class="modal-head-sub mono" :if="secretReplacing">{{ secretName }}</div>
+        <div class="modal-head-sub" :else>Write-only: the value is never shown again</div>
+      </div>
+    </div>
+    <button type="button" class="icon-btn" aria-label="Close" @click="closeSecret"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+  </div>
+  <form class="wizard-form" @submit.prevent="saveSecret">
+    <div class="modal-body">
+      <div :if="!secretReplacing">
+        <label for="sec-name">Name</label>
+        <input
+          id="sec-name"
+          type="text"
+          class="mono"
+          required
+          maxlength="48"
+          pattern="[a-z0-9][a-z0-9_\-]{0,47}"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="artifact-token"
+          :value="secretName"
+          @input="secretName = $event.target.value.toLowerCase()"
+        />
+        <p class="field-hint">Lowercase letters, digits, '-' or '_'. Deploys refer to the secret by this name.</p>
+      </div>
+      <label for="sec-value">{{ secretReplacing ? "New value" : "Value" }}</label>
+      <div class="secret-input">
+        <input
+          id="sec-value"
+          :type="secretReveal ? 'text' : 'password'"
+          class="mono"
+          required
+          maxlength="8192"
+          autocomplete="new-password"
+          spellcheck="false"
+          :value="secretValue"
+          @input="secretValue = $event.target.value"
+        />
+        <button type="button" class="btn ghost sm" :aria-pressed="secretReveal ? 'true' : 'false'" @click="secretReveal = !secretReveal">{{ secretReveal ? "Hide" : "Show" }}</button>
+      </div>
+      <p class="field-hint">Stored in the server database (readable only by the service). Single line, up to 8 KiB.</p>
+    </div>
+    <div class="modal-foot">
+      <div class="row-actions">
+        <button type="button" class="btn ghost" @click="closeSecret">Cancel</button>
+      </div>
+      <div class="row-actions">
+        <button type="submit" class="btn" :disabled="busy">{{ busy ? "Saving…" : (secretReplacing ? "Replace value" : "Save secret") }}</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<!-- New SSH keypair wizard: Name → Install -->
+<dialog
+  id="key-wizard"
+  class="modal-dialog wizard-dialog"
+  aria-labelledby="key-wizard-title"
+  @click="onKeyWizardClick"
+  @cancel="onKeyWizardCancel"
+>
+  <div class="sheet-grab" aria-hidden="true" @pointerdown="onKeyWizardDrag"><span class="sheet-handle"></span></div>
+  <div class="modal-head" @pointerdown="onKeyWizardDrag">
+    <div class="modal-head-title">
+      <span class="modal-head-icon" aria-hidden="true"><svg  viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg></span>
+      <div>
+        <h2 id="key-wizard-title">New SSH keypair</h2>
+        <div class="modal-head-sub">ed25519, for SSH targets</div>
+      </div>
+    </div>
+    <button type="button" class="icon-btn" aria-label="Close" @click="closeKeyWizard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+  </div>
+
+  <div class="modal-stepper stepper-plain" role="tablist" aria-label="Keypair wizard steps">
+    <button type="button" role="tab" class="step-btn" :class.active="keyStep === 1" :class.has-items="keyStep > 1" :aria-selected="keyStep === 1 ? 'true' : 'false'" :disabled="keyStep > 1">
+      <span class="step-label">Name</span>
+    </button>
+    <span class="step-line" :class.done="keyStep > 1" aria-hidden="true"></span>
+    <button type="button" role="tab" class="step-btn" :class.active="keyStep === 2" :aria-selected="keyStep === 2 ? 'true' : 'false'" :disabled="keyStep < 2">
+      <span class="step-label">Install</span>
+    </button>
+  </div>
+
+  <form id="key-wizard-form" class="wizard-form" @submit.prevent="generateKey">
+    <div class="modal-body">
+      <div :if="keyStep === 1">
+        <label for="k-name">Keypair name</label>
+        <input
+          id="k-name"
+          type="text"
+          required
+          placeholder="prod-eu-1"
+          :value="keyName"
+          @input="keyName = $event.target.value"
+        />
+        <ul class="wizard-notes">
+          <li>Generated with <code>ssh-keygen -t ed25519</code> on the DeployMatic host.</li>
+          <li>The private key stays on disk there (<code>0600</code>); only the public key is shown.</li>
+          <li>Next step: the <code>authorized_keys</code> line to install on the destination host.</li>
+        </ul>
+      </div>
+
+      <div :elseif="lastGeneratedKey" class="wizard-review">
+        <dl class="review-list">
+          <div><dt>Name</dt><dd class="mono">{{ lastGeneratedKey.name }}</dd></div>
+          <div><dt>Fingerprint</dt><dd class="mono">{{ lastGeneratedKey.fingerprint }}</dd></div>
+        </dl>
+        <label>Add this line to <code>~/.ssh/authorized_keys</code> on the destination host</label>
+        <div class="copy-box">
+          <code class="mono break-all">{{ lastGeneratedKey.authorized_keys_example }}</code>
+          <button type="button" class="btn secondary sm" @click="copyText(lastGeneratedKey.authorized_keys_example, 'authorized_keys line')">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            Copy
+          </button>
+        </div>
+        <p class="muted tab-intro">The line pins the key to the deploy command, so it cannot open a shell.</p>
+      </div>
+    </div>
+
+    <div class="modal-foot">
+      <div class="row-actions">
+        <button type="button" class="btn ghost" :if="keyStep === 1" @click="closeKeyWizard">Cancel</button>
+        <button type="button" class="btn" :else @click="closeKeyWizard">Done</button>
+      </div>
+      <div class="row-actions">
+        <button type="submit" class="btn" :if="keyStep === 1" :disabled="busy">
+          {{ busy ? "Generating…" : "Generate keypair" }}
+        </button>
+      </div>
+    </div>
+  </form>
+</dialog>
