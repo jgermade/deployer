@@ -1,17 +1,21 @@
 <script :setup>
-  const [{ store, apiGet, apiPost, notify, confirmAction }, fmt, { startSheetDrag }, EntityIcon, { handleDialogEscape }] =
-    await $importAll(["../lib/api.js", "../lib/format.js", "../lib/sheet.js", "../components/EntityIcon.html", "../lib/submodal.js"]);
-
-  // Target types shown in the wizard's first step (icons live in the markup).
-  const TARGET_TYPES = {
-    ssh: { name: "SSH", desc: "Runs a pinned command on a host over SSH" },
-    compose: { name: "Docker Compose", desc: "Pulls and restarts a Compose project by digest" },
-    s3: { name: "AWS S3 + CloudFront", desc: "Syncs a static site and invalidates the CDN" },
-    kubernetes: { name: "Kubernetes", desc: "Sets the workload image with kubectl" },
-    helm: { name: "Helm", desc: "Atomic, digest-pinned chart upgrade" },
-    webhook: { name: "Webhook", desc: "Sends a signed JSON POST to a URL" },
-    script: { name: "Local script", desc: "Runs a fixed command on the DeployMatic host" },
-  };
+  const [
+    { store, apiGet, apiPost, notify, confirmAction },
+    fmt,
+    { startSheetDrag },
+    EntityIcon,
+    { handleDialogEscape },
+    { TARGET_TYPES, TYPE_LIST, newTargetForm, formFromTarget, buildConfig, targetPayload, nameInvalid, summarizeTarget },
+    TargetFields,
+  ] = await $importAll([
+    "../lib/api.js",
+    "../lib/format.js",
+    "../lib/sheet.js",
+    "../components/EntityIcon.html",
+    "../lib/submodal.js",
+    "../lib/targets.js",
+    "../components/TargetFields.html",
+  ]);
 
   // Wizard state: step 1 type, 2 configure, 3 review.
   let wizardStep = 1;
@@ -26,39 +30,8 @@
   let lastGeneratedKey = null;
   let keyStep = 1;
 
-  // Target form
-  let name = "";
-  let kind = "ssh";
-  let sshKeyName = "";
-  let sshHost = "";
-  let sshUser = "deploy";
-  let sshPort = "22";
-  let sshCommand = "deploy-compose, app";
-  let composeDir = "/srv/app";
-  let s3Bucket = "";
-  let s3Prefix = "";
-  let s3Region = "eu-west-1";
-  let s3Cloudfront = "";
-  let s3CacheControl = "";
-  let s3NoCache = "*.html, *.htm";
-  let s3Acl = "";
-  // Canned ACLs the S3 target accepts; "" sends none.
-  const S3_ACLS = [
-    { id: "", label: "None (recommended)" },
-    { id: "private", label: "private" },
-    { id: "public-read", label: "public-read" },
-    { id: "bucket-owner-full-control", label: "bucket-owner-full-control" },
-  ];
-  let k8sNamespace = "prod";
-  let k8sWorkload = "deployment/app";
-  let k8sContainer = "app";
-  let helmRelease = "";
-  let helmNamespace = "prod";
-  let helmChart = "";
-  let helmSetImage = "image.repository";
-  let helmSetDigest = "image.digest";
-  let webhookUrl = "";
-  let scriptCommand = "/usr/local/bin/deploy";
+  // Target form: newTargetForm() fields, edited in place by <TargetFields>.
+  let form = newTargetForm();
 
   $: isOwner = store.user?.role === "owner";
 
@@ -114,116 +87,16 @@
     }
   };
 
-  const buildConfig = () => {
-    switch (kind) {
-      case "ssh":
-        return {
-          host: sshHost.trim(),
-          user: sshUser.trim(),
-          port: Number(sshPort) || 22,
-          command: sshCommand
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean),
-        };
-      case "compose":
-        return { project_dir: composeDir.trim() };
-      case "s3":
-        return {
-          bucket: s3Bucket.trim(),
-          prefix: s3Prefix.trim(),
-          region: s3Region.trim(),
-          cloudfront_distribution_id: s3Cloudfront.trim() || null,
-          cache_control: s3CacheControl.trim() || null,
-          no_cache: s3NoCache
-            .split(",")
-            .map((g) => g.trim())
-            .filter(Boolean),
-          acl: s3Acl || null,
-        };
-      case "kubernetes":
-        return {
-          namespace: k8sNamespace.trim(),
-          workload: k8sWorkload.trim(),
-          container: k8sContainer.trim(),
-        };
-      case "helm":
-        return {
-          release: helmRelease.trim(),
-          namespace: helmNamespace.trim(),
-          chart: helmChart.trim(),
-          set_image: helmSetImage.trim(),
-          set_digest: helmSetDigest.trim(),
-        };
-      case "webhook":
-        return { url: webhookUrl.trim() };
-      default:
-        return {
-          command: scriptCommand
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean),
-        };
-    }
-  };
-
-  // The target's id is derived from its type and main field, so nobody has to
-  // invent one: lowercase [a-z0-9-], at most 48 chars, unique among targets.
-  const slugPart = (v) =>
-    String(v || "")
-      .toLowerCase()
-      .replace(/^[a-z][a-z0-9+.-]*:\/\//, "")
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "");
-
-  const lastSegment = (v) => String(v || "").split("/").filter(Boolean).pop() || "";
-
-  const autoSlug = () => {
-    const main = {
-      ssh: sshHost,
-      compose: lastSegment(composeDir),
-      s3: s3Bucket,
-      kubernetes: `${k8sNamespace}-${lastSegment(k8sWorkload)}`,
-      helm: `${helmNamespace}-${helmRelease}`,
-      webhook: (() => {
-        try {
-          return new URL(webhookUrl.trim()).hostname;
-        } catch {
-          return webhookUrl;
-        }
-      })(),
-      script: lastSegment(scriptCommand.split(",")[0]),
-    }[kind];
-    const base = [kind === "kubernetes" ? "k8s" : kind, slugPart(main)]
-      .filter(Boolean)
-      .join("-")
-      .slice(0, 44)
-      .replace(/-+$/, "");
-    const taken = new Set(targets.map((t) => t.name));
-    let slug = base;
-    for (let n = 2; taken.has(slug); n += 1) slug = `${base}-${n}`;
-    return slug;
-  };
-
-  const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
-  $: nameInvalid = !editing && name.trim() !== "" && !NAME_RE.test(name.trim());
-
   const saveTarget = async () => {
-    if (nameInvalid) {
+    if (nameInvalid(form, editing)) {
       notify("err", "Name must be lowercase letters, digits, '-' or '_' (max 48).");
       return;
     }
     busy = true;
     try {
-      const res = await apiPost("/api/admin/targets", {
-        name: editing ? name : name.trim() || autoSlug(),
-        kind,
-        config: buildConfig(),
-        ssh_key_name: kind === "ssh" && sshKeyName ? sshKeyName : null,
-      });
+      const res = await apiPost("/api/admin/targets", targetPayload(form, targets, editing));
       notify("ok", res.message || "Target saved.");
       closeWizard();
-      name = "";
       await load();
     } catch (e) {
       notify("err", e.message);
@@ -232,39 +105,11 @@
     }
   };
 
-  const resetFields = () => {
-    name = "";
-    sshKeyName = "";
-    sshHost = "";
-    sshUser = "deploy";
-    sshPort = "22";
-    sshCommand = "deploy-compose, app";
-    composeDir = "/srv/app";
-    s3Bucket = "";
-    s3Prefix = "";
-    s3Region = "eu-west-1";
-    s3Cloudfront = "";
-    s3CacheControl = "";
-    s3NoCache = "*.html, *.htm";
-    s3Acl = "";
-    k8sNamespace = "prod";
-    k8sWorkload = "deployment/app";
-    k8sContainer = "app";
-    helmRelease = "";
-    helmNamespace = "prod";
-    helmChart = "";
-    helmSetImage = "image.repository";
-    helmSetDigest = "image.digest";
-    webhookUrl = "";
-    scriptCommand = "/usr/local/bin/deploy";
-  };
-
   const wizardDialog = () => document.getElementById("target-wizard");
 
   const openWizard = () => {
     editing = false;
-    resetFields();
-    kind = "ssh";
+    form = newTargetForm();
     wizardStep = 1;
     const dlg = wizardDialog();
     if (dlg && !dlg.open) dlg.showModal();
@@ -272,43 +117,8 @@
 
   // Edit: same wizard, pre-filled, starting at the configure step.
   const editTarget = (t) => {
-    resetFields();
+    form = formFromTarget(t);
     editing = true;
-    name = t.name;
-    kind = t.kind;
-    const c = t.config || {};
-    const words = (v) => (Array.isArray(v) ? v.join(", ") : "");
-    if (t.kind === "ssh") {
-      sshHost = c.host || "";
-      sshUser = c.user || "deploy";
-      sshPort = String(c.port || 22);
-      sshCommand = words(c.command);
-      sshKeyName = t.ssh_key_name || "";
-    } else if (t.kind === "compose") {
-      composeDir = c.project_dir || "";
-    } else if (t.kind === "s3") {
-      s3Bucket = c.bucket || "";
-      s3Prefix = c.prefix || "";
-      s3Region = c.region || "";
-      s3Cloudfront = c.cloudfront_distribution_id || "";
-      s3CacheControl = c.cache_control || "";
-      s3NoCache = Array.isArray(c.no_cache) ? c.no_cache.join(", ") : "*.html, *.htm";
-      s3Acl = c.acl || "";
-    } else if (t.kind === "kubernetes") {
-      k8sNamespace = c.namespace || "";
-      k8sWorkload = c.workload || "";
-      k8sContainer = c.container || "";
-    } else if (t.kind === "helm") {
-      helmRelease = c.release || "";
-      helmNamespace = c.namespace || "";
-      helmChart = c.chart || "";
-      helmSetImage = c.set_image || "image.repository";
-      helmSetDigest = c.set_digest || "image.digest";
-    } else if (t.kind === "webhook") {
-      webhookUrl = c.url || "";
-    } else {
-      scriptCommand = words(c.command);
-    }
     wizardStep = 2;
     const dlg = wizardDialog();
     if (dlg && !dlg.open) dlg.showModal();
@@ -320,12 +130,11 @@
   };
 
   const pickType = (k) => {
-    kind = k;
+    form.kind = k;
     wizardStep = 2;
   };
 
   // Empty-state grid: opens the wizard with that type already picked.
-  const TYPE_LIST = Object.entries(TARGET_TYPES).map(([id, t]) => ({ id, ...t }));
   const startWithType = (k) => {
     openWizard();
     pickType(k);
@@ -399,8 +208,8 @@
     const keyToUse = lastGeneratedKey ? lastGeneratedKey.name : "";
     closeKeyWizard();
     openWizard();
-    kind = "ssh";
-    sshKeyName = keyToUse;
+    form.kind = "ssh";
+    form.sshKeyName = keyToUse;
     wizardStep = 2;
   };
 
@@ -415,19 +224,11 @@
     }
   };
 
-  const summarize = (t) => {
-    const c = t.config || {};
-    if (t.kind === "ssh") return `${c.user || "deploy"}@${c.host || "?"}:${c.port || 22}`;
-    if (t.kind === "compose") return c.project_dir || "—";
-    if (t.kind === "s3") return `s3://${c.bucket || "?"}/${c.prefix || ""}`;
-    if (t.kind === "kubernetes") return `${c.namespace || "default"} / ${c.workload || "?"}`;
-    if (t.kind === "helm") return `${c.namespace || "default"} / ${c.release || "?"}`;
-    if (t.kind === "webhook") return c.url || "—";
-    return Array.isArray(c.command) ? c.command.join(" ") : "—";
-  };
+  const summarize = summarizeTarget;
+
 
   // Endpoint preview for the wizard's Review step (after summarize/buildConfig exist).
-  $: draftSummary = summarize({ kind, config: buildConfig() });
+  const draftSummary = () => summarize({ kind: form.kind, config: buildConfig(form) });
 
   await load();
 </script>
@@ -535,10 +336,10 @@
   <div class="modal-head" @pointerdown="onWizardDrag">
     <div class="modal-head-title">
       <span class="modal-head-icon" aria-hidden="true" :if="wizardStep === 1 && !editing"><svg  viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg></span>
-      <EntityIcon :kind="kind" :else />
+      <EntityIcon :kind="form.kind" :else />
       <div>
-        <h2 id="target-wizard-title">{{ wizardStep === 1 && !editing ? "New target" : ((editing ? "Edit " : "New ") + TARGET_TYPES[kind].name + " target") }}</h2>
-        <div class="modal-head-sub">{{ wizardStep === 1 && !editing ? "Where deploys are delivered" : (editing ? name : TARGET_TYPES[kind].desc) }}</div>
+        <h2 id="target-wizard-title">{{ wizardStep === 1 && !editing ? "New target" : ((editing ? "Edit " : "New ") + TARGET_TYPES[form.kind].name + " target") }}</h2>
+        <div class="modal-head-sub">{{ wizardStep === 1 && !editing ? "Where deploys are delivered" : (editing ? form.name : TARGET_TYPES[form.kind].desc) }}</div>
       </div>
     </div>
     <button type="button" class="icon-btn" aria-label="Close" @click="closeWizard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
@@ -594,8 +395,8 @@
             type="button"
             class="type-card"
             :each="tt in TYPE_LIST"
-            :class.active="kind === tt.id"
-            :aria-pressed="kind === tt.id ? 'true' : 'false'"
+            :class.active="form.kind === tt.id"
+            :aria-pressed="form.kind === tt.id ? 'true' : 'false'"
             @click="pickType(tt.id)"
           >
             <EntityIcon :kind="tt.id" />
@@ -606,146 +407,15 @@
       </div>
 
       <div :elseif="wizardStep === 2">
-        <div :if="kind === 'ssh'">
-          <div class="form-row">
-            <div>
-              <label for="ssh-host">Host</label>
-              <input id="ssh-host" type="text" required placeholder="prod1.example.com" :value="sshHost" @input="sshHost = $event.target.value" />
-            </div>
-            <div>
-              <label for="ssh-user">User</label>
-              <input id="ssh-user" type="text" required :value="sshUser" @input="sshUser = $event.target.value" />
-            </div>
-            <div>
-              <label for="ssh-port">Port</label>
-              <input id="ssh-port" type="number" min="1" max="65535" :value="sshPort" @input="sshPort = $event.target.value" />
-            </div>
-          </div>
-          <div class="form-row">
-            <div>
-              <label for="ssh-cmd">Remote command words (comma-separated)</label>
-              <input id="ssh-cmd" type="text" required :value="sshCommand" @input="sshCommand = $event.target.value" />
-            </div>
-            <div>
-              <label for="ssh-key">Dedicated SSH keypair</label>
-              <select id="ssh-key" class="cselect" :value="sshKeyName" @change="sshKeyName = $event.target.value">
-                <button type="button"><selectedcontent></selectedcontent></button>
-                <option value=""><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"/></svg>Host default SSH agent / key</option>
-                <option :each="k in sshKeys" :value="k.name"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg>{{ k.name }} ({{ k.fingerprint }})</option>
-              </select>
-            </div>
-          </div>
-        </div>
-
-        <div :elseif="kind === 'compose'">
-          <label for="c-dir">Project directory (absolute path)</label>
-          <input id="c-dir" type="text" required :value="composeDir" @input="composeDir = $event.target.value" />
-        </div>
-
-        <div :elseif="kind === 's3'" class="form-row">
-          <div>
-            <label for="s3-b">S3 Bucket</label>
-            <input id="s3-b" type="text" required placeholder="www.example.com" :value="s3Bucket" @input="s3Bucket = $event.target.value" />
-          </div>
-          <div>
-            <label for="s3-p">Prefix (optional)</label>
-            <input id="s3-p" type="text" placeholder="site/" :value="s3Prefix" @input="s3Prefix = $event.target.value" />
-          </div>
-          <div>
-            <label for="s3-r">AWS Region</label>
-            <input id="s3-r" type="text" required :value="s3Region" @input="s3Region = $event.target.value" />
-          </div>
-          <div>
-            <label for="s3-cf">CloudFront ID to invalidate (optional)</label>
-            <input id="s3-cf" type="text" placeholder="E2ABCDEF123456" :value="s3Cloudfront" @input="s3Cloudfront = $event.target.value" />
-            <p class="field-hint">After each deploy, the prefix is invalidated so the CDN serves the new files.</p>
-          </div>
-          <div>
-            <label for="s3-cc">Cache-Control (optional)</label>
-            <input id="s3-cc" type="text" class="mono" placeholder="public, max-age=31536000, immutable" :value="s3CacheControl" @input="s3CacheControl = $event.target.value" />
-            <p class="field-hint">Sent with every file except the No-Cache ones. Empty: no header.</p>
-          </div>
-          <div>
-            <label for="s3-nc">No-Cache files</label>
-            <input id="s3-nc" type="text" class="mono" placeholder="*.html, sw.js, docs/**" :value="s3NoCache" @input="s3NoCache = $event.target.value" />
-            <p class="field-hint">Comma-separated patterns uploaded with <code>no-cache</code>. <code>*.html</code> matches at any depth; <code>docs/**</code> a whole folder.</p>
-          </div>
-          <div>
-            <label for="s3-acl">Object ACL</label>
-            <select id="s3-acl" class="cselect" :value="s3Acl" @change="s3Acl = $event.target.value">
-              <button type="button"><selectedcontent></selectedcontent></button>
-              <option :each="a in S3_ACLS" :value="a.id">{{ a.label }}</option>
-            </select>
-            <p class="field-hint">Buckets with ACLs disabled (the default since 2023) reject any ACL; grant access with a bucket policy or CloudFront OAC instead.</p>
-          </div>
-        </div>
-
-        <div :elseif="kind === 'kubernetes'" class="form-row">
-          <div>
-            <label for="k8s-ns">Namespace</label>
-            <input id="k8s-ns" type="text" required :value="k8sNamespace" @input="k8sNamespace = $event.target.value" />
-          </div>
-          <div>
-            <label for="k8s-w">Workload</label>
-            <input id="k8s-w" type="text" required placeholder="deployment/my-app" :value="k8sWorkload" @input="k8sWorkload = $event.target.value" />
-          </div>
-          <div>
-            <label for="k8s-c">Container</label>
-            <input id="k8s-c" type="text" required :value="k8sContainer" @input="k8sContainer = $event.target.value" />
-          </div>
-        </div>
-
-        <div :elseif="kind === 'helm'" class="form-row">
-          <div>
-            <label for="h-rel">Release</label>
-            <input id="h-rel" type="text" required placeholder="my-app" :value="helmRelease" @input="helmRelease = $event.target.value" />
-          </div>
-          <div>
-            <label for="h-ns">Namespace</label>
-            <input id="h-ns" type="text" required :value="helmNamespace" @input="helmNamespace = $event.target.value" />
-          </div>
-          <div>
-            <label for="h-ch">Chart (path or oci://...)</label>
-            <input id="h-ch" type="text" required placeholder="oci://ghcr.io/org/charts/app" :value="helmChart" @input="helmChart = $event.target.value" />
-          </div>
-        </div>
-
-        <div :elseif="kind === 'webhook'">
-          <label for="w-url">Webhook URL</label>
-          <input id="w-url" type="text" required placeholder="https://hooks.example.com/deploy" :value="webhookUrl" @input="webhookUrl = $event.target.value" />
-        </div>
-
-        <div :else>
-          <label for="sc-cmd">Command argv (comma-separated, absolute path first)</label>
-          <input id="sc-cmd" type="text" required :value="scriptCommand" @input="scriptCommand = $event.target.value" />
-        </div>
-        <div class="form-row target-name-row">
-          <div>
-            <label for="t-name">Name <span class="muted">(optional)</span></label>
-            <input
-              id="t-name"
-              type="text"
-              class="mono"
-              autocomplete="off"
-              spellcheck="false"
-              pattern="[a-z0-9][a-z0-9_\-]{0,47}"
-              :placeholder="autoSlug()"
-              :readonly="editing"
-              :value="name"
-              :aria-invalid="nameInvalid ? 'true' : 'false'"
-              @input="name = $event.target.value.toLowerCase()"
-            />
-            <p class="field-hint">{{ editing ? "The name can't be changed once the target exists." : "Leave empty to use the suggested name. Deploys reference the target by it." }}</p>
-          </div>
-        </div>
+        <TargetFields :form="form" :targets="targets" :ssh-keys="sshKeys" :editing="editing" />
       </div>
 
       <div :else class="wizard-review">
         <dl class="review-list">
-          <div><dt>Type</dt><dd>{{ TARGET_TYPES[kind].name }}</dd></div>
-          <div><dt>Name</dt><dd class="mono">{{ editing ? name : (name.trim() || autoSlug()) }}</dd></div>
-          <div><dt>Endpoint</dt><dd class="mono">{{ draftSummary }}</dd></div>
-          <div :if="kind === 'ssh'"><dt>SSH key</dt><dd class="mono">{{ sshKeyName || "Host default agent / key" }}</dd></div>
+          <div><dt>Type</dt><dd>{{ TARGET_TYPES[form.kind].name }}</dd></div>
+          <div><dt>Name</dt><dd class="mono">{{ targetPayload(form, targets, editing).name }}</dd></div>
+          <div><dt>Endpoint</dt><dd class="mono">{{ draftSummary() }}</dd></div>
+          <div :if="form.kind === 'ssh'"><dt>SSH key</dt><dd class="mono">{{ form.sshKeyName || "Host default agent / key" }}</dd></div>
         </dl>
         <p class="muted tab-intro">{{ editing ? "Saving replaces this target's settings." : "The target can then be picked in a deploy's Deliveries step." }}</p>
       </div>

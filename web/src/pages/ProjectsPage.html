@@ -1,8 +1,25 @@
 <script :setup="{ modalOnly }">
   // `modalOnly`: mounted over another view (the Dashboard's "New deployment"
   // button) to show just the create dialog, without the project list.
-  const [{ store, apiGet, apiPost, navigate, notify, confirmAction }, fmt, { startSheetDrag }, EntityIcon, { highlightYaml }, { afterSubModalExit, focusSubModal, handleDialogEscape }] =
-    await $importAll(["../lib/api.js", "../lib/format.js", "../lib/sheet.js", "../components/EntityIcon.html", "../lib/yaml-highlight.js", "../lib/submodal.js"]);
+  const [
+    { store, apiGet, apiPost, navigate, notify, confirmAction },
+    fmt,
+    { startSheetDrag },
+    EntityIcon,
+    { highlightYaml },
+    { afterSubModalExit, focusSubModal, handleDialogEscape },
+    { TYPE_LIST, newTargetForm, targetPayload, nameInvalid },
+    TargetFields,
+  ] = await $importAll([
+    "../lib/api.js",
+    "../lib/format.js",
+    "../lib/sheet.js",
+    "../components/EntityIcon.html",
+    "../lib/yaml-highlight.js",
+    "../lib/submodal.js",
+    "../lib/targets.js",
+    "../components/TargetFields.html",
+  ]);
 
   let yamlProjects = [];
   // Path of the YAML config file the server loaded, if it reports one.
@@ -88,6 +105,53 @@
 
 
   $: isOwner = store.user?.role === "owner";
+
+  // Step 4 can create a target on the spot (owners): the "+ New target…"
+  // option swaps the picker for the shared target fields.
+  const NEW_TARGET = "__new__";
+  let newTargetMode = false;
+  let tForm = newTargetForm();
+  let sshKeys = [];
+
+  const enterNewTarget = async () => {
+    newTargetMode = true;
+    tForm = newTargetForm();
+    try {
+      sshKeys = (await apiGet("/api/admin/ssh-keys")).keys || [];
+    } catch {
+      sshKeys = [];
+    }
+  };
+
+  const onDelivTargetChange = (value) => {
+    if (value === NEW_TARGET) {
+      enterNewTarget();
+      return;
+    }
+    newTargetMode = false;
+    newDelivTarget = value;
+  };
+
+  // Creates the ad-hoc target; returns its name, or "" when it is not valid yet.
+  const createAdHocTarget = async () => {
+    const panel = document.querySelector(".adhoc-target");
+    const fields = panel ? [...panel.querySelectorAll("input, select")] : [];
+    if (!fields.every((el) => el.reportValidity())) return "";
+    if (nameInvalid(tForm)) {
+      notify("err", "Name must be lowercase letters, digits, '-' or '_' (max 48).");
+      return "";
+    }
+    const payload = targetPayload(tForm, targets);
+    try {
+      const res = await apiPost("/api/admin/targets", payload);
+      notify("ok", res.message || `Created target '${payload.name}'.`);
+      targets = (await apiGet("/api/admin/targets")).targets || [];
+      return payload.name;
+    } catch (e) {
+      notify("err", e.message);
+      return "";
+    }
+  };
   $: stepIndex = activeTab === "triggers" ? 1 : activeTab === "fetches" ? 2 : activeTab === "transforms" ? 3 : 4;
 
   const loadBranches = async (fullName) => {
@@ -549,6 +613,8 @@
 
     newDelivEnv = "production";
     newDelivTarget = targets.length > 0 ? targets[0].name : "";
+    newTargetMode = false;
+    tForm = newTargetForm();
   };
 
   const getDialog = () => document.getElementById("deploy-modal");
@@ -739,6 +805,8 @@
     addOpener = document.activeElement;
     addClosing = false;
     addOpen = true;
+    // Nothing to pick yet: an owner goes straight to creating the target.
+    if (activeTab === "deliveries" && targets.length === 0 && isOwner && !newTargetMode) enterNewTarget();
     focusSubModal(getDialog());
   };
 
@@ -774,8 +842,9 @@
     openTrigger(provider);
   };
 
-  const submitAdd = () => {
-    if (ADDERS[activeTab]()) closeAdd();
+  const submitAdd = async () => {
+    if (busy) return;
+    if (await ADDERS[activeTab]()) closeAdd();
   };
 
   // Closing with typed but unadded values asks before dropping them.
@@ -1199,8 +1268,20 @@
   };
 
   // --- Stage 04: Deliveries --------------------------------------------------
-  const addDelivery = () => {
-    if (!newDelivEnv.trim() || !newDelivTarget.trim()) {
+  const addDelivery = async () => {
+    if (!newDelivEnv.trim()) {
+      notify("err", "Environment is required.");
+      return false;
+    }
+    if (newTargetMode) {
+      busy = true;
+      const created = await createAdHocTarget();
+      busy = false;
+      if (!created) return false;
+      newDelivTarget = created;
+      newTargetMode = false;
+    }
+    if (!newDelivTarget.trim()) {
       notify("err", "Environment and target destination are required.");
       return false;
     }
@@ -2287,10 +2368,11 @@
         <div class="form-row">
           <div>
             <label for="dl-tgt">Target</label>
-            <select id="dl-tgt" class="cselect" :value="newDelivTarget" @change="newDelivTarget = $event.target.value">
+            <select id="dl-tgt" class="cselect" :value="newTargetMode ? NEW_TARGET : newDelivTarget" @change="onDelivTargetChange($event.target.value)">
               <button type="button"><selectedcontent></selectedcontent></button>
               <option value=""><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>Select target…</option>
               <option :each="t in targets" :value="t.name"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>{{ t.name }} ({{ t.kind }})</option>
+              <option :if="isOwner" :value="NEW_TARGET"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New target…</option>
             </select>
           </div>
           <div class="typeahead">
@@ -2325,8 +2407,19 @@
                 </ul>
               </div>
         </div>
-        <p class="muted" :if="targets.length === 0">
-          No targets defined yet. Create one in <a class="link" href="/targets/" @click.prevent="goTargets">Targets</a>.
+        <div class="adhoc-target" :if="newTargetMode">
+          <div class="adhoc-target-head">
+            <label for="adhoc-type">New target type</label>
+            <select id="adhoc-type" class="cselect" :value="tForm.kind" @change="tForm.kind = $event.target.value">
+              <button type="button"><selectedcontent></selectedcontent></button>
+              <option :each="tt in TYPE_LIST" :value="tt.id">{{ tt.name }}</option>
+            </select>
+            <p class="field-hint">Saved as a reusable target when you add it; it also shows in Targets.</p>
+          </div>
+          <TargetFields :form="tForm" :targets="targets" :ssh-keys="sshKeys" :editing="false" />
+        </div>
+        <p class="muted" :elseif="targets.length === 0 && !isOwner">
+          No targets defined yet. An owner can create one in <a class="link" href="/targets/" @click.prevent="goTargets">Targets</a>.
         </p>
         </div>
         <div class="modal-foot">

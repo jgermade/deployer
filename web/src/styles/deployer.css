@@ -1983,6 +1983,19 @@ option:checked .opt-icon:not(.ok):not(.err):not(.run) {
   column-gap: var(--space-4);
 }
 
+/* Ad-hoc target in the deploy modal's Targets step. */
+.adhoc-target {
+  margin-top: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.adhoc-target-head {
+  margin-bottom: var(--space-3);
+}
+
 /* The optional target name closes the configure step, apart from the endpoint fields. */
 .target-name-row {
   margin-top: var(--space-2);
