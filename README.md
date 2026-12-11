@@ -75,6 +75,18 @@ and `/bin`, not `PATH`.
 - **helm** — runs `helm upgrade --install --atomic --wait` pinning `<image@digest>`
   and/or `<digest>` via `--set-string`.
 
+## Install
+
+```bash
+curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh
+```
+
+[`docs/setup.sh`](docs/setup.sh) offers to install, reinstall, update or uninstall
+`/usr/local/bin/deployer` (Linux x86_64/arm64, macOS Apple silicon). Every archive is
+checked against the release's `SHA256SUMS.txt`. Pass the action to skip the menu, e.g.
+`… | sh -s -- update`; see `sh setup.sh --help` for `--version`, `--prefix`,
+`--service` (systemd unit, user and `/etc/deployer`), `--purge` and `--yes`.
+
 ## Deployment
 
 - **systemd**: copy the release binary to `/usr/local/bin/deployer`, place your
