@@ -39,9 +39,9 @@ use subtle::ConstantTimeEq as _;
 use url::Url;
 use uuid::Uuid;
 use webauthn_rs::prelude::{
-    CreationChallengeResponse, Passkey, PasskeyAuthentication, PasskeyRegistration,
-    PublicKeyCredential, RegisterPublicKeyCredential, RequestChallengeResponse, Webauthn,
-    WebauthnBuilder,
+    CreationChallengeResponse, DiscoverableAuthentication, DiscoverableKey, Passkey,
+    PasskeyAuthentication, PasskeyRegistration, PublicKeyCredential, RegisterPublicKeyCredential,
+    RequestChallengeResponse, Webauthn, WebauthnBuilder,
 };
 
 use crate::admin::ui::{EnvironmentSummary, SetupView};
@@ -54,6 +54,9 @@ const OTP_TTL_SECS: u64 = 600;
 const MAX_OTP_ATTEMPTS: i64 = 5;
 const CHALLENGE_TTL_SECS: u64 = 300;
 const MAX_PENDING_CHALLENGES: usize = 256;
+/// Sign-ins without an email are open to anyone, so they may hold at most this
+/// many of the pending ceremonies and never crowd out the others.
+const MAX_PENDING_DISCOVERABLE: usize = MAX_PENDING_CHALLENGES / 2;
 const DASHBOARD_DEPLOY_LIMIT: u32 = 50;
 const DASHBOARD_DENIAL_LIMIT: u32 = 30;
 const MAX_PASSKEY_NAME_LEN: usize = 64;
@@ -96,6 +99,8 @@ enum PendingCeremony {
         email: String,
         state: PasskeyAuthentication,
     },
+    /// Passkey sign-in without an email: the credential names the user.
+    Discoverable { state: DiscoverableAuthentication },
 }
 
 struct PendingChallenge {
@@ -157,6 +162,15 @@ impl AdminState {
         map.retain(|_, v| v.expires_at > now);
         if map.len() >= MAX_PENDING_CHALLENGES {
             return Err("too many pending authentication ceremonies; try again shortly");
+        }
+        if matches!(ceremony, PendingCeremony::Discoverable { .. })
+            && map
+                .values()
+                .filter(|c| matches!(c.ceremony, PendingCeremony::Discoverable { .. }))
+                .count()
+                >= MAX_PENDING_DISCOVERABLE
+        {
+            return Err("too many pending passkey sign-ins; try again shortly");
         }
         let id = random_token_b64url(24);
         map.insert(
@@ -654,7 +668,24 @@ struct PasskeyAuthFinishRequest {
 #[derive(Debug, Serialize)]
 struct PasskeyRegisterStartResponse {
     challenge_id: String,
-    options: CreationChallengeResponse,
+    options: serde_json::Value,
+}
+
+/// Registration options asking for a discoverable ("resident") passkey, so the
+/// account can sign in later without typing its email. `preferred` still lets
+/// a security key without free slots register a non-resident one; the server
+/// does not require either kind.
+fn prefer_resident_key(options: &CreationChallengeResponse) -> serde_json::Value {
+    let mut value = serde_json::to_value(options).unwrap_or(serde_json::Value::Null);
+    if let Some(public_key) = value.get_mut("publicKey").and_then(|v| v.as_object_mut()) {
+        let selection = public_key
+            .entry("authenticatorSelection")
+            .or_insert_with(|| json!({}));
+        if let Some(sel) = selection.as_object_mut() {
+            sel.insert("residentKey".to_owned(), json!("preferred"));
+        }
+    }
+    value
 }
 
 #[derive(Debug, Deserialize)]
@@ -1162,6 +1193,29 @@ async fn passkey_login_start<B: Backends>(
     if admin_state.is_setup_mode() {
         return json_error(StatusCode::CONFLICT, "initial setup is required");
     }
+    // No email: the browser offers the passkeys it holds for this site and
+    // the chosen one names the account (checked again in finish).
+    if req.email.trim().is_empty() {
+        let (options, state) = match admin_state.webauthn.start_discoverable_authentication() {
+            Ok(pair) => pair,
+            Err(e) => {
+                tracing::error!(error = %e, "cannot start discoverable passkey authentication");
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+            }
+        };
+        let challenge_id =
+            match admin_state.insert_challenge(PendingCeremony::Discoverable { state }, now()) {
+                Ok(id) => id,
+                Err(msg) => return json_error(StatusCode::TOO_MANY_REQUESTS, msg),
+            };
+        return with_security_headers(
+            Json(PasskeyAuthStartResponse {
+                challenge_id,
+                options,
+            })
+            .into_response(),
+        );
+    }
     let normalized_email = normalize_email(&req.email);
     if !normalized_email.is_empty()
         && let Err(retry) = app.rate_limiter.check(
@@ -1244,27 +1298,33 @@ async fn passkey_login_finish<B: Backends>(
         return json_error(StatusCode::NOT_FOUND, "admin panel is disabled");
     };
     let now_secs = now();
-    let Some(PendingCeremony::Authenticate { email, state }) =
-        admin_state.take_challenge(&req.challenge_id, now_secs)
-    else {
-        return json_error(StatusCode::BAD_REQUEST, "challenge expired or invalid");
-    };
-
-    // Re-check policy at completion time.
-    let role = lookup_user_role(&app, &email).await;
-    let Ok((canonical_email, _)) = authorize_admin_login(&app.config(), &email, role) else {
-        return json_error(StatusCode::FORBIDDEN, "forbidden");
-    };
-
-    let auth_result = match admin_state
-        .webauthn
-        .finish_passkey_authentication(&req.credential, &state)
-    {
-        Ok(res) => res,
-        Err(e) => {
-            tracing::info!(error = %e, email = %canonical_email, "passkey authentication rejected");
-            return json_error(StatusCode::UNAUTHORIZED, "passkey verification failed");
+    let ceremony = admin_state.take_challenge(&req.challenge_id, now_secs);
+    let (canonical_email, auth_result) = match ceremony {
+        Some(PendingCeremony::Authenticate { email, state }) => {
+            // Re-check policy at completion time.
+            let role = lookup_user_role(&app, &email).await;
+            let Ok((canonical_email, _)) = authorize_admin_login(&app.config(), &email, role)
+            else {
+                return json_error(StatusCode::FORBIDDEN, "forbidden");
+            };
+            match admin_state
+                .webauthn
+                .finish_passkey_authentication(&req.credential, &state)
+            {
+                Ok(res) => (canonical_email, res),
+                Err(e) => {
+                    tracing::info!(error = %e, email = %canonical_email, "passkey authentication rejected");
+                    return json_error(StatusCode::UNAUTHORIZED, "passkey verification failed");
+                }
+            }
         }
+        Some(PendingCeremony::Discoverable { state }) => {
+            match finish_discoverable(&app, admin_state, &req.credential, state).await {
+                Ok(pair) => pair,
+                Err(resp) => return resp,
+            }
+        }
+        _ => return json_error(StatusCode::BAD_REQUEST, "challenge expired or invalid"),
     };
 
     let cred_id = URL_SAFE_NO_PAD.encode(auth_result.cred_id().as_slice());
@@ -1305,6 +1365,58 @@ async fn passkey_login_finish<B: Backends>(
         res.headers_mut().insert(SET_COOKIE, val);
     }
     with_security_headers(res)
+}
+
+/// Completes a sign-in without email: the credential's user handle and id must
+/// match a stored passkey, whose owner must still be allowed to sign in. Every
+/// failure answers the same, so it tells nothing about which accounts exist.
+async fn finish_discoverable<B: Backends>(
+    app: &Arc<App<B>>,
+    admin_state: &AdminState,
+    credential: &PublicKeyCredential,
+    state: DiscoverableAuthentication,
+) -> Result<(String, webauthn_rs::prelude::AuthenticationResult), Response> {
+    let rejected = || json_error(StatusCode::UNAUTHORIZED, "passkey verification failed");
+    let (user_uuid, cred_id) = admin_state
+        .webauthn
+        .identify_discoverable_authentication(credential)
+        .map_err(|e| {
+            tracing::info!(error = %e, "discoverable passkey not identified");
+            rejected()
+        })?;
+    let cred_b64 = URL_SAFE_NO_PAD.encode(cred_id);
+    let record = app
+        .with_store(move |s| s.find_admin_passkey_by_credential_id(&cred_b64))
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "cannot look up passkey");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+        })?
+        .filter(|r| r.user_uuid == user_uuid.to_string())
+        .ok_or_else(|| {
+            tracing::info!("discoverable passkey is not registered here");
+            rejected()
+        })?;
+
+    let role = lookup_user_role(app, &record.email).await;
+    let Ok((canonical_email, _)) = authorize_admin_login(&app.config(), &record.email, role) else {
+        return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
+    };
+    let passkey: Passkey = serde_json::from_str(&record.passkey_json).map_err(|e| {
+        tracing::error!(error = %e, "corrupt stored passkey");
+        json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+    })?;
+    // The `_v2` variant needs `Credential`, which webauthn-rs only exposes
+    // behind a `danger-*` feature; this one checks the same single key.
+    #[allow(deprecated)]
+    let result = admin_state
+        .webauthn
+        .finish_discoverable_authentication(credential, state, &[DiscoverableKey::from(&passkey)])
+        .map_err(|e| {
+            tracing::info!(error = %e, email = %canonical_email, "passkey authentication rejected");
+            rejected()
+        })?;
+    Ok((canonical_email, result))
 }
 
 // --- Handlers: dashboard, detail, cancel, rollback -------------------------
@@ -2097,7 +2209,7 @@ async fn passkey_register_start<B: Backends>(
     with_security_headers(
         Json(PasskeyRegisterStartResponse {
             challenge_id,
-            options,
+            options: prefer_resident_key(&options),
         })
         .into_response(),
     )

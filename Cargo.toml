@@ -41,7 +41,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
-webauthn-rs = { version = "0.6", default-features = false }
+# conditional-ui: passkey sign-in without typing the email (discoverable credentials).
+webauthn-rs = { version = "0.6", default-features = false, features = ["conditional-ui"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [workspace.lints.rust]

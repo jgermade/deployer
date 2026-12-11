@@ -764,6 +764,11 @@ async fn passkey_endpoints_enforce_auth_csrf_and_ownership() {
         body["options"]["publicKey"]["user"]["displayName"],
         "DeployMatic:ops@example.com"
     );
+    // New passkeys are asked to be discoverable, for sign-in without email.
+    assert_eq!(
+        body["options"]["publicKey"]["authenticatorSelection"]["residentKey"],
+        "preferred"
+    );
 
     // Passkey rename/delete is scoped to the authenticated admin's own passkeys.
     let other_pk = h
@@ -3896,4 +3901,71 @@ async fn managed_secrets_are_write_only_and_guarded_while_in_use() {
         .expect("text");
     assert!(audit.contains("secret.upsert") && audit.contains("secret.delete"));
     assert!(!audit.contains(value) && !audit.contains("tok-2"));
+}
+
+/// Passkey sign-in without an email: the start names no account and lists no
+/// credentials; a bogus answer is refused without saying whose it would be.
+#[tokio::test]
+async fn passkey_sign_in_without_email_reveals_no_account() {
+    let h = start_admin(0).await;
+    let start = h
+        .http
+        .post(format!("{}/auth/passkey/start", h.base))
+        .json(&json!({ "email": "" }))
+        .send()
+        .await
+        .expect("discoverable start");
+    assert_eq!(start.status(), StatusCode::OK);
+    let body: Value = start.json().await.expect("json");
+    let pk = &body["options"]["publicKey"];
+    assert!(
+        pk["allowCredentials"]
+            .as_array()
+            .is_none_or(|a| a.is_empty()),
+        "{pk}"
+    );
+    assert_eq!(pk["userVerification"], "required");
+    let challenge_id = body["challenge_id"].as_str().expect("challenge id");
+
+    // A credential nobody registered (bad user handle) is rejected.
+    let finish = h
+        .http
+        .post(format!("{}/auth/passkey/finish", h.base))
+        .json(&json!({
+            "challenge_id": challenge_id,
+            "credential": {
+                "id": "AAAA",
+                "rawId": "AAAA",
+                "type": "public-key",
+                "response": {
+                    "authenticatorData": "AAAA",
+                    "clientDataJSON": "AAAA",
+                    "signature": "AAAA",
+                    "userHandle": "AAAAAAAAAAAAAAAAAAAAAA"
+                },
+                "extensions": {}
+            }
+        }))
+        .send()
+        .await
+        .expect("finish");
+    assert_eq!(finish.status(), StatusCode::UNAUTHORIZED);
+    assert!(finish.headers().get(reqwest::header::SET_COOKIE).is_none());
+
+    // The challenge is single-use.
+    let again = h
+        .http
+        .post(format!("{}/auth/passkey/finish", h.base))
+        .json(&json!({
+            "challenge_id": challenge_id,
+            "credential": {
+                "id": "AAAA", "rawId": "AAAA", "type": "public-key",
+                "response": { "authenticatorData": "AAAA", "clientDataJSON": "AAAA", "signature": "AAAA", "userHandle": null },
+                "extensions": {}
+            }
+        }))
+        .send()
+        .await
+        .expect("finish again");
+    assert_eq!(again.status(), StatusCode::BAD_REQUEST);
 }

@@ -97,19 +97,28 @@
   };
 
   const handlePasskey = async () => {
+    // The email is optional: without it the browser offers the passkeys it
+    // holds for this site, and the chosen one names the account.
     const field = document.getElementById("login-email");
-    if (!email.trim() || (field && !field.checkValidity())) {
-      errorMsg = "Enter your email first.";
-      field?.focus();
+    const typed = email.trim();
+    if (typed && field && !field.checkValidity()) {
+      errorMsg = "Check the email, or clear it to pick a passkey.";
+      field.focus();
       return;
     }
     busy = true;
     errorMsg = "";
     try {
-      await loginWithPasskey(email.trim());
+      await loginWithPasskey(typed);
       notify("ok", "Signed in with passkey.");
     } catch (e) {
-      errorMsg = e.message;
+      // Security keys registered before passkeys were saved on the key itself
+      // can only be used once the email says whose they are.
+      // The browser reports "no passkey here" and "cancelled" alike, as
+      // NotAllowedError, with a message that does not help.
+      if (typed) errorMsg = e.message;
+      else if (e.name === "NotAllowedError") errorMsg = "No passkey was used. If yours is on a security key, type your email and try again.";
+      else errorMsg = `${e.message} If you use a security key, type your email and try again.`;
     } finally {
       busy = false;
     }
@@ -157,7 +166,7 @@
     </div>
 
     <form :if="tab === 'email'" @submit.prevent="requestOtp">
-      <p class="muted auth-hint">Get a {{ CODE_LEN }}-digit code by email, or use the passkey on this device or your security key.</p>
+      <p class="muted auth-hint">Get a {{ CODE_LEN }}-digit code by email, or use a passkey: no email needed.</p>
       <label for="login-email">Email</label>
       <input
         id="login-email"
