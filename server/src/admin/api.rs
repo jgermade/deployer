@@ -1221,6 +1221,10 @@ async fn deploy_dispatch<B: Backends>(
                 AdminDenial::InvalidVersion(_) => {
                     json_error(StatusCode::BAD_REQUEST, &denial.to_string())
                 }
+                AdminDenial::ManualDispatchDisabled(_) => json_error(
+                    StatusCode::FORBIDDEN,
+                    "This deploy has no manual trigger; add one to dispatch it by hand.",
+                ),
                 AdminDenial::UnknownProject(_) | AdminDenial::UnknownEnvironment(_) => {
                     json_error(StatusCode::NOT_FOUND, &denial.to_string())
                 }

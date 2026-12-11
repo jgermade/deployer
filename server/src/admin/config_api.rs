@@ -2813,6 +2813,14 @@ fn validate_project_config(config: &serde_json::Value) -> Result<(), String> {
             if let Some(p) = non_empty_str(t.get("ref_pattern")) {
                 check_pattern(&p).map_err(|e| format!("Trigger {}: {e}", i + 1))?;
             }
+            if let Some(role) = non_empty_str(t.get("min_role"))
+                && deployer_config::AdminRole::parse(&role).is_none()
+            {
+                return Err(format!(
+                    "Trigger {}: who may dispatch must be member, admin or owner.",
+                    i + 1
+                ));
+            }
         }
     }
     if let Some(deliveries) = config

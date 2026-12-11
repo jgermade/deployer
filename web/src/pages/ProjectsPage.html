@@ -40,6 +40,14 @@
   let glRegisteringHook = false;
   let newTrigProvider = "github";
   let newTrigKind = "github_release";
+  // Manual trigger: minimum admin-panel role allowed to dispatch (enforced by policy).
+  let newTrigMinRole = "admin";
+  const DISPATCH_ROLES = {
+    member: { label: "Anyone", hint: "Every signed-in user: members, admins and owners." },
+    admin: { label: "Admins and owners", hint: "Members can see the deploy but not dispatch it." },
+    owner: { label: "Owners only", hint: "Only owners can dispatch this deploy." },
+  };
+  const dispatchRoleLabel = (role) => (DISPATCH_ROLES[role] || DISPATCH_ROLES.admin).label;
   let newTrigIssuer = "github";
   let newTrigSub = "repo:org/app:environment:production";
   let newTrigRepo = "";
@@ -380,6 +388,7 @@
       newTrigIssuer = "oidc";
     } else {
       newTrigKind = "manual";
+      newTrigMinRole = "admin";
     }
   };
 
@@ -927,7 +936,7 @@
         {
           kind: "manual",
           provider: "manual",
-          summary: "Manual UI dispatch (owner / admin)",
+          min_role: DISPATCH_ROLES[newTrigMinRole] ? newTrigMinRole : "admin",
         },
       ];
     }
@@ -975,7 +984,8 @@
     if (t.kind === "custom_webhook") {
       return t.endpoint || `/v1/webhooks/custom/${deployName || "<deploy>"}/${defaultEnv || "production"}`;
     }
-    return t.summary || "Dispatched from the dashboard";
+    // Triggers saved before roles existed mean admins and owners.
+    return `Dispatched from the dashboard · ${dispatchRoleLabel(t.min_role || "admin")}`;
   };
 
   // --- Stage 02: Fetches -----------------------------------------------------
@@ -1960,9 +1970,16 @@
         </div>
 
         <!-- Provider: Manual -->
-        <p class="muted" :else>
-          Allows <strong>owner</strong> and <strong>admin</strong> users to dispatch this deploy manually from the dashboard.
-        </p>
+        <div :else>
+          <label for="tr-manual-role">Who can dispatch</label>
+          <select id="tr-manual-role" class="cselect" :value="newTrigMinRole" @change="newTrigMinRole = $event.target.value">
+            <button type="button"><selectedcontent></selectedcontent></button>
+            <option value="member"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>Anyone</option>
+            <option value="admin"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>Admins and owners</option>
+            <option value="owner"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 4 3 12h14l3-12-6 7-4-7-4 7-6-7zM5 20h14"/></svg>Owners only</option>
+          </select>
+          <p class="field-hint">{{ DISPATCH_ROLES[newTrigMinRole].hint }} Without a manual trigger, nobody can dispatch this deploy by hand.</p>
+        </div>
         </div>
         <div class="modal-foot">
           <button type="button" class="btn ghost" @click="cancelAdd">Cancel</button>

@@ -2596,6 +2596,33 @@ async fn deploy_config_rejects_slugs_envs_and_patterns_the_runtime_cannot_use() 
         );
     }
 
+    // Manual trigger: who may dispatch is member, admin or owner.
+    for (role, ok) in [
+        ("member", true),
+        ("admin", true),
+        ("owner", true),
+        ("root", false),
+    ] {
+        let mut cfg = base_config();
+        cfg["triggers"]
+            .as_array_mut()
+            .expect("triggers")
+            .push(json!({ "kind": "manual", "provider": "manual", "min_role": role }));
+        let (status, body) = upsert("web-api", cfg).await;
+        if ok {
+            assert_eq!(status, StatusCode::OK, "{role}: {body}");
+        } else {
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{role}");
+            assert!(
+                body["error"]
+                    .as_str()
+                    .unwrap_or("")
+                    .starts_with("Trigger 2:"),
+                "{body}"
+            );
+        }
+    }
+
     // Fetch version pattern.
     let mut cfg = base_config();
     cfg["fetches"][0]["version_pattern"] = json!("^v(?<!x)\\d+$");

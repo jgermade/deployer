@@ -332,6 +332,16 @@ pub struct Project {
     #[serde(default)]
     pub github_repo: Option<String>,
     pub environments: BTreeMap<Name, Environment>,
+    /// Minimum admin-panel role allowed to dispatch this project manually, or
+    /// `None` when manual dispatch is off. Not part of the YAML schema: YAML
+    /// projects keep the historical "admin and above"; UI-managed projects take
+    /// it from their manual trigger (none means no manual dispatch).
+    #[serde(skip_deserializing, default = "default_manual_dispatch")]
+    pub manual_dispatch: Option<AdminRole>,
+}
+
+fn default_manual_dispatch() -> Option<AdminRole> {
+    Some(AdminRole::Admin)
 }
 
 #[derive(Debug, Clone, Deserialize)]

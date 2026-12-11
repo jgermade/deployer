@@ -174,10 +174,12 @@ impl AdminAction<'_> {
     /// Minimum role required to perform this action.
     pub fn required_role(self) -> AdminRole {
         match self {
-            Self::ViewDashboard | Self::ManageOwnPasskeys => AdminRole::Member,
-            Self::CancelQueuedDeploy { .. }
-            | Self::Rollback { .. }
-            | Self::TriggerDeploy { .. } => AdminRole::Admin,
+            // TriggerDeploy: the per-project minimum (`Project::manual_dispatch`)
+            // is checked once the project is known.
+            Self::ViewDashboard | Self::ManageOwnPasskeys | Self::TriggerDeploy { .. } => {
+                AdminRole::Member
+            }
+            Self::CancelQueuedDeploy { .. } | Self::Rollback { .. } => AdminRole::Admin,
             Self::ManageUsers | Self::ManageSettings => AdminRole::Owner,
         }
     }
@@ -216,6 +218,8 @@ pub enum AdminDenial {
     UnknownEnvironment(String),
     #[error("version {0:?} does not match the project's version pattern")]
     InvalidVersion(String),
+    #[error("project {0:?} has no manual trigger")]
+    ManualDispatchDisabled(String),
 }
 
 /// Normalizes an email address for comparison.
@@ -297,6 +301,15 @@ pub fn authorize_admin(
                 .environments
                 .get_key_value(environment)
                 .ok_or_else(|| AdminDenial::UnknownEnvironment(environment.to_owned()))?;
+            let min_role = project_config
+                .manual_dispatch
+                .ok_or_else(|| AdminDenial::ManualDispatchDisabled(project_name.to_string()))?;
+            if role < min_role {
+                return Err(AdminDenial::InsufficientRole {
+                    role,
+                    required: min_role,
+                });
+            }
             if !project_config.artifact.version_pattern.is_match(version) {
                 return Err(AdminDenial::InvalidVersion(version.to_owned()));
             }

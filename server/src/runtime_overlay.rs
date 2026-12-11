@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use deployer_config::{
-    AllowRule, Artifact, Config, CosignIdentity, Environment, GitHubAppConfig,
+    AdminRole, AllowRule, Artifact, Config, CosignIdentity, Environment, GitHubAppConfig,
     GitHubDeploymentRule, Name, Project, Target, VersionPattern,
 };
 use deployer_store::{ManagedProjectRecord, ManagedTargetRecord, Store};
@@ -430,10 +430,17 @@ fn convert_managed_project(
     let mut allow_rules = Vec::new();
     let mut gh_rules = Vec::new();
     let mut github_repo: Option<String> = None;
+    // No manual trigger, no manual dispatch.
+    let mut manual_dispatch: Option<AdminRole> = None;
 
     for t in &trigger_list {
         let kind = t.get("kind").and_then(Value::as_str).unwrap_or("");
         match kind {
+            "manual" => {
+                let role = manual_trigger_min_role(t);
+                // Several manual triggers: the most permissive one applies.
+                manual_dispatch = Some(manual_dispatch.map_or(role, |r| r.min(role)));
+            }
             "oidc" | "github_oidc" | "gitlab_oidc" => {
                 let default_issuer = if kind == "gitlab_oidc" {
                     "gitlab"
@@ -570,8 +577,22 @@ fn convert_managed_project(
             },
             github_repo,
             environments,
+            manual_dispatch,
         },
     ))
+}
+
+/// Minimum role of a manual trigger. A trigger saved before roles existed means
+/// "admin and above", as manual dispatch always did; an unreadable value fails
+/// closed to owners only.
+fn manual_trigger_min_role(t: &Value) -> AdminRole {
+    match t.get("min_role").and_then(Value::as_str).map(str::trim) {
+        None | Some("") => AdminRole::Admin,
+        Some(v) => AdminRole::parse(v).unwrap_or_else(|| {
+            tracing::warn!(min_role = %v, "unknown manual trigger role; owners only");
+            AdminRole::Owner
+        }),
+    }
 }
 
 fn extract_triggers(val: &Value) -> Vec<Value> {
@@ -793,6 +814,58 @@ projects:
             .expect("one environment")
             .allow_github_deployments
             .clone()
+    }
+
+    fn manual_dispatch(triggers: Value) -> Option<AdminRole> {
+        let cfg = Config::from_yaml(BASE).expect("config");
+        let targets = HashMap::from([("runner".to_owned(), script_target())]);
+        let rec = project(json!({
+            "triggers": triggers,
+            "fetches": [{ "source": "oci", "image": "ghcr.io/acme/web-api" }],
+            "deliveries": [{ "environment": "production", "target": "runner" }]
+        }));
+        let (_, project) =
+            convert_managed_project(&rec, &cfg, &targets, "aud").expect("project converts");
+        project.manual_dispatch
+    }
+
+    #[test]
+    fn manual_trigger_sets_the_minimum_dispatch_role() {
+        let manual =
+            |role: &str| json!({ "kind": "manual", "provider": "manual", "min_role": role });
+        // No manual trigger: no manual dispatch.
+        assert_eq!(
+            manual_dispatch(json!([{ "kind": "github_release", "github_repo": "acme/web-api" }])),
+            None
+        );
+        assert_eq!(manual_dispatch(json!([])), None);
+        assert_eq!(
+            manual_dispatch(json!([manual("member")])),
+            Some(AdminRole::Member)
+        );
+        assert_eq!(
+            manual_dispatch(json!([manual("admin")])),
+            Some(AdminRole::Admin)
+        );
+        assert_eq!(
+            manual_dispatch(json!([manual("owner")])),
+            Some(AdminRole::Owner)
+        );
+        // Saved before roles existed: admin and above, as before.
+        assert_eq!(
+            manual_dispatch(json!([{ "kind": "manual", "provider": "manual" }])),
+            Some(AdminRole::Admin)
+        );
+        // Unreadable role fails closed to owners only.
+        assert_eq!(
+            manual_dispatch(json!([manual("root")])),
+            Some(AdminRole::Owner)
+        );
+        // Several manual triggers: the most permissive applies.
+        assert_eq!(
+            manual_dispatch(json!([manual("owner"), manual("member")])),
+            Some(AdminRole::Member)
+        );
     }
 
     #[test]
