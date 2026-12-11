@@ -198,21 +198,21 @@
 
   <div class="section-bar"><h2>Pipeline progress</h2></div>
   <div class="card">
-    <div class="modal-stepper" role="tablist" aria-label="Stepper demo">
+    <div class="modal-stepper stepper-plain" role="tablist" aria-label="Stepper demo">
       <button type="button" role="tab" class="step-btn" :class.active="demoStep === 1" :class.has-items="demoStep !== 1" :aria-selected="demoStep === 1" @click="demoStep = 1">
-        <span class="step-num">1</span><span class="step-label">Triggers</span><span class="count">1</span>
+        <span class="step-label">Triggers</span><span class="count">1</span>
       </button>
       <span class="step-line" :class.done="demoStep > 1" aria-hidden="true"></span>
       <button type="button" role="tab" class="step-btn" :class.active="demoStep === 2" :aria-selected="demoStep === 2" @click="demoStep = 2">
-        <span class="step-num">2</span><span class="step-label">Fetches</span>
+        <span class="step-label">Fetches</span>
       </button>
       <span class="step-line" :class.done="demoStep > 2" aria-hidden="true"></span>
       <button type="button" role="tab" class="step-btn" :class.active="demoStep === 3" :aria-selected="demoStep === 3" @click="demoStep = 3">
-        <span class="step-num">3</span><span class="step-label">Transforms</span>
+        <span class="step-label">Transforms</span>
       </button>
       <span class="step-line" :class.done="demoStep > 3" aria-hidden="true"></span>
       <button type="button" role="tab" class="step-btn" :class.active="demoStep === 4" :aria-selected="demoStep === 4" @click="demoStep = 4">
-        <span class="step-num">4</span><span class="step-label">Deliveries</span>
+        <span class="step-label">Targets</span>
       </button>
     </div>
     <div class="stages">

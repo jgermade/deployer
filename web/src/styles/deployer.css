@@ -3695,23 +3695,6 @@ dialog.modal-dialog.confirm-dialog {
   display: inline;
 }
 
-.step-btn .step-num {
-  background: var(--surface);
-}
-
-.step-btn.active .step-num {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--surface);
-  box-shadow: var(--shadow-accent);
-}
-
-.step-btn.has-items:not(.active) .step-num {
-  background: var(--surface);
-  border-color: var(--brand);
-  color: var(--accent);
-}
-
 .step-line {
   flex: 1;
   min-width: var(--space-2);
@@ -3737,7 +3720,7 @@ dialog.modal-dialog.confirm-dialog {
 
 }
 
-/* Deploy stepper: labels and counters, no step numbers. Labels show on
+/* Modal steppers: labels (and counters), no step numbers. Labels show on
    phones too; the active step is a white pill. */
 .stepper-plain .step-label {
   display: inline;

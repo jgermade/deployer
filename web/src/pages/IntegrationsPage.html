@@ -707,19 +707,16 @@
     <button type="button" class="icon-btn" aria-label="Close" @click="closeWizard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
   </div>
 
-  <div class="modal-stepper" role="tablist" aria-label="Integration wizard steps">
+  <div class="modal-stepper stepper-plain" role="tablist" aria-label="Integration wizard steps">
     <button type="button" role="tab" class="step-btn" :class.active="wizStep === 1" :class.has-items="wizStep > 1" :aria-selected="wizStep === 1 ? 'true' : 'false'" :disabled="editingGh || wizStep === 4" @click="goToStep(1)">
-      <span class="step-num">1</span>
       <span class="step-label">Provider</span>
     </button>
     <span class="step-line" :class.done="wizStep > 1" aria-hidden="true"></span>
     <button type="button" role="tab" class="step-btn" :class.active="wizStep === 2" :class.has-items="wizStep > 2" :aria-selected="wizStep === 2 ? 'true' : 'false'" :disabled="wizStep === 4" @click="goToStep(2)">
-      <span class="step-num">2</span>
       <span class="step-label">Configure</span>
     </button>
     <span class="step-line" :class.done="wizStep > 2" aria-hidden="true"></span>
     <button type="button" role="tab" class="step-btn" :class.active="wizStep >= 3" :class.has-items="wizStep > 3" :aria-selected="wizStep >= 3 ? 'true' : 'false'" :disabled="wizStep === 4" @click="goToStep(3)">
-      <span class="step-num">3</span>
       <span class="step-label">Connect</span>
     </button>
   </div>

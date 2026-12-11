@@ -345,7 +345,7 @@
     <button type="button" class="icon-btn" aria-label="Close" @click="closeWizard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
   </div>
 
-  <div class="modal-stepper" role="tablist" aria-label="Target wizard steps">
+  <div class="modal-stepper stepper-plain" role="tablist" aria-label="Target wizard steps">
       <button
         type="button"
         role="tab"
@@ -355,7 +355,6 @@
         :aria-selected="wizardStep === 1 ? 'true' : 'false'"
         @click="goToStep(1)"
       >
-        <span class="step-num">1</span>
         <span class="step-label">Type</span>
       </button>
       <span class="step-line" :class.done="wizardStep > 1" aria-hidden="true"></span>
@@ -368,7 +367,6 @@
         :aria-selected="wizardStep === 2 ? 'true' : 'false'"
         @click="goToStep(2)"
       >
-        <span class="step-num">2</span>
         <span class="step-label">Configure</span>
       </button>
       <span class="step-line" :class.done="wizardStep > 2" aria-hidden="true"></span>
@@ -381,7 +379,6 @@
         :aria-selected="wizardStep === 3 ? 'true' : 'false'"
         @click="goToStep(3)"
       >
-        <span class="step-num">3</span>
         <span class="step-label">Review</span>
       </button>
   </div>
@@ -456,14 +453,12 @@
     <button type="button" class="icon-btn" aria-label="Close" @click="closeKeyWizard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
   </div>
 
-  <div class="modal-stepper" role="tablist" aria-label="Keypair wizard steps">
+  <div class="modal-stepper stepper-plain" role="tablist" aria-label="Keypair wizard steps">
     <button type="button" role="tab" class="step-btn" :class.active="keyStep === 1" :class.has-items="keyStep > 1" :aria-selected="keyStep === 1 ? 'true' : 'false'" :disabled="keyStep > 1">
-      <span class="step-num">1</span>
       <span class="step-label">Name</span>
     </button>
     <span class="step-line" :class.done="keyStep > 1" aria-hidden="true"></span>
     <button type="button" role="tab" class="step-btn" :class.active="keyStep === 2" :aria-selected="keyStep === 2 ? 'true' : 'false'" :disabled="keyStep < 2">
-      <span class="step-num">2</span>
       <span class="step-label">Install</span>
     </button>
   </div>
