@@ -242,6 +242,8 @@ const SPA_PAGES: &[&str] = &[
     "/deploys/{id}",
     "/users",
     "/settings",
+    "/keys",
+    // Old address of the Keys page, kept so bookmarks still open it.
     "/targets",
     "/integrations",
     "/projects",

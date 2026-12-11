@@ -2717,6 +2717,7 @@ async fn spa_routes_serve_index_without_404() {
         "/deploys",
         "/deploys/1",
         "/projects",
+        "/keys",
         "/targets",
         "/integrations",
         "/users",
@@ -3692,4 +3693,82 @@ async fn gitlab_integration_projects_branches_webhook_and_dispatch() {
         .await
         .expect("delete gitlab");
     assert_eq!(del.status(), StatusCode::OK);
+}
+
+/// A managed target lives as long as a deploy uses it: dropping it from the
+/// last deploy that delivers to it, or deleting that deploy, deletes it.
+#[tokio::test]
+async fn managed_targets_no_deploy_uses_are_deleted() {
+    let h = start_admin(0).await;
+    let (cookie, csrf) = login_with_otp(&h, "ops@example.com").await;
+
+    let post = |path: &str, body: Value| {
+        h.http
+            .post(format!("{}{path}", h.base))
+            .header(reqwest::header::COOKIE, &cookie)
+            .header("x-csrf-token", &csrf)
+            .json(&body)
+            .send()
+    };
+    for name in ["shared-runner", "only-a", "only-b"] {
+        let r = post(
+            "/api/admin/targets",
+            json!({ "name": name, "kind": "script", "config": { "command": ["/bin/true"] } }),
+        )
+        .await
+        .expect("create target");
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+    let deploy = |targets: &[&str]| {
+        json!({
+            "default_environment": "staging",
+            "triggers": [{ "kind": "manual" }],
+            "fetches": [{ "source": "oci", "image": "ghcr.io/acme/app" }],
+            "deliveries": targets
+                .iter()
+                .map(|t| json!({ "environment": "staging", "target": t }))
+                .collect::<Vec<_>>(),
+        })
+    };
+    for (name, targets) in [
+        ("app-a", ["shared-runner", "only-a"]),
+        ("app-b", ["shared-runner", "only-b"]),
+    ] {
+        let r = post(
+            "/api/admin/projects",
+            json!({ "name": name, "config": deploy(&targets) }),
+        )
+        .await
+        .expect("create deploy");
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+    let names = || {
+        let mut n: Vec<String> = h
+            .app
+            .store
+            .list_managed_targets()
+            .expect("list")
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        n.sort();
+        n
+    };
+
+    // app-a drops both targets: only-a goes, shared-runner stays for app-b.
+    let r = post(
+        "/api/admin/projects",
+        json!({ "name": "app-a", "config": deploy(&[]) }),
+    )
+    .await
+    .expect("update deploy");
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(names(), ["only-b", "shared-runner"]);
+
+    // Deleting app-b leaves nothing that uses its targets.
+    let r = post("/api/admin/projects/app-b/delete", json!({}))
+        .await
+        .expect("delete deploy");
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(names().is_empty(), "left: {:?}", names());
 }

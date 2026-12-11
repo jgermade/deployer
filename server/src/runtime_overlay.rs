@@ -625,7 +625,7 @@ fn extract_triggers(val: &Value) -> Vec<Value> {
     Vec::new()
 }
 
-fn extract_deliveries(val: &Value) -> Vec<(String, String)> {
+pub(crate) fn extract_deliveries(val: &Value) -> Vec<(String, String)> {
     let mut out = Vec::new();
     if let Some(arr) = val.get("deliveries").and_then(Value::as_array) {
         for item in arr {

@@ -64,7 +64,7 @@ export function settleConfirm(ok) {
 
 /**
  * Internal route form used by `store.path`: no trailing slash ("/" stays "/"),
- * so views can compare against "/targets" or match /^\/deploys\/(\d+)$/.
+ * so views can compare against "/keys" or match /^\/deploys\/(\d+)$/.
  */
 export function routePath(path) {
   const trimmed = String(path || "/").replace(/\/+$/, "");
@@ -72,7 +72,7 @@ export function routePath(path) {
 }
 
 /**
- * Canonical page URL: every page ends with a slash ("/targets/",
+ * Canonical page URL: every page ends with a slash ("/keys/",
  * "/deploys/7/"), which maps cleanly onto static hosting rewrites.
  * A query string or hash is kept as-is.
  */

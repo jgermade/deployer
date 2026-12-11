@@ -11,6 +11,7 @@
 //! `actor_email` and the exact `actor_role` held at the time of the change,
 //! with all secrets strictly redacted.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -2979,13 +2980,35 @@ async fn projects_upsert<B: Backends>(
         updated_at: db_time(now()),
         updated_by: auth.session.email.clone(),
     };
-    if let Err(e) = app
-        .with_store(move |s| s.upsert_managed_project(&rec))
+    let lookup = name.clone();
+    let previous = match app
+        .with_store(move |s| {
+            let previous = s
+                .list_managed_projects()?
+                .into_iter()
+                .find(|p| p.name == lookup)
+                .map(|p| p.config_json);
+            s.upsert_managed_project(&rec)?;
+            Ok(previous)
+        })
         .await
     {
-        tracing::error!(error = %e, "cannot save managed project");
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
-    }
+        Ok(previous) => previous,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot save managed project");
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+        }
+    };
+    // Targets this deploy stopped using.
+    let kept = delivery_targets(&body.config);
+    let dropped: BTreeSet<String> = previous
+        .as_deref()
+        .and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok())
+        .map(|v| delivery_targets(&v))
+        .unwrap_or_default()
+        .difference(&kept)
+        .cloned()
+        .collect();
 
     record_audit_event(
         &app,
@@ -3001,6 +3024,7 @@ async fn projects_upsert<B: Backends>(
     )
     .await;
 
+    prune_unused_targets(&app, &auth.session.email, auth.role.as_str(), dropped).await;
     app.sync_managed_overlay().await;
 
     json_ok(json!({
@@ -3027,10 +3051,17 @@ async fn projects_delete<B: Backends>(
 
     let name_store = name.clone();
     match app
-        .with_store(move |s| s.delete_managed_project(&name_store))
+        .with_store(move |s| {
+            let previous = s
+                .list_managed_projects()?
+                .into_iter()
+                .find(|p| p.name == name_store)
+                .map(|p| p.config_json);
+            Ok(s.delete_managed_project(&name_store)?.then_some(previous))
+        })
         .await
     {
-        Ok(true) => {
+        Ok(Some(previous)) => {
             record_audit_event(
                 &app,
                 &auth.session.email,
@@ -3041,14 +3072,78 @@ async fn projects_delete<B: Backends>(
                 json!({}),
             )
             .await;
+            let used = previous
+                .as_deref()
+                .and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok())
+                .map(|v| delivery_targets(&v))
+                .unwrap_or_default();
+            prune_unused_targets(&app, &auth.session.email, auth.role.as_str(), used).await;
             app.sync_managed_overlay().await;
             json_ok(json!({ "ok": true, "message": format!("Deleted project '{name}'.") }))
         }
-        Ok(false) => json_error(StatusCode::NOT_FOUND, "Project not found."),
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "Project not found."),
         Err(e) => {
             tracing::error!(error = %e, "cannot delete project");
             json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.")
         }
+    }
+}
+
+/// Names of the managed targets a UI-managed deploy config delivers to.
+fn delivery_targets(config: &serde_json::Value) -> BTreeSet<String> {
+    crate::runtime_overlay::extract_deliveries(config)
+        .into_iter()
+        .map(|(_, target)| target)
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// Managed targets belong to the deploys that use them: of `candidates`
+/// (targets a deploy just stopped using), every one that no deploy uses any
+/// more is deleted, and each deletion is audited. Checking and deleting run in
+/// one store call, so a deploy saved meanwhile cannot lose a target it uses.
+async fn prune_unused_targets<B: Backends>(
+    app: &Arc<App<B>>,
+    actor: &str,
+    role: &str,
+    candidates: BTreeSet<String>,
+) {
+    if candidates.is_empty() {
+        return;
+    }
+    let deleted = app
+        .with_store(move |s| {
+            let mut in_use = BTreeSet::new();
+            for p in s.list_managed_projects()? {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&p.config_json) {
+                    in_use.extend(delivery_targets(&v));
+                }
+            }
+            let mut deleted = Vec::new();
+            for name in candidates.into_iter().filter(|n| !in_use.contains(n)) {
+                if s.delete_managed_target(&name)? {
+                    deleted.push(name);
+                }
+            }
+            Ok(deleted)
+        })
+        .await;
+    match deleted {
+        Ok(names) => {
+            for name in names {
+                record_audit_event(
+                    app,
+                    actor,
+                    role,
+                    "target.delete",
+                    "target",
+                    &name,
+                    json!({ "reason": "no deploy uses it" }),
+                )
+                .await;
+            }
+        }
+        Err(e) => tracing::error!(error = %e, "cannot prune unused targets"),
     }
 }
 

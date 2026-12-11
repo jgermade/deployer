@@ -7,7 +7,7 @@
     DashboardPage,
     DeployDetailPage,
     ProjectsPage,
-    TargetsPage,
+    KeysPage,
     IntegrationsPage,
     AdminPage,
     AccountPage,
@@ -21,7 +21,7 @@
     "./pages/DashboardPage.html",
     "./pages/DeployDetailPage.html",
     "./pages/ProjectsPage.html",
-    "./pages/TargetsPage.html",
+    "./pages/KeysPage.html",
     "./pages/IntegrationsPage.html",
     "./pages/AdminPage.html",
     "./pages/AccountPage.html",
@@ -40,12 +40,14 @@
   $: initial = store.user && store.user.email ? store.user.email.charAt(0) : "?";
   $: isDashboard = store.path === "/" || Boolean(deployId);
   $: isDeploys = store.path === "/deploys" || store.path === "/projects";
+  // "/targets" was the page before targets moved into each deploy.
+  $: isKeysRoute = store.path === "/keys" || store.path === "/targets";
   $: pageTitle = deployId
     ? "Dashboard"
     : isDeploys
       ? "Deployments"
-      : store.path === "/targets"
-        ? "Targets"
+      : isKeysRoute
+        ? "Keys"
         : store.path === "/integrations"
           ? "Integrations"
           : isAuditRoute
@@ -180,13 +182,13 @@
       </a>
       <a
         class="rail-item"
-        href="/targets/"
-        :class.active="store.path === '/targets'"
-        :aria-current="store.path === '/targets' ? 'page' : null"
-        @click.prevent="go('/targets/')"
+        href="/keys/"
+        :class.active="isKeysRoute"
+        :aria-current="isKeysRoute ? 'page' : null"
+        @click.prevent="go('/keys/')"
       >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>
-        <span class="rail-label">Targets</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg>
+        <span class="rail-label">Keys</span>
       </a>
       <a
         :if="canManageSettings"
@@ -249,7 +251,7 @@
     <div class="app-main" id="main" tabindex="-1">
       <DeployDetailPage :if="deployId" :deploy-id="deployId" />
       <ProjectsPage :elseif="store.path === '/deploys' || store.path === '/projects'" />
-      <TargetsPage :elseif="store.path === '/targets'" />
+      <KeysPage :elseif="isKeysRoute" />
       <IntegrationsPage :elseif="store.path === '/integrations' && canManageSettings" />
       <AdminPage :elseif="isAdminRoute" />
       <AccountPage :elseif="isAccountRoute" />

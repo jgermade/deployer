@@ -8,7 +8,7 @@
     EntityIcon,
     { highlightYaml },
     { afterSubModalExit, focusSubModal, handleDialogEscape },
-    { TARGET_TYPES, TYPE_LIST, newTargetForm, targetPayload, nameInvalid },
+    { TARGET_TYPES, TYPE_LIST, newTargetForm, formFromTarget, targetPayload, nameInvalid },
     TargetFields,
     { varMatches, insertVar },
   ] = await $importAll([
@@ -71,8 +71,9 @@
   };
 
   const targetKindLabel = (d) => {
-    const kind = targets.find((t) => t.name === d.target)?.kind || d.target_kind;
-    return kind ? `${kind} target · digest-pinned` : "Unknown target · digest-pinned";
+    const kind = d.draft?.kind || targets.find((t) => t.name === d.target)?.kind || d.target_kind;
+    const label = kind ? `${TARGET_TYPES[kind]?.name || kind} target` : "Unknown target";
+    return d.draft ? `${label} · saved with the deploy` : `${label} · digest-pinned`;
   };
 
   // 01 // Triggers (Provider -> Type)
@@ -195,18 +196,71 @@
 
   // Step 4 cards: "Existing target" picks one; a type card (owners) creates a
   // target of that type on the spot with the shared target fields.
+  //
+  // A target belongs to one deploy: "Existing target" offers only targets no
+  // other deploy uses. New and edited targets are drafts on the delivery,
+  // written when the deploy is saved, so a cancelled deploy leaves nothing
+  // behind; the server deletes targets once no deploy uses them.
   let newTargetMode = false;
   let tForm = newTargetForm();
+  let tEditing = false;
+  let editDelivIdx = -1;
   let sshKeys = [];
 
-  const enterNewTarget = async (kind = "ssh") => {
-    newTargetMode = true;
-    tForm = newTargetForm(kind);
+  // Targets other deploys deliver to (the one being edited excluded).
+  const targetsUsedElsewhere = () => {
+    const used = new Set();
+    for (const p of managedProjects) {
+      if (editingExisting && p.name === deployName) continue;
+      for (const d of normalizeDeliveries(p.config || {})) used.add(d.target);
+    }
+    return used;
+  };
+
+  const freeTargets = () => {
+    const used = targetsUsedElsewhere();
+    deliveries.forEach((d, i) => {
+      if (i !== editDelivIdx) used.add(d.target);
+    });
+    return targets.filter((t) => !used.has(t.name));
+  };
+
+  // Saved targets plus the drafts of this deploy, for unique auto names.
+  const knownTargets = () => [
+    ...targets,
+    ...deliveries.filter((d) => d.draft).map((d) => ({ name: d.target, kind: d.draft.kind })),
+  ];
+
+  const loadSshKeys = async () => {
     try {
       sshKeys = (await apiGet("/api/admin/ssh-keys")).keys || [];
     } catch {
       sshKeys = [];
     }
+  };
+
+  const enterNewTarget = (kind = "ssh") => {
+    newTargetMode = true;
+    tEditing = false;
+    tForm = newTargetForm(kind);
+    loadSshKeys();
+  };
+
+  // Edit a delivery: its environment and, when it is ours to edit, its target.
+  const canEditDelivery = (d) => Boolean(d.draft || targets.some((t) => t.name === d.target));
+
+  const editDelivery = (idx) => {
+    const d = deliveries[idx];
+    const saved = targets.find((t) => t.name === d.target);
+    editDelivIdx = idx;
+    newDelivEnv = d.environment;
+    newDelivTarget = d.target;
+    newTargetMode = true;
+    tEditing = true;
+    tForm = formFromTarget(d.draft ? { ...d.draft } : saved);
+    loadSshKeys();
+    markClean("deliveries");
+    openAdd();
   };
 
   // Step 2 and 3 cards: each opens its sub-modal on that source / operation.
@@ -226,36 +280,38 @@
   };
 
   const openTargetCard = (kind) => {
+    editDelivIdx = -1;
+    newDelivEnv = primaryEnv();
     if (kind) {
       enterNewTarget(kind);
     } else {
       newTargetMode = false;
-      if (!targets.some((t) => t.name === newDelivTarget)) newDelivTarget = targets[0]?.name || "";
+      tEditing = false;
+      const free = freeTargets();
+      if (!free.some((t) => t.name === newDelivTarget)) newDelivTarget = free[0]?.name || "";
     }
     markClean("deliveries");
     openAdd();
   };
 
 
-  // Creates the ad-hoc target; returns its name, or "" when it is not valid yet.
-  const createAdHocTarget = async () => {
+  // The target typed in the panel, as the payload saved with the deploy;
+  // null while it is not valid.
+  const draftTarget = () => {
     const panel = document.querySelector(".adhoc-target");
     const fields = panel ? [...panel.querySelectorAll("input, select")] : [];
-    if (!fields.every((el) => el.reportValidity())) return "";
-    if (nameInvalid(tForm)) {
+    if (!fields.every((el) => el.reportValidity())) return null;
+    if (nameInvalid(tForm, tEditing)) {
       notify("err", "Name must be lowercase letters, digits, '-' or '_' (max 48).");
-      return "";
+      return null;
     }
-    const payload = targetPayload(tForm, targets);
-    try {
-      const res = await apiPost("/api/admin/targets", payload);
-      notify("ok", res.message || `Created target '${payload.name}'.`);
-      targets = (await apiGet("/api/admin/targets")).targets || [];
-      return payload.name;
-    } catch (e) {
-      notify("err", e.message);
-      return "";
+    const others = knownTargets().filter((t) => !(tEditing && t.name === tForm.name));
+    const payload = targetPayload(tForm, others, tEditing);
+    if (!tEditing && others.some((t) => t.name === payload.name)) {
+      notify("err", `A target named '${payload.name}' already exists.`);
+      return null;
     }
+    return payload;
   };
   $: stepIndex = activeTab === "triggers" ? 1 : activeTab === "fetches" ? 2 : activeTab === "transforms" ? 3 : 4;
 
@@ -720,8 +776,10 @@
     newTransformTo = "";
 
     newDelivEnv = primaryEnv();
-    newDelivTarget = targets.length > 0 ? targets[0].name : "";
+    newDelivTarget = "";
     newTargetMode = false;
+    tEditing = false;
+    editDelivIdx = -1;
     tForm = newTargetForm();
   };
 
@@ -746,9 +804,8 @@
     // No placeholder fetch: a deploy must point at a real artifact.
     fetches = [];
     transforms = [];
-    deliveries = targets.length > 0
-      ? [{ environment: "production", target: targets[0].name }]
-      : [];
+    // No default target: each deploy has its own.
+    deliveries = [];
     resetDraftFields();
     showModal();
   };
@@ -1406,27 +1463,25 @@
       notify("err", "Environment is required.");
       return false;
     }
+    let entry;
     if (newTargetMode) {
-      busy = true;
-      const created = await createAdHocTarget();
-      busy = false;
-      if (!created) return false;
-      newDelivTarget = created;
-      newTargetMode = false;
+      const draft = draftTarget();
+      if (!draft) return false;
+      entry = { environment: newDelivEnv.trim(), target: draft.name, target_kind: draft.kind, draft };
+    } else {
+      if (!newDelivTarget.trim()) {
+        notify("err", "Pick a target.");
+        return false;
+      }
+      const targetObj = targets.find((t) => t.name === newDelivTarget);
+      entry = { environment: newDelivEnv.trim(), target: newDelivTarget, target_kind: targetObj?.kind || "" };
     }
-    if (!newDelivTarget.trim()) {
-      notify("err", "Environment and target destination are required.");
-      return false;
-    }
-    const targetObj = targets.find((t) => t.name === newDelivTarget);
-    deliveries = [
-      ...deliveries,
-      {
-        environment: newDelivEnv.trim(),
-        target: newDelivTarget,
-        target_kind: targetObj?.kind || "",
-      },
-    ];
+    deliveries = editDelivIdx >= 0
+      ? deliveries.map((d, i) => (i === editDelivIdx ? entry : d))
+      : [...deliveries, entry];
+    editDelivIdx = -1;
+    newTargetMode = false;
+    tEditing = false;
     markClean("deliveries");
     return true;
   };
@@ -1454,6 +1509,10 @@
     }
     busy = true;
     try {
+      // Targets typed in step 4 first: the deploy references them by name.
+      for (const d of deliveries) {
+        if (d.draft) await apiPost("/api/admin/targets", d.draft);
+      }
       const primaryFetch = fetches[0];
       const res = await apiPost("/api/admin/projects", {
         name: slug,
@@ -1467,7 +1526,7 @@
           ),
           fetches,
           transforms,
-          deliveries,
+          deliveries: deliveries.map(({ draft, ...d }) => d),
           image: primaryFetch?.image || "",
         },
       });
@@ -1546,15 +1605,25 @@
     if (list.length === 0) return "pass-through";
     return list.map((t) => t.type).join(" → ");
   };
+  // Targets are meant to belong to one deploy: a target two deploys deliver to
+  // gets a warning on both. Returns the other deploys using `target`.
+  const otherUsers = (target, project) =>
+    managedProjects
+      .filter((p) => p.name !== project && normalizeDeliveries(p.config || {}).some((d) => d.target === target))
+      .map((p) => p.name);
+
+  const sharedTargetWarning = (p) => {
+    const shared = normalizeDeliveries(p.config || {})
+      .map((d) => [d.target, otherUsers(d.target, p.name)])
+      .filter(([, others]) => others.length > 0);
+    if (shared.length === 0) return "";
+    return shared.map(([t, others]) => `${t} is also used by ${others.join(", ")}`).join("; ");
+  };
+
   const summarizeDeliveries = (p) => {
     const list = normalizeDeliveries(p.config || {});
     if (list.length === 0) return "—";
     return list.map((d) => `${d.environment}:${d.target}`).join(", ");
-  };
-
-  const goTargets = () => {
-    forceCloseModal();
-    navigate("/targets/");
   };
 
   const goIntegrations = () => {
@@ -1592,7 +1661,12 @@
         <div class="entity-meta">
           <div class="entity-title">
             <strong>{{ p.name }}</strong>
+            <span class="badge warn" :if="sharedTargetWarning(p)" :title="sharedTargetWarning(p)">Shared target</span>
           </div>
+          <p class="shared-target-note" :if="sharedTargetWarning(p)">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/></svg>
+            {{ sharedTargetWarning(p) }}: each deploy should have its own.
+          </p>
           <div class="entity-sub">
             {{ summarizeTriggers(p) }} → {{ summarizeFetches(p) }}{{ summarizeTransforms(p) !== "pass-through" ? (" → " + summarizeTransforms(p)) : "" }} → {{ summarizeDeliveries(p) }} ·
             <span :title="fmt.fmtTime(p.updated_at)">updated {{ fmt.relTime(p.updated_at) }}</span>
@@ -2099,19 +2173,26 @@
               <div class="stage-item-meta">
                 <div class="stage-item-title">{{ d.environment }} → {{ d.target }}</div>
                 <div class="stage-item-sub">{{ targetKindLabel(d) }}</div>
+                <p class="shared-target-note" :if="otherUsers(d.target, editingExisting ? deployName : '').length > 0">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/></svg>
+                  Also used by {{ otherUsers(d.target, editingExisting ? deployName : "").join(", ") }}: changes to it affect that deploy too.
+                </p>
               </div>
-              <button type="button" class="btn danger sm" @click="removeDelivery(idx)">Remove</button>
+              <div class="row-actions">
+                <button type="button" class="btn secondary sm" :if="isOwner && canEditDelivery(d)" @click="editDelivery(idx)">Edit</button>
+                <button type="button" class="btn danger sm" @click="removeDelivery(idx)">Remove</button>
+              </div>
             </div>
           </div>
           <p class="muted" :if="deliveries.length === 0">No targets yet. Add one, with the environment it deploys.</p>
 
           <p class="stage-add-label" id="tgt-add-label">Add a target</p>
           <div class="provider-cards stage-add-cards" role="group" aria-labelledby="tgt-add-label">
-            <button type="button" class="provider-card" :if="targets.length > 0" @click="openTargetCard('')">
+            <button type="button" class="provider-card" :if="freeTargets().length > 0" @click="openTargetCard('')">
               <span class="provider-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg></span>
               <span class="provider-card-text">
                 <span class="provider-card-name">Existing target</span>
-                <span class="provider-card-desc">{{ targets.length }} defined</span>
+                <span class="provider-card-desc">{{ freeTargets().length }} not in use</span>
               </span>
             </button>
             <button type="button" class="provider-card" :each="tt in (isOwner ? TYPE_LIST : [])" @click="openTargetCard(tt.id)">
@@ -2122,8 +2203,8 @@
               </span>
             </button>
           </div>
-          <p class="muted" :if="targets.length === 0 && !isOwner">
-            No targets defined yet. An owner can create one in <a class="link" href="/targets/" @click.prevent="goTargets">Targets</a>.
+          <p class="muted" :if="freeTargets().length === 0 && !isOwner">
+            No free targets. An owner can create one here.
           </p>
 
         </div>
@@ -2641,8 +2722,8 @@
             <EntityIcon :kind="tForm.kind" :if="newTargetMode" />
             <span class="modal-head-icon" aria-hidden="true" :else><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg></span>
             <div>
-              <h2 id="stage-add-title">{{ newTargetMode ? `New ${TARGET_TYPES[tForm.kind].name} target` : "Existing target" }}</h2>
-              <div class="modal-head-sub">{{ newTargetMode ? "Saved as a reusable target, then added to this deploy" : "Where and for which environment the digest is deployed" }}</div>
+              <h2 id="stage-add-title">{{ newTargetMode ? `${tEditing ? "Edit" : "New"} ${TARGET_TYPES[tForm.kind].name} target` : "Existing target" }}</h2>
+              <div class="modal-head-sub">{{ newTargetMode ? "Saved with the deploy" : "A target no other deploy uses" }}</div>
             </div>
           </div>
           <button type="button" class="icon-btn sub-modal-close" aria-label="Close" @click="cancelAdd"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
@@ -2656,7 +2737,7 @@
             <select id="dl-tgt" class="cselect" :value="newDelivTarget" @change="newDelivTarget = $event.target.value">
               <button type="button"><selectedcontent></selectedcontent></button>
               <option value=""><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>Select target…</option>
-              <option :each="t in targets" :value="t.name"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>{{ t.name }} ({{ t.kind }})</option>
+              <option :each="t in freeTargets()" :value="t.name"><svg class="opt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>{{ t.name }} ({{ t.kind }})</option>
             </select>
           </div>
           <div class="typeahead">
@@ -2692,12 +2773,12 @@
               </div>
         </div>
         <div class="adhoc-target" :if="newTargetMode">
-          <TargetFields :form="tForm" :targets="targets" :ssh-keys="sshKeys" :editing="false" />
+          <TargetFields :form="tForm" :targets="knownTargets()" :ssh-keys="sshKeys" :editing="tEditing" />
         </div>
         </div>
         <div class="modal-foot">
           <button type="button" class="btn ghost" @click="cancelAdd">Cancel</button>
-          <button type="button" class="btn" @click="submitAdd">Add target</button>
+          <button type="button" class="btn" @click="submitAdd">{{ editDelivIdx >= 0 ? "Save target" : "Add target" }}</button>
         </div>
       </section>
     </div>

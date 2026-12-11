@@ -1779,6 +1779,27 @@ button {
   border-color: #dde4fb;
 }
 
+.badge.warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border-color: var(--warn-border);
+}
+
+/* A target more than one deploy delivers to. */
+.shared-target-note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  margin: var(--space-1) 0 0;
+  color: var(--warn);
+  font-size: var(--text-sm);
+}
+
+.shared-target-note svg {
+  flex-shrink: 0;
+  margin-top: 0.15rem;
+}
+
 .badge.muted,
 .badge.member {
   color: var(--muted);
