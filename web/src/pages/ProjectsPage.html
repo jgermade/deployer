@@ -1,8 +1,8 @@
 <script :setup="{ modalOnly }">
   // `modalOnly`: mounted over another view (the Dashboard's "New deployment"
   // button) to show just the create dialog, without the project list.
-  const [{ store, apiGet, apiPost, navigate, notify, confirmAction }, fmt, { startSheetDrag }, EntityIcon, { highlightYaml }] =
-    await $importAll(["../lib/api.js", "../lib/format.js", "../lib/sheet.js", "../components/EntityIcon.html", "../lib/yaml-highlight.js"]);
+  const [{ store, apiGet, apiPost, navigate, notify, confirmAction }, fmt, { startSheetDrag }, EntityIcon, { highlightYaml }, { afterSubModalExit, focusSubModal, handleDialogEscape }] =
+    await $importAll(["../lib/api.js", "../lib/format.js", "../lib/sheet.js", "../components/EntityIcon.html", "../lib/yaml-highlight.js", "../lib/submodal.js"]);
 
   let yamlProjects = [];
   // Path of the YAML config file the server loaded, if it reports one.
@@ -656,40 +656,18 @@
     addOpener = document.activeElement;
     addClosing = false;
     addOpen = true;
-    window.requestAnimationFrame(() =>
-      window.requestAnimationFrame(() => {
-        const first = document.querySelector(".sub-modal .modal-body button, .sub-modal .modal-body input, .sub-modal .modal-body select, .sub-modal .modal-body textarea");
-        (first || document.querySelector(".sub-modal"))?.focus();
-      }),
-    );
+    focusSubModal(getDialog());
   };
 
   // Plays the exit animation, then unmounts the panel.
   const closeAdd = () => {
     if (!addOpen || addClosing) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      addOpen = false;
-      return;
-    }
     addClosing = true;
-    // Unmount when the panel's exit animation ends, not on a fixed timer: the
-    // animation can start a few frames late and would be cut off half-way.
-    // The timeout is only a fallback if no animationend arrives.
-    const layer = document.querySelector("#deploy-modal .sub-modal-layer");
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      layer?.removeEventListener("animationend", onEnd);
+    afterSubModalExit(document.querySelector("#deploy-modal .sub-modal-layer"), () => {
       addOpen = false;
       addClosing = false;
       (addOpener && addOpener.isConnected ? addOpener : document.querySelector("#deploy-modal .stage-add-open"))?.focus();
-    };
-    const onEnd = (ev) => {
-      if (ev.animationName === "sub-modal-lift" || ev.animationName === "sub-modal-swap-out") finish();
-    };
-    layer?.addEventListener("animationend", onEnd);
-    window.setTimeout(finish, 600);
+    });
   };
 
   // Triggers: the step shows the provider cards; picking one opens the add form
@@ -753,16 +731,8 @@
     closeModal();
   };
 
-  // Chrome stops honouring preventDefault() on repeated `cancel` events and then
-  // closes the dialog anyway, so Esc is handled here before it becomes a close
-  // request. An open select picker keeps Esc for itself.
-  const onDialogKeydown = (ev) => {
-    if (ev.key !== "Escape" || ev.defaultPrevented) return;
-    const t = ev.target;
-    if (t instanceof HTMLSelectElement && t.matches(":open")) return;
-    ev.preventDefault();
-    closeModal();
-  };
+  // Esc on keydown, before it becomes a close request (see lib/submodal.js).
+  const onDialogKeydown = (ev) => handleDialogEscape(ev, closeModal);
 
   const onSheetDrag = (ev) => startSheetDrag(ev, () => closeModal());
 

@@ -4700,6 +4700,38 @@ c79-entity-icon {
   }
 }
 
+/* Sub-modal header: the compact tile, like .sub-modal .modal-head-icon. */
+.sub-modal .modal-head-title .entity-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+}
+
+.sub-modal .modal-head-title .entity-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* A wizard dialog sizes to its cards; with a form open over them it needs room
+   for the form (the sub-modal is absolutely placed, so it adds no height). */
+dialog.modal-dialog.wizard-dialog.sub-open {
+  height: calc(100dvh - var(--space-6));
+}
+
+@media (min-width: 640px) {
+  dialog.modal-dialog.wizard-dialog.sub-open {
+    height: fit-content;
+  }
+
+  dialog.modal-dialog.wizard-dialog.sub-open .modal-stack {
+    min-height: min(560px, 70vh);
+  }
+}
+
+.target-preview {
+  margin-top: var(--space-4);
+}
+
 .entity-list {
   list-style: none;
   margin: 0;
