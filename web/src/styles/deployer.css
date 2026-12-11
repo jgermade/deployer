@@ -2140,13 +2140,14 @@ option:checked .opt-icon:not(.ok):not(.err):not(.run) {
   box-shadow: var(--shadow-lg);
 }
 
-/* Inside a sub-modal the body scrolls and clips a floating list (and a grid
-   cell can be taller than its field, which left a gap): the list takes its
-   own room under the field instead. */
-.sub-modal .typeahead-list {
-  position: static;
-  margin-top: var(--space-1);
-  box-shadow: none;
+/* Inside a sub-modal the list is a manual popover in the top layer, so the
+   scrolling body cannot clip it; `floatSubModalLists` (lib/submodal.js) sets
+   its position next to the field. These undo the UA popover defaults. */
+.sub-modal .typeahead-list[popover] {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  color: inherit;
 }
 
 .typeahead-opt {

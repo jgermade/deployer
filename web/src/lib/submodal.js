@@ -51,3 +51,66 @@ export const handleDialogEscape = (ev, close) => {
   close();
   return true;
 };
+
+// Suggestion lists inside a sub-modal would be clipped by its scrolling body,
+// and its entry animation leaves a transform that also traps `position: fixed`.
+// Each list is therefore shown as a manual popover, in the top layer, and
+// placed next to its field: below it, or above when there is more room there.
+// Installed once per document; lists are found as they are rendered.
+const FLOAT_SELECTOR = ".sub-modal .typeahead-list";
+const FLOAT_GAP = 4;
+const FLOAT_MARGIN = 8;
+const FLOAT_MAX = 240;
+let floating = null;
+
+const placeList = (list) => {
+  const field = list.parentElement?.querySelector("input, textarea");
+  if (!field) return;
+  const r = field.getBoundingClientRect();
+  const below = window.innerHeight - r.bottom - FLOAT_GAP - FLOAT_MARGIN;
+  const above = r.top - FLOAT_GAP - FLOAT_MARGIN;
+  const wanted = Math.min(FLOAT_MAX, list.scrollHeight);
+  list.style.left = `${r.left}px`;
+  list.style.width = `${r.width}px`;
+  if (below < wanted && above > below) {
+    list.style.top = "auto";
+    list.style.bottom = `${window.innerHeight - r.top + FLOAT_GAP}px`;
+    list.style.maxHeight = `${Math.min(FLOAT_MAX, above)}px`;
+  } else {
+    list.style.bottom = "auto";
+    list.style.top = `${r.bottom + FLOAT_GAP}px`;
+    list.style.maxHeight = `${Math.min(FLOAT_MAX, below)}px`;
+  }
+};
+
+const refreshFloating = () => {
+  for (const list of document.querySelectorAll(FLOAT_SELECTOR)) {
+    if (!list.hasAttribute("popover")) list.setAttribute("popover", "manual");
+    if (!list.matches(":popover-open")) {
+      try {
+        list.showPopover();
+      } catch {
+        continue;
+      }
+    }
+    placeList(list);
+  }
+};
+
+export const floatSubModalLists = () => {
+  if (floating || typeof HTMLElement.prototype.showPopover !== "function") return;
+  let queued = false;
+  const schedule = () => {
+    if (queued) return;
+    queued = true;
+    window.requestAnimationFrame(() => {
+      queued = false;
+      refreshFloating();
+    });
+  };
+  floating = new MutationObserver(schedule);
+  floating.observe(document.body, { childList: true, subtree: true });
+  // Scrolling the sub-modal body or resizing moves the field under the list.
+  window.addEventListener("scroll", schedule, true);
+  window.addEventListener("resize", schedule);
+};

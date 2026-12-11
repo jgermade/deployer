@@ -7,7 +7,7 @@
     { startSheetDrag },
     EntityIcon,
     { highlightYaml },
-    { afterSubModalExit, focusSubModal, handleDialogEscape },
+    { afterSubModalExit, focusSubModal, handleDialogEscape, floatSubModalLists },
     { TARGET_TYPES, TYPE_LIST, newTargetForm, formFromTarget, targetPayload, nameInvalid },
     TargetFields,
     { varMatches, insertVar },
@@ -22,6 +22,7 @@
     "../components/TargetFields.html",
     "../lib/var-suggest.js",
   ]);
+  floatSubModalLists();
 
   let yamlProjects = [];
   // Path of the YAML config file the server loaded, if it reports one.
