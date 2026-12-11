@@ -4333,6 +4333,13 @@ dialog.modal-dialog.wizard-dialog {
   height: 16px;
 }
 
+/* Trigger sub-modal: the chosen provider's mark, in its usual colours. */
+.modal-head-icon.trig-github { background: #eef0f3; color: #1f2328; }
+.modal-head-icon.trig-gitlab { background: #fdeee9; }
+.modal-head-icon.trig-custom { background: #fbeef2; color: #4b4b4b; }
+.modal-head-icon.trig-custom .hook-pink { stroke: #c73a63; }
+.modal-head-icon.trig-manual { background: var(--accent-soft); color: var(--brand); }
+
 .sub-modal .modal-head h2 {
   font-size: var(--text-base);
   line-height: 1.3;
