@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DeployMatic: self-hosted deploys, pinned by digest</title>
+  <meta name="description" content="DeployMatic is a small self-hosted deploy server. CI asks with an OIDC token, a declarative policy decides, and the artifact is verified and delivered by digest. No CI secrets, no shell." />
+  <meta property="og:title" content="DeployMatic" />
+  <meta property="og:description" content="Self-hosted deploys from GitHub Actions and GitLab CI: OIDC, policy, digest pinning, cosign, no secrets in CI." />
+  <meta property="og:image" content="img/dashboard.webp" />
+  <meta name="theme-color" content="#0f172a" />
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="top">
+    <div class="wrap top-row">
+      <a class="brand" href="#" aria-label="DeployMatic home">
+        <img src="favicon.svg" alt="" width="32" height="32" />
+        <span>Deploy<b>Matic</b></span>
+      </a>
+      <nav aria-label="Sections">
+        <a href="#how">How it works</a>
+        <a href="#security">Security</a>
+        <a href="#targets">Targets</a>
+        <a href="#start">Get started</a>
+        <a class="nav-gh" href="https://github.com/jgermade/deployer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">Self-hosted · single binary · Rust</p>
+          <h1>Deploys your CI can ask for,<br /><span>but never fake.</span></h1>
+          <p class="lede">
+            DeployMatic is a small deploy server. GitHub Actions or GitLab CI request a deploy
+            with a short-lived OIDC token; a declarative policy decides; the artifact is resolved
+            to an immutable digest, verified, and delivered to the target <em>you</em> configured.
+            No deploy keys in CI. No shell anywhere.
+          </p>
+          <div class="cta">
+            <a class="btn primary" href="https://github.com/jgermade/deployer/releases/latest">Download the latest release</a>
+            <a class="btn ghost" href="https://github.com/jgermade/deployer">View the source</a>
+          </div>
+          <p class="fine">Linux x86_64 and arm64 · macOS Apple silicon · SHA-256 checksums with every release</p>
+        </div>
+        <figure class="hero-shot">
+          <img src="img/dashboard.webp" width="1920" height="1200" alt="The DeployMatic dashboard: deployment counts, recent deploys per environment and an activity feed." />
+        </figure>
+      </div>
+    </section>
+
+    <section id="how" class="band">
+      <div class="wrap">
+        <h2>Four stages, one pipeline</h2>
+        <p class="section-lede">Every deploy, from a webhook or a button, runs the same explicit pipeline.</p>
+        <ol class="stages">
+          <li>
+            <span class="stage-num">01</span>
+            <h3>Trigger</h3>
+            <p>An OIDC token from GitHub Actions or GitLab CI, a signed GitHub/GitLab webhook (release, tag, push, Deployment), or a manual dispatch from the admin UI.</p>
+          </li>
+          <li>
+            <span class="stage-num">02</span>
+            <h3>Fetch</h3>
+            <p>The version is checked against its pattern and resolved once: an OCI image or ORAS layers, GitHub Release assets, or an HTTPS archive, verified with cosign or a checksum.</p>
+          </li>
+          <li>
+            <span class="stage-num">03</span>
+            <h3>Transform</h3>
+            <p>Optional, sandboxed preparation: extract tar, tar.gz or zip, pick a subdirectory, strip a prefix, rename, or run a QuickJS script. Strict limits, no links, no traversal.</p>
+          </li>
+          <li>
+            <span class="stage-num">04</span>
+            <h3>Target</h3>
+            <p>The digest-pinned reference or the prepared tree is handed to the destination declared on the server, one deploy at a time per environment.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="split">
+      <div class="wrap split-grid">
+        <div>
+          <h2>From your workflow in a few lines</h2>
+          <p>
+            The job asks GitHub for a token addressed to your server and posts the deploy. The
+            token lives for minutes and only matches the repository and environment you allowed,
+            so there is nothing to rotate and nothing to leak.
+          </p>
+          <p>
+            The admin UI writes this snippet for you, already filled in, when you add a GitHub
+            Actions or GitLab CI trigger.
+          </p>
+          <ul class="checks">
+            <li><code>sub</code> pinned to <code>repo:owner/app:environment:production</code></li>
+            <li>Patterns only where they are safe: <code>ref:refs/tags/v*</code></li>
+            <li>Versions validated against the project's pattern</li>
+          </ul>
+        </div>
+<pre class="code" aria-label="GitHub Actions workflow"><code><span class="k">jobs</span>:
+  <span class="k">deploy</span>:
+    <span class="k">runs-on</span>: ubuntu-latest
+    <span class="k">environment</span>: production
+    <span class="k">permissions</span>:
+      <span class="k">id-token</span>: write
+    <span class="k">steps</span>:
+      - <span class="k">run</span>: |
+          AUD=<span class="s">"https://deploy.example.com"</span>
+          TOKEN=$(curl -fsS \
+            -H <span class="s">"Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN"</span> \
+            <span class="s">"$ACTIONS_ID_TOKEN_REQUEST_URL&amp;audience=$AUD"</span> | jq -r .value)
+          curl -fsS -X POST <span class="s">"$AUD/v1/deploys"</span> \
+            -H <span class="s">"Authorization: Bearer $TOKEN"</span> \
+            -H <span class="s">"Content-Type: application/json"</span> \
+            -d <span class="s">'{"project":"my-app","environment":"production","version":"v1.2.3"}'</span></code></pre>
+      </div>
+    </section>
+
+    <section id="security" class="band">
+      <div class="wrap">
+        <h2>Secure by construction</h2>
+        <p class="section-lede">The guarantees are in the architecture, not in a checklist.</p>
+        <div class="cards">
+          <article class="card">
+            <h3>One place decides</h3>
+            <p>Every authorization goes through a pure, declarative policy with no I/O. Issuer, audience and claims must match an allow rule for that project and environment.</p>
+          </article>
+          <article class="card">
+            <h3>Pinned by digest</h3>
+            <p>Tags are resolved once to an immutable digest or checksum and verified with cosign. What was approved is exactly what ships.</p>
+          </article>
+          <article class="card">
+            <h3>Zero shell</h3>
+            <p>Commands run as explicit argument lists with scrubbed environments. Nothing is ever interpolated into a shell.</p>
+          </article>
+          <article class="card">
+            <h3>No secrets in CI</h3>
+            <p>Short-lived OIDC tokens replace deploy keys. Secrets the server needs live in its store, are write-only from the UI and never logged.</p>
+          </article>
+          <article class="card">
+            <h3>Audited</h3>
+            <p>Every deploy and every configuration change lands in an append-only audit log, with who made it and when.</p>
+          </article>
+          <article class="card">
+            <h3>Passkeys for admins</h3>
+            <p>The admin panel signs in with a passkey, no email needed, or a one-time code. Roles limit who can change what.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="targets" class="split">
+      <div class="wrap split-grid reverse">
+        <figure class="shot">
+          <img src="img/builder.webp" width="1920" height="1200" loading="lazy" alt="The deploy builder: adding a GitHub Actions trigger, with the workflow snippet ready to copy." />
+        </figure>
+        <div>
+          <h2>Deliver anywhere you already run</h2>
+          <p>Build deploys visually in the admin UI, or declare them in YAML and reload with <code>SIGHUP</code>. Both run through the same policy and pipeline.</p>
+          <ul class="targets">
+            <li><b>SSH</b> run a fixed command on a host, with a managed key</li>
+            <li><b>Docker Compose</b> pull and restart a project</li>
+            <li><b>S3 + CloudFront</b> sync a site, with cache rules and invalidation</li>
+            <li><b>Kubernetes</b> and <b>Helm</b> roll out by digest</li>
+            <li><b>Webhook</b> signed with a stored secret</li>
+            <li><b>Script</b> your own program, argument list only</li>
+          </ul>
+          <p class="fine">Plus deploy notifications to webhooks, Slack, Microsoft Teams, Discord, Google Chat and Telegram, and GitHub Deployment statuses.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="start" class="band">
+      <div class="wrap">
+        <h2>Get started</h2>
+        <p class="section-lede">One binary with the admin UI built in. Put it behind your TLS reverse proxy.</p>
+        <div class="steps">
+          <div class="step">
+            <h3><span>1</span> Download</h3>
+            <p>Grab the archive for your platform from the <a href="https://github.com/jgermade/deployer/releases/latest">latest release</a> and check it against <code>SHA256SUMS.txt</code>.</p>
+<pre class="code small"><code>tar -xzf deployer-*.tar.gz
+sha256sum -c SHA256SUMS.txt --ignore-missing</code></pre>
+          </div>
+          <div class="step">
+            <h3><span>2</span> Configure</h3>
+            <p>Start from the <a href="https://github.com/jgermade/deployer/blob/main/examples/deployer.yaml">example configuration</a>: issuers, projects, environments and who may deploy them.</p>
+<pre class="code small"><code>./deployer check-config deployer.yaml</code></pre>
+          </div>
+          <div class="step">
+            <h3><span>3</span> Serve</h3>
+            <p>Run it, open the admin panel to finish setup, and add your first deploy.</p>
+<pre class="code small"><code>./deployer serve deployer.yaml</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap foot-row">
+      <span class="brand small"><img src="favicon.svg" alt="" width="20" height="20" /><span>Deploy<b>Matic</b></span></span>
+      <span>
+        <a href="https://github.com/jgermade/deployer">Source</a> ·
+        <a href="https://github.com/jgermade/deployer/releases">Releases</a> ·
+        <a href="https://github.com/jgermade/deployer/blob/main/README.md">Docs</a>
+      </span>
+    </div>
+  </footer>
+</body>
+</html>
