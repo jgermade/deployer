@@ -3439,10 +3439,14 @@ dialog.modal-dialog.is-dragging {
   transition: none;
 }
 
+/* The blur eases in and out with the scrim: switched at once, it made the page
+   behind jump from blurred to sharp (and back) on every open and close. */
 dialog.modal-dialog::backdrop {
   background: transparent;
+  backdrop-filter: blur(0);
   transition:
     background-color var(--dur) var(--ease),
+    backdrop-filter var(--dur) var(--ease),
     overlay var(--dur) var(--ease) allow-discrete,
     display var(--dur) var(--ease) allow-discrete;
 }
@@ -3455,6 +3459,7 @@ dialog.modal-dialog[open]::backdrop {
 @starting-style {
   dialog.modal-dialog[open]::backdrop {
     background: transparent;
+    backdrop-filter: blur(0);
   }
 }
 
@@ -3494,9 +3499,13 @@ dialog.modal-dialog[open]::backdrop {
     border-radius: var(--radius-xl);
     opacity: 0;
     transform: translateY(10px) scale(0.985);
+    /* Closing (the rule of the state being entered drives the transition): ease
+       in, so the panel stays solid while the scrim clears and then fades. With
+       the opening ease-out it lost a third of its opacity in the first frame
+       over a still-dark scrim, and the centre flashed grey. */
     transition:
-      opacity var(--dur) var(--ease),
-      transform var(--dur) var(--ease),
+      opacity var(--dur) cubic-bezier(0.5, 0, 0.75, 0),
+      transform var(--dur) cubic-bezier(0.5, 0, 0.75, 0),
       overlay var(--dur) var(--ease) allow-discrete,
       display var(--dur) var(--ease) allow-discrete;
   }
@@ -3508,6 +3517,11 @@ dialog.modal-dialog[open]::backdrop {
   dialog.modal-dialog[open] {
     opacity: 1;
     transform: none;
+    transition:
+      opacity var(--dur) var(--ease),
+      transform var(--dur) var(--ease),
+      overlay var(--dur) var(--ease) allow-discrete,
+      display var(--dur) var(--ease) allow-discrete;
   }
 
   @starting-style {
