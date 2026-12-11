@@ -4759,6 +4759,11 @@ c79-entity-icon {
   margin: 0 0 var(--space-4);
 }
 
+/* Email step: send the code on the left, the passkey alternative on the right. */
+.auth-actions {
+  justify-content: space-between;
+}
+
 .auth-links {
   display: flex;
   flex-wrap: wrap;
