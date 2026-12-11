@@ -1899,13 +1899,17 @@ input[aria-invalid="true"]:focus {
     cursor: pointer;
   }
 
+  /* The button takes the room the chevron leaves (not 100%, which pushed the
+     chevron onto the border) and may shrink, so long values ellipsize. */
   select.cselect > button {
     all: unset;
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-start;
     gap: var(--space-2);
-    width: 100%;
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
     cursor: pointer;
   }
 
