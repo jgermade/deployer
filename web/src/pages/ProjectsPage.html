@@ -382,10 +382,9 @@
   };
 
   const syncGitlabOidcSub = () => {
-    // The server compares `sub` exactly (no wildcards), so the default names
-    // one branch: the project's default branch when known.
+    // Tags starting with "v": `*` matches within one `:` segment.
     const proj = newTrigGitlabProject.trim() || "group/app";
-    newTrigSub = `project_path:${proj}:ref_type:branch:ref:${newTrigBranch.trim() || "main"}`;
+    newTrigSub = `project_path:${proj}:ref_type:tag:ref:v*`;
   };
 
   const onGithubRepoChange = (val) => {
@@ -1224,6 +1223,10 @@
         notify("err", "OIDC subject (sub) is required.");
         return false;
       }
+      if (subPatternProblem()) {
+        notify("err", subPatternProblem());
+        return false;
+      }
       const issuer =
         newTrigKind === "github_oidc"
           ? "github"
@@ -1620,7 +1623,8 @@
       "jobs:",
       "  deploy:",
       "    runs-on: ubuntu-latest",
-      ...(ghEnv ? [`    environment: ${ghEnv}`] : []),
+      ...(ghEnv && !ghEnv.includes("*") ? [`    environment: ${ghEnv}`] : []),
+      ...(ghEnv && ghEnv.includes("*") ? [`    environment: CHANGE_ME   # a GitHub environment matching ${ghEnv}`] : []),
       "    permissions:",
       "      id-token: write",
       "      contents: read",
@@ -1647,7 +1651,26 @@
     const m = newTrigSub.trim().match(/:ref_type:(branch|tag):ref:(.+)$/);
     return m ? { type: m[1], ref: m[2] } : null;
   };
-  const glSubHasWildcard = () => newTrigSub.includes("*");
+  // Mirrors `sub_pattern_error` (core/config): `*` only after the first three
+  // `:` segments, so a pattern never trusts another repository or every event.
+  const subPatternProblem = () => {
+    const sub = newTrigSub.trim();
+    if (!sub.includes("*")) return "";
+    const seg = sub.split(":");
+    if (seg.length < 4 || seg.slice(0, 3).some((x) => !x || x.includes("*"))) {
+      return "Wildcards are allowed only after the first three ':' segments (e.g. repo:owner/app:ref:refs/tags/v*).";
+    }
+    return "";
+  };
+  // A GitLab `rules:` condition for a ref that may hold `*`.
+  const glRefRule = (variable, ref) => {
+    if (!ref.includes("*")) return `${variable} == "${ref}"`;
+    const re = ref
+      .split("*")
+      .map((part) => part.replace(/[.+?^${}()|[\]\\/]/g, "\\$&"))
+      .join(".*");
+    return `${variable} =~ /^${re}$/`;
+  };
   const glCiText = () => {
     const aud = oidcAudience || window.location.origin;
     const project = deployName.trim() || "my-app";
@@ -1655,7 +1678,7 @@
     const sub = glSubRef() || { type: "branch", ref: "main" };
     const isTag = sub.type === "tag";
     const version = isTag ? "$CI_COMMIT_TAG" : "$CI_COMMIT_SHORT_SHA";
-    const rule = isTag ? `$CI_COMMIT_TAG == "${sub.ref}"` : `$CI_COMMIT_BRANCH == "${sub.ref}"`;
+    const rule = glRefRule(isTag ? "$CI_COMMIT_TAG" : "$CI_COMMIT_BRANCH", sub.ref);
     const body = `{\\"project\\":\\"${project}\\",\\"environment\\":\\"${env}\\",\\"version\\":\\"${version}\\"}`;
     return [
       "deploy:",
@@ -2479,6 +2502,7 @@
           </div>
 
           <div class="oidc-snippet" :if="newTrigKind === 'github_oidc'">
+            <p class="oidc-warn" role="alert" :if="subPatternProblem()">{{ subPatternProblem() }}</p>
             <p class="oidc-warn" role="alert" :if="ghIssuerMissing()">
               The server's config file declares no <code>github</code> issuer, so these deploys
               will be refused. Add it under <code>issuers:</code> with
@@ -2613,7 +2637,7 @@
           <div class="form-row" :elseif="newTrigKind === 'gitlab_oidc'">
             <div>
               <label for="tr-gl-sub">Allowed GitLab CI OIDC subject (sub)</label>
-              <input id="tr-gl-sub" type="text" placeholder="project_path:group/app:ref_type:branch:ref:main" :value="newTrigSub" @input="newTrigSub = $event.target.value" />
+              <input id="tr-gl-sub" type="text" placeholder="project_path:group/app:ref_type:tag:ref:v*" :value="newTrigSub" @input="newTrigSub = $event.target.value" />
             </div>
           </div>
 
@@ -2623,10 +2647,7 @@
               will be refused. Add it under <code>issuers:</code> with
               <code>url: https://gitlab.com</code> (or your GitLab's URL).
             </p>
-            <p class="oidc-warn" role="alert" :if="glSubHasWildcard()">
-              The subject is compared exactly: <code>*</code> matches nothing. Name one
-              branch or tag, e.g. <code>ref_type:branch:ref:main</code>.
-            </p>
+            <p class="oidc-warn" role="alert" :if="subPatternProblem()">{{ subPatternProblem() }}</p>
             <div class="oidc-snippet-head">
               <span class="oidc-snippet-title">GitLab CI job</span>
               <button type="button" class="btn secondary sm" @click="copyGlCi">

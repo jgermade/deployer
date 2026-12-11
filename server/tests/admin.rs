@@ -4014,3 +4014,52 @@ async fn corrupt_stored_passkey_is_skipped_at_sign_in() {
         "{body}"
     );
 }
+
+/// OIDC subjects may use `*` after the first three segments only: a pattern
+/// that would trust other repositories, or every event of one, is refused.
+#[tokio::test]
+async fn oidc_trigger_sub_patterns_are_checked_on_save() {
+    let h = start_admin(0).await;
+    let (cookie, csrf) = login_with_otp(&h, "ops@example.com").await;
+    let save = |sub: &'static str| {
+        let (cookie, csrf) = (cookie.clone(), csrf.clone());
+        let h = &h;
+        async move {
+            h.http
+                .post(format!("{}/api/admin/projects", h.base))
+                .header(reqwest::header::COOKIE, &cookie)
+                .header("x-csrf-token", &csrf)
+                .json(&json!({
+                    "name": "oidc-app",
+                    "config": {
+                        "default_environment": "production",
+                        "triggers": [{ "kind": "gitlab_oidc", "issuer": "github", "sub": sub }],
+                        "fetches": [{
+                            "source": "oci",
+                            "image": "ghcr.io/acme/oidc-app",
+                            "version_pattern": "^v\\d+$"
+                        }],
+                        "transforms": [],
+                        "deliveries": []
+                    }
+                }))
+                .send()
+                .await
+                .expect("save project")
+        }
+    };
+
+    for bad in ["project_path:*:ref_type:tag:ref:v1", "repo:acme/app:*"] {
+        let res = save(bad).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{bad}");
+        let body: Value = res.json().await.expect("json");
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("OIDC subject")),
+            "{bad}: {body}"
+        );
+    }
+    let ok = save("project_path:acme/app:ref_type:tag:ref:v*").await;
+    assert_eq!(ok.status(), StatusCode::OK);
+}

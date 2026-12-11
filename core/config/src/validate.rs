@@ -458,6 +458,30 @@ pub fn is_valid_email(value: &str) -> bool {
 }
 
 /// Returns `true` if `value` is a valid hostname or IPv4 address.
+/// Checks a `sub` claim value that may hold `*` wildcards (see
+/// `deployer_policy`: `*` stands for any run of characters other than `:`).
+/// The first three `:`-separated segments must be literal, so a pattern can
+/// never widen who is trusted: `repo:owner/name:environment` or
+/// `project_path:group/project:ref_type`, never `repo:*` or `repo:owner/name:*`
+/// (which would also match `pull_request`). Returns the problem, if any.
+pub fn sub_pattern_error(sub: &str) -> Option<&'static str> {
+    if !sub.contains('*') {
+        return None;
+    }
+    let segments: Vec<&str> = sub.split(':').collect();
+    if segments.len() < 4
+        || segments[..3]
+            .iter()
+            .any(|seg| seg.is_empty() || seg.contains('*'))
+    {
+        return Some(
+            "wildcards are allowed only after the first three ':' segments \
+             (e.g. repo:owner/app:ref:refs/tags/v*)",
+        );
+    }
+    None
+}
+
 pub fn is_valid_host(value: &str) -> bool {
     HOST_RE.is_match(value)
 }
@@ -586,6 +610,11 @@ fn check_allow_rule(errors: &mut Errors, path: &str, rule: &AllowRule, config: &
                 format!("{path}.claims.{claim}"),
                 "is checked by the issuer/audience fields or token validation; remove it",
             );
+        }
+        if claim == "sub"
+            && let Some(problem) = sub_pattern_error(value)
+        {
+            errors.push(format!("{path}.claims.sub"), problem);
         }
         if !is_clean(claim) || !is_clean(value) {
             errors.push(

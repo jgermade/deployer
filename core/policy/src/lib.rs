@@ -128,8 +128,9 @@ fn check_time(claims: &Claims, issuer: &Issuer, now: u64) -> Result<(), Denial> 
     Ok(())
 }
 
-/// Exact match only: `aud` must contain the rule's audience and every configured
-/// claim must be present as a JSON string with exactly the configured value.
+/// `aud` must contain the rule's audience exactly, and every configured claim
+/// must be present as a JSON string. Claims match exactly, except `sub`, whose
+/// configured value may use `*` (see [`sub_matches`]).
 fn rule_matches(rule: &AllowRule, claims: &Claims) -> bool {
     claims.aud.contains(&rule.audience)
         && rule.claims.iter().all(|(name, expected)| {
@@ -137,8 +138,55 @@ fn rule_matches(rule: &AllowRule, claims: &Claims) -> bool {
                 .extra
                 .get(name)
                 .and_then(serde_json::Value::as_str)
-                .is_some_and(|actual| actual == expected)
+                .is_some_and(|actual| {
+                    if name == "sub" {
+                        sub_matches(expected, actual)
+                    } else {
+                        actual == expected
+                    }
+                })
         })
+}
+
+/// Matches a `sub` against a configured pattern. `*` stands for any run of
+/// characters (possibly empty) other than `:`, so it never spans segments;
+/// everything else is literal. Config validation keeps the first three
+/// segments literal (`deployer_config::sub_pattern_error`).
+pub fn sub_matches(pattern: &str, actual: &str) -> bool {
+    if !pattern.contains('*') {
+        return pattern == actual;
+    }
+    let mut want = pattern.split(':');
+    let mut got = actual.split(':');
+    loop {
+        match (want.next(), got.next()) {
+            (None, None) => return true,
+            (Some(w), Some(g)) if segment_matches(w, g) => {}
+            _ => return false,
+        }
+    }
+}
+
+/// Glob match of one segment (no `:` on either side): `*` is any run of
+/// characters, everything else literal.
+fn segment_matches(pattern: &str, actual: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or_default();
+    let Some(mut rest) = actual.strip_prefix(first) else {
+        return false;
+    };
+    let middle: Vec<&str> = parts.collect();
+    let Some((last, middle)) = middle.split_last() else {
+        // No `*` in this segment: it must be exact.
+        return rest.is_empty();
+    };
+    for part in middle {
+        match rest.find(part) {
+            Some(at) => rest = &rest[at + part.len()..],
+            None => return false,
+        }
+    }
+    rest.len() >= last.len() && rest.ends_with(last)
 }
 
 /// What an authenticated admin wants to do.

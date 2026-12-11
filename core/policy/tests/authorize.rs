@@ -995,3 +995,86 @@ fn admin_trigger_deploy_follows_the_projects_manual_dispatch_role() {
         Err(AdminDenial::UnknownProject("nope".to_owned()))
     );
 }
+
+// --- `sub` patterns --------------------------------------------------------
+
+#[test]
+fn sub_pattern_star_matches_within_one_segment() {
+    use deployer_policy::sub_matches;
+    let tag = "project_path:owner/app:ref_type:tag:ref:v*";
+    assert!(sub_matches(
+        tag,
+        "project_path:owner/app:ref_type:tag:ref:v1.2.3"
+    ));
+    assert!(sub_matches(
+        tag,
+        "project_path:owner/app:ref_type:tag:ref:v"
+    ));
+    assert!(sub_matches(
+        "repo:owner/app:ref:refs/tags/v*",
+        "repo:owner/app:ref:refs/tags/v1/rc"
+    ));
+    assert!(sub_matches(
+        "repo:owner/app:environment:prod-*-eu",
+        "repo:owner/app:environment:prod-1-eu"
+    ));
+    for denied in [
+        // Another tag shape, branch, project, or an extra segment.
+        "project_path:owner/app:ref_type:tag:ref:1.2.3",
+        "project_path:owner/app:ref_type:branch:ref:v1",
+        "project_path:owner/other:ref_type:tag:ref:v1",
+        "project_path:owner/app:ref_type:tag:ref:v1:extra",
+        "project_path:owner/app:ref_type:tag",
+    ] {
+        assert!(!sub_matches(tag, denied), "{denied}");
+    }
+    // Exact values stay exact.
+    assert!(!sub_matches(SUB, "repo:owner/app:environment:production2"));
+    assert!(!sub_matches(
+        "repo:owner/app:environment:prod-*-eu",
+        "repo:owner/app:environment:prod-1-us"
+    ));
+}
+
+#[test]
+fn sub_pattern_allows_matching_tokens_only() {
+    let yaml = CONFIG.replace(
+        "sub: project_path:owner/app:ref_type:branch:ref:main",
+        "sub: project_path:owner/app:ref_type:tag:ref:v*",
+    );
+    let cfg = Config::from_yaml(&yaml).expect("config with a sub pattern");
+    let token = |sub: &str| {
+        claims(json!({
+            "iss": GITLAB, "aud": AUD, "sub": sub, "iat": NOW, "exp": NOW + 60,
+        }))
+    };
+    let decide = |c: &Claims| authorize(&cfg, c, "app", "production", DEPLOY, NOW);
+    assert!(decide(&token("project_path:owner/app:ref_type:tag:ref:v1.2.3")).is_ok());
+    assert_eq!(
+        decide(&token("project_path:owner/app:ref_type:branch:ref:v1")),
+        Err(Denial::NoMatchingRule)
+    );
+    assert_eq!(
+        decide(&token("project_path:owner/evil:ref_type:tag:ref:v1")),
+        Err(Denial::NoMatchingRule)
+    );
+}
+
+#[test]
+fn sub_patterns_that_widen_trust_are_rejected_by_config() {
+    for sub in [
+        "*",
+        "repo:*",
+        "repo:owner/*:environment:production",
+        "repo:owner/app:*",
+        "repo:owner/app:*:production",
+        "project_path:*/app:ref_type:tag:ref:v*",
+    ] {
+        let yaml = CONFIG.replace(
+            "sub: repo:owner/app:environment:staging",
+            &format!("sub: '{sub}'"),
+        );
+        let err = Config::from_yaml(&yaml).expect_err(sub);
+        assert!(err.to_string().contains("claims.sub"), "{sub}: {err}");
+    }
+}

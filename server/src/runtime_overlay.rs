@@ -502,11 +502,20 @@ fn convert_managed_project(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or(default_issuer);
+                // A pattern that would widen trust never becomes a rule, even
+                // if it was stored before the API started rejecting it.
                 let sub = t
                     .get("sub")
                     .and_then(Value::as_str)
                     .map(str::trim)
-                    .filter(|s| !s.is_empty());
+                    .filter(|s| !s.is_empty())
+                    .filter(|s| {
+                        let problem = deployer_config::sub_pattern_error(s);
+                        if let Some(problem) = problem {
+                            tracing::warn!(project = %rec.name, problem, "skipping OIDC trigger");
+                        }
+                        problem.is_none()
+                    });
                 if let (Ok(issuer_name), Some(sub_val)) =
                     (Name::try_from(issuer_raw.to_owned()), sub)
                     && cfg.issuers.contains_key(&issuer_name)

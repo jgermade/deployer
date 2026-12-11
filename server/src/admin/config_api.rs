@@ -2832,6 +2832,11 @@ fn validate_project_config(config: &serde_json::Value) -> Result<(), String> {
             if let Some(p) = non_empty_str(t.get("ref_pattern")) {
                 check_pattern(&p).map_err(|e| format!("Trigger {}: {e}", i + 1))?;
             }
+            if let Some(sub) = non_empty_str(t.get("sub"))
+                && let Some(problem) = deployer_config::sub_pattern_error(&sub)
+            {
+                return Err(format!("Trigger {}: OIDC subject: {problem}.", i + 1));
+            }
             if let Some(role) = non_empty_str(t.get("min_role"))
                 && deployer_config::AdminRole::parse(&role).is_none()
             {

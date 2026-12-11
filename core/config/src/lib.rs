@@ -23,7 +23,7 @@ pub use schema::{
 };
 pub use source::project_sources;
 pub use types::{Name, VersionPattern};
-pub use validate::{is_valid_email, is_valid_host};
+pub use validate::{is_valid_email, is_valid_host, sub_pattern_error};
 
 /// A single cross-field validation failure, located by its path in the document.
 #[derive(Debug, Clone, PartialEq, Eq)]
