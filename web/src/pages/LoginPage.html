@@ -7,11 +7,15 @@
   const CODE_LEN = 6;
   const SLOTS = Array.from({ length: CODE_LEN }, (_, i) => i);
 
-  let method = "email";
-  let step = 1;
+  // Tab 1 ("email") asks for the address and offers both ways in; tab 2 ("code")
+  // takes the one-time code and is enabled once a code has been sent.
+  let tab = "email";
+  // Address the last code went to; editing the email disables the code tab again.
+  let codeSentTo = "";
   let email = "";
   let code = "";
   let busy = false;
+  let sending = false;
   let errorMsg = "";
   let infoMsg = "";
   // OTP slots: "", "verifying", "error" (shake) or "success" (staggered green).
@@ -22,20 +26,31 @@
   const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const focusCode = () => window.setTimeout(() => document.getElementById("otp-code")?.focus(), 0);
 
-  const selectMethod = (m) => {
-    method = m;
+  $: codeSent = codeSentTo !== "" && codeSentTo === email.trim();
+
+  const selectTab = (t) => {
+    if (t === "code" && !codeSent) return;
+    tab = t;
+    errorMsg = "";
+    if (t === "code") focusCode();
+  };
+
+  const onEmailInput = (ev) => {
+    email = ev.target.value;
     errorMsg = "";
   };
 
   const requestOtp = async () => {
     busy = true;
+    sending = true;
     errorMsg = "";
     infoMsg = "";
     try {
-      const res = await apiPost("/api/admin/auth/otp/request", { email });
-      email = res.email || email;
+      const res = await apiPost("/api/admin/auth/otp/request", { email: email.trim() });
+      email = res.email || email.trim();
+      codeSentTo = email;
       infoMsg = res.message || "";
-      step = 2;
+      tab = "code";
       code = "";
       otpState = "";
       focusCode();
@@ -43,6 +58,7 @@
       errorMsg = e.message;
     } finally {
       busy = false;
+      sending = false;
     }
   };
 
@@ -81,8 +97,10 @@
   };
 
   const handlePasskey = async () => {
-    if (!email.trim()) {
-      errorMsg = "Enter your operator email first.";
+    const field = document.getElementById("login-email");
+    if (!email.trim() || (field && !field.checkValidity())) {
+      errorMsg = "Enter your email first.";
+      field?.focus();
       return;
     }
     busy = true;
@@ -98,11 +116,13 @@
   };
 
   const resetEmail = () => {
-    step = 1;
+    tab = "email";
+    codeSentTo = "";
     code = "";
     errorMsg = "";
     infoMsg = "";
     otpState = "";
+    window.setTimeout(() => document.getElementById("login-email")?.focus(), 0);
   };
 
   $: slots = SLOTS.map((i) => code[i] || "");
@@ -114,108 +134,92 @@
     <span>Deploy<span class="brand-accent">Matic</span></span>
   </div>
   <div class="card auth-card">
-    <div :if="step === 1">
-      <div class="kicker">Sign in</div>
-      <h1>Sign in to DeployMatic</h1>
+    <h1>Sign in</h1>
 
-      <div class="tabs auth-tabs" role="tablist" aria-label="Sign-in method">
-        <button type="button" role="tab" class="tab-btn" :class.active="method === 'email'" :aria-selected="method === 'email' ? 'true' : 'false'" @click="selectMethod('email')">
+    <div class="tabs auth-tabs" role="tablist" aria-label="Sign-in steps">
+      <button type="button" role="tab" class="tab-btn" :class.active="tab === 'email'" :aria-selected="tab === 'email' ? 'true' : 'false'" @click="selectTab('email')">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>
+        Email
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="tab-btn"
+        :class.active="tab === 'code'"
+        :aria-selected="tab === 'code' ? 'true' : 'false'"
+        :disabled="!codeSent"
+        :title="codeSent ? null : 'Send an email code first'"
+        @click="selectTab('code')"
+      >
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 12h.01M10 12h.01M14 12h.01M18 12h.01"/></svg>
+        Code
+      </button>
+    </div>
+
+    <form :if="tab === 'email'" @submit.prevent="requestOtp">
+      <p class="muted auth-hint">Get a {{ CODE_LEN }}-digit code by email, or use the passkey on this device or your security key.</p>
+      <label for="login-email">Email</label>
+      <input
+        id="login-email"
+        type="email"
+        required
+        autofocus
+        autocomplete="username webauthn"
+        placeholder="ops@example.com"
+        :value="email"
+        @input="onEmailInput"
+      />
+      <div class="row-actions auth-actions">
+        <button type="submit" class="btn" :disabled="busy">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>
-          Email code
+          {{ sending ? "Sending…" : (codeSent ? "Send a new code" : "Send email code") }}
         </button>
-        <button type="button" role="tab" class="tab-btn" :class.active="method === 'passkey'" :aria-selected="method === 'passkey' ? 'true' : 'false'" @click="selectMethod('passkey')">
+        <button type="button" class="btn secondary" :disabled="busy" @click="handlePasskey">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg>
-          Passkey
+          {{ busy && !sending ? "Waiting for passkey…" : "Use passkey" }}
         </button>
       </div>
+    </form>
 
-      <form :if="method === 'email'" @submit.prevent="requestOtp">
-        <p class="muted auth-hint">We email you a {{ CODE_LEN }}-digit one-time code.</p>
-        <label for="login-email">Email</label>
-        <input
-          id="login-email"
-          type="email"
-          required
-          autofocus
-          autocomplete="username"
-          placeholder="ops@example.com"
-          :value="email"
-          @input="email = $event.target.value"
-        />
-        <div class="row-actions">
-          <button type="submit" class="btn" :disabled="busy">
-            {{ busy ? "Sending…" : "Send email code" }}
-          </button>
-        </div>
-      </form>
-
-      <form :else @submit.prevent="handlePasskey">
-        <p class="muted auth-hint">Use the passkey stored on this device or your security key.</p>
-        <label for="login-email-pk">Email</label>
-        <input
-          id="login-email-pk"
-          type="email"
-          required
-          autocomplete="username webauthn"
-          placeholder="ops@example.com"
-          :value="email"
-          @input="email = $event.target.value"
-        />
-        <div class="row-actions">
-          <button type="submit" class="btn" :disabled="busy">
-            {{ busy ? "Waiting for passkey…" : "Sign in with passkey" }}
-          </button>
-        </div>
-      </form>
-
-      <div class="flash err flash-below" role="alert" :if="errorMsg">{{ errorMsg }}</div>
-    </div>
-
-    <div :else>
-      <div class="kicker">Sign in · Check your email</div>
-      <h1>Enter the code</h1>
-      <p class="muted">
-        We sent a {{ CODE_LEN }}-digit code to <strong>{{ email }}</strong>.
+    <form :else @submit.prevent="verifyOtp">
+      <p class="muted auth-hint">
+        We sent a {{ CODE_LEN }}-digit code to <strong>{{ codeSentTo }}</strong>.
       </p>
+      <label for="otp-code" class="visually-hidden">{{ CODE_LEN }}-digit code</label>
+      <div :class="'otp' + (otpState ? ' ' + otpState : '') + (otpFocused ? ' focused' : '')">
+        <input
+          id="otp-code"
+          class="otp-input"
+          type="text"
+          required
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          :maxlength="CODE_LEN"
+          :disabled="busy"
+          :value="code"
+          @input="onCodeInput"
+          @focus="otpFocused = true"
+          @blur="otpFocused = false"
+        />
+        <span
+          :each="(d, i) in slots"
+          :class="'otp-slot' + (d ? ' filled' : '') + (i === code.length || (i === slots.length - 1 && code.length === slots.length) ? ' current' : '')"
+          aria-hidden="true"
+        ><span class="otp-digit" :if="d">{{ d }}</span></span>
+      </div>
+      <div class="row-actions">
+        <button class="btn" type="submit" :disabled="busy || code.length !== CODE_LEN">
+          {{ otpState === "success" ? "Signed in" : (busy ? "Verifying…" : "Verify code") }}
+        </button>
+      </div>
+      <div class="auth-links">
+        <button type="button" class="link" :disabled="busy" @click="requestOtp">Resend code</button>
+        <span aria-hidden="true">·</span>
+        <button type="button" class="link" :disabled="busy" @click="resetEmail">Use a different email</button>
+      </div>
+    </form>
 
-      <form @submit.prevent="verifyOtp">
-        <label for="otp-code" class="visually-hidden">{{ CODE_LEN }}-digit code</label>
-        <div :class="'otp' + (otpState ? ' ' + otpState : '') + (otpFocused ? ' focused' : '')">
-          <input
-            id="otp-code"
-            class="otp-input"
-            type="text"
-            required
-            autofocus
-            inputmode="numeric"
-            autocomplete="one-time-code"
-            :maxlength="CODE_LEN"
-            :disabled="busy"
-            :value="code"
-            @input="onCodeInput"
-            @focus="otpFocused = true"
-            @blur="otpFocused = false"
-          />
-          <span
-            :each="(d, i) in slots"
-            :class="'otp-slot' + (d ? ' filled' : '') + (i === code.length || (i === slots.length - 1 && code.length === slots.length) ? ' current' : '')"
-            aria-hidden="true"
-          ><span class="otp-digit" :if="d">{{ d }}</span></span>
-        </div>
-        <div class="row-actions">
-          <button class="btn" type="submit" :disabled="busy || code.length !== CODE_LEN">
-            {{ otpState === "success" ? "Signed in" : (busy ? "Verifying…" : "Verify code") }}
-          </button>
-        </div>
-        <div class="auth-links">
-          <button type="button" class="link" :disabled="busy" @click="requestOtp">Resend code</button>
-          <span aria-hidden="true">·</span>
-          <button type="button" class="link" :disabled="busy" @click="resetEmail">Use a different email</button>
-        </div>
-      </form>
-
-      <div class="flash err flash-below" role="alert" :if="errorMsg">{{ errorMsg }}</div>
-      <div class="flash ok flash-below" role="status" :if="infoMsg && !errorMsg">{{ infoMsg }}</div>
-    </div>
+    <div class="flash err flash-below" role="alert" :if="errorMsg">{{ errorMsg }}</div>
+    <div class="flash ok flash-below" role="status" :if="tab === 'code' && infoMsg && !errorMsg">{{ infoMsg }}</div>
   </div>
 </main>
