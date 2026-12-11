@@ -632,6 +632,56 @@
 
   const closeModal = () => requestAction("close");
 
+  // --- Stage add sub-modal ------------------------------------------------------
+  // Each step lists what is attached; "+ Add …" opens the add form in a dialog
+  // stacked over the deploy dialog. Only the active step renders one, so a single
+  // id is enough.
+  const addDialog = () => document.getElementById("stage-add-dialog");
+  const ADDERS = { triggers: () => addTrigger(), fetches: () => addFetch(), transforms: () => addTransform(), deliveries: () => addDelivery() };
+
+  const openAdd = () => {
+    const dlg = addDialog();
+    if (dlg && !dlg.open) dlg.showModal();
+  };
+
+  const closeAdd = () => {
+    const dlg = addDialog();
+    if (dlg && dlg.open) dlg.close();
+  };
+
+  const submitAdd = () => {
+    if (ADDERS[activeTab]()) closeAdd();
+  };
+
+  // Closing with typed but unadded values asks before dropping them.
+  const cancelAdd = async () => {
+    if (dirty[activeTab]) {
+      const ok = await confirmAction({
+        title: `Discard this ${STAGE_NOUN[activeTab]}?`,
+        body: "What you typed has not been added to the deploy.",
+        confirmLabel: "Discard",
+      });
+      if (!ok) return;
+      markClean(activeTab);
+    }
+    closeAdd();
+  };
+
+  const onAddCancel = (ev) => {
+    ev.preventDefault();
+    cancelAdd();
+  };
+
+  const onAddBackdrop = (ev) => {
+    const dlg = ev.currentTarget;
+    if (ev.target !== dlg) return;
+    const r = dlg.getBoundingClientRect();
+    const inside = ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
+    if (!inside) cancelAdd();
+  };
+
+  const onAddDrag = (ev) => startSheetDrag(ev, () => cancelAdd());
+
   const onDialogClick = (ev) => {
     const dlg = ev.currentTarget;
     if (ev.target !== dlg) return;
@@ -1396,24 +1446,29 @@
         </div>
         <p class="muted" :if="triggers.length === 0">No triggers attached yet. Add at least one trigger below.</p>
 
-        <div class="stage-add-box" :class.has-draft="dirty.triggers" @input="markDirty('triggers')" @change="markDirty('triggers')">
-          <div class="stage-box-head">
-            <div class="stage-box-title">
-              <span class="stage-box-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/>
-                </svg>
-              </span>
+        <button type="button" class="btn secondary sm stage-add-open" @click="openAdd">+ Add trigger</button>
+
+        <!-- Sub-modal: the add form for this stage, over the deploy dialog. -->
+        <dialog
+          id="stage-add-dialog"
+          class="modal-dialog sub-dialog"
+          aria-labelledby="stage-add-title"
+          @click="onAddBackdrop"
+          @cancel="onAddCancel"
+        >
+          <div class="sheet-grab" aria-hidden="true" @pointerdown="onAddDrag"><span class="sheet-handle"></span></div>
+          <div class="modal-head" @pointerdown="onAddDrag">
+            <div class="modal-head-title">
+              <span class="modal-head-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"> <path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/> </svg></span>
               <div>
-                <h3>Trigger configuration</h3>
-                <div class="stage-box-sub">Select the event provider</div>
+                <h2 id="stage-add-title">Add trigger</h2>
+                <div class="modal-head-sub">Select the event provider</div>
               </div>
             </div>
-            <div class="stage-pills">
-              <span class="badge ok" :if="triggers.length > 0">✓ {{ triggers.length }} added</span>
-              <span class="badge queued" :if="dirty.triggers">Not added yet</span>
-            </div>
+            <button type="button" class="icon-btn" aria-label="Close" @click="cancelAdd">×</button>
           </div>
+          <div class="modal-body" @input="markDirty('triggers')" @change="markDirty('triggers')">
+
 
           <div class="provider-cards" role="group" aria-label="Trigger provider">
             <button
@@ -1780,9 +1835,12 @@
           <p class="muted" :else>
             Allows <strong>owner</strong> and <strong>admin</strong> users to dispatch this deploy manually from the dashboard.
           </p>
-
-          <button type="button" class="btn secondary sm" @click="addTrigger">+ Add trigger</button>
-        </div>
+          </div>
+          <div class="modal-foot">
+            <button type="button" class="btn ghost" @click="cancelAdd">Cancel</button>
+            <button type="button" class="btn" @click="submitAdd">Add trigger</button>
+          </div>
+        </dialog>
       </div>
 
       <!-- TAB 2: FETCHES -->
@@ -1798,26 +1856,29 @@
         </div>
         <p class="muted" :if="fetches.length === 0">No fetch sources configured yet.</p>
 
-        <div class="stage-add-box" :class.has-draft="dirty.fetches" @input="markDirty('fetches')" @change="markDirty('fetches')">
-          <div class="stage-box-head">
-            <div class="stage-box-title">
-              <span class="stage-box-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                  <polyline points="7 10 12 15 17 10"/>
-                  <line x1="12" y1="15" x2="12" y2="3"/>
-                </svg>
-              </span>
+        <button type="button" class="btn secondary sm stage-add-open" @click="openAdd">+ Add fetch</button>
+
+        <!-- Sub-modal: the add form for this stage, over the deploy dialog. -->
+        <dialog
+          id="stage-add-dialog"
+          class="modal-dialog sub-dialog"
+          aria-labelledby="stage-add-title"
+          @click="onAddBackdrop"
+          @cancel="onAddCancel"
+        >
+          <div class="sheet-grab" aria-hidden="true" @pointerdown="onAddDrag"><span class="sheet-handle"></span></div>
+          <div class="modal-head" @pointerdown="onAddDrag">
+            <div class="modal-head-title">
+              <span class="modal-head-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"> <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/> <polyline points="7 10 12 15 17 10"/> <line x1="12" y1="15" x2="12" y2="3"/> </svg></span>
               <div>
-                <h3>Artifact fetch source</h3>
-                <div class="stage-box-sub">Variables available from Stage 1: <code class="mono">{{ triggerVarsHint }}</code></div>
+                <h2 id="stage-add-title">Add fetch source</h2>
+                <div class="modal-head-sub">Variables available from Stage 1: <code class="mono">{{ triggerVarsHint }}</code></div>
               </div>
             </div>
-            <div class="stage-pills">
-              <span class="badge ok" :if="fetches.length > 0">✓ {{ fetches.length }} added</span>
-              <span class="badge queued" :if="dirty.fetches">Not added yet</span>
-            </div>
+            <button type="button" class="icon-btn" aria-label="Close" @click="cancelAdd">×</button>
           </div>
+          <div class="modal-body" @input="markDirty('fetches')" @change="markDirty('fetches')">
+
 
           <div class="form-row">
             <div>
@@ -1865,9 +1926,12 @@
               <input id="ft-ciss" type="text" :value="newFetchCosignIssuer" @input="newFetchCosignIssuer = $event.target.value" />
             </div>
           </div>
-
-          <button type="button" class="btn secondary sm" @click="addFetch">+ Add fetch</button>
-        </div>
+          </div>
+          <div class="modal-foot">
+            <button type="button" class="btn ghost" @click="cancelAdd">Cancel</button>
+            <button type="button" class="btn" @click="submitAdd">Add fetch</button>
+          </div>
+        </dialog>
       </div>
 
       <!-- TAB 3: TRANSFORMS -->
@@ -1888,28 +1952,29 @@
           No transform steps configured — artifacts pass through directly (Identity).
         </p>
 
-        <div class="stage-add-box" :class.has-draft="dirty.transforms" @input="markDirty('transforms')" @change="markDirty('transforms')">
-          <div class="stage-box-head">
-            <div class="stage-box-title">
-              <span class="stage-box-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="16 3 21 3 21 8"/>
-                  <line x1="4" y1="20" x2="21" y2="3"/>
-                  <polyline points="21 16 21 21 16 21"/>
-                  <line x1="15" y1="15" x2="21" y2="21"/>
-                  <line x1="4" y1="4" x2="9" y2="9"/>
-                </svg>
-              </span>
+        <button type="button" class="btn secondary sm stage-add-open" @click="openAdd">+ Add transform</button>
+
+        <!-- Sub-modal: the add form for this stage, over the deploy dialog. -->
+        <dialog
+          id="stage-add-dialog"
+          class="modal-dialog sub-dialog"
+          aria-labelledby="stage-add-title"
+          @click="onAddBackdrop"
+          @cancel="onAddCancel"
+        >
+          <div class="sheet-grab" aria-hidden="true" @pointerdown="onAddDrag"><span class="sheet-handle"></span></div>
+          <div class="modal-head" @pointerdown="onAddDrag">
+            <div class="modal-head-title">
+              <span class="modal-head-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"> <polyline points="16 3 21 3 21 8"/> <line x1="4" y1="20" x2="21" y2="3"/> <polyline points="21 16 21 21 16 21"/> <line x1="15" y1="15" x2="21" y2="21"/> <line x1="4" y1="4" x2="9" y2="9"/> </svg></span>
               <div>
-                <h3>Transform step (sandboxed, no shell)</h3>
-                <div class="stage-box-sub">Path arguments support Stage 1 variables (<code class="mono">{{ triggerVarsHint }}</code>)</div>
+                <h2 id="stage-add-title">Add transform step</h2>
+                <div class="modal-head-sub">Sandboxed, no shell. Path arguments support Stage 1 variables (<code class="mono">{{ triggerVarsHint }}</code>)</div>
               </div>
             </div>
-            <div class="stage-pills">
-              <span class="badge ok" :if="transforms.length > 0">✓ {{ transforms.length }} added</span>
-              <span class="badge queued" :if="dirty.transforms">Not added yet</span>
-            </div>
+            <button type="button" class="icon-btn" aria-label="Close" @click="cancelAdd">×</button>
           </div>
+          <div class="modal-body" @input="markDirty('transforms')" @change="markDirty('transforms')">
+
 
           <div class="form-row">
             <div>
@@ -1950,9 +2015,12 @@
             <label for="tf-js">JavaScript transform: <code class="mono">(files, ctx) =&gt; files</code> (64 MiB cap, zero fs/net/env)</label>
             <textarea id="tf-js" class="code-textarea" :value="newTransformScript" @input="newTransformScript = $event.target.value"></textarea>
           </div>
-
-          <button type="button" class="btn secondary sm" @click="addTransform">+ Add transform</button>
-        </div>
+          </div>
+          <div class="modal-foot">
+            <button type="button" class="btn ghost" @click="cancelAdd">Cancel</button>
+            <button type="button" class="btn" @click="submitAdd">Add transform</button>
+          </div>
+        </dialog>
       </div>
 
       <!-- TAB 4: DELIVERIES -->
@@ -1968,25 +2036,29 @@
         </div>
         <p class="muted" :if="deliveries.length === 0">No delivery destinations attached yet.</p>
 
-        <div class="stage-add-box" :class.has-draft="dirty.deliveries" @input="markDirty('deliveries')" @change="markDirty('deliveries')">
-          <div class="stage-box-head">
-            <div class="stage-box-title">
-              <span class="stage-box-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <line x1="22" y1="2" x2="11" y2="13"/>
-                  <polygon points="22 2 15 22 11 13 2 9 22 2"/>
-                </svg>
-              </span>
+        <button type="button" class="btn secondary sm stage-add-open" @click="openAdd">+ Add delivery</button>
+
+        <!-- Sub-modal: the add form for this stage, over the deploy dialog. -->
+        <dialog
+          id="stage-add-dialog"
+          class="modal-dialog sub-dialog"
+          aria-labelledby="stage-add-title"
+          @click="onAddBackdrop"
+          @cancel="onAddCancel"
+        >
+          <div class="sheet-grab" aria-hidden="true" @pointerdown="onAddDrag"><span class="sheet-handle"></span></div>
+          <div class="modal-head" @pointerdown="onAddDrag">
+            <div class="modal-head-title">
+              <span class="modal-head-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"> <line x1="22" y1="2" x2="11" y2="13"/> <polygon points="22 2 15 22 11 13 2 9 22 2"/> </svg></span>
               <div>
-                <h3>Delivery destination</h3>
-                <div class="stage-box-sub">Map environments to digest-pinned targets</div>
+                <h2 id="stage-add-title">Add delivery destination</h2>
+                <div class="modal-head-sub">Map environments to digest-pinned targets</div>
               </div>
             </div>
-            <div class="stage-pills">
-              <span class="badge ok" :if="deliveries.length > 0">✓ {{ deliveries.length }} added</span>
-              <span class="badge queued" :if="dirty.deliveries">Not added yet</span>
-            </div>
+            <button type="button" class="icon-btn" aria-label="Close" @click="cancelAdd">×</button>
           </div>
+          <div class="modal-body" @input="markDirty('deliveries')" @change="markDirty('deliveries')">
+
 
           <div class="form-row">
             <div>
@@ -2005,8 +2077,12 @@
           <p class="muted" :if="targets.length === 0">
             No targets defined yet. Create one in <a class="link" href="/targets/" @click.prevent="goTargets">Targets</a>.
           </p>
-          <button type="button" class="btn secondary sm" @click="addDelivery">+ Add delivery</button>
-        </div>
+          </div>
+          <div class="modal-foot">
+            <button type="button" class="btn ghost" @click="cancelAdd">Cancel</button>
+            <button type="button" class="btn" @click="submitAdd">Add delivery</button>
+          </div>
+        </dialog>
       </div>
     </div>
 

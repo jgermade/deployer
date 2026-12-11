@@ -3762,22 +3762,7 @@ dialog.modal-dialog.confirm-dialog {
   overflow-wrap: anywhere;
 }
 
-.stage-add-box {
-  padding: var(--space-4);
-  background: var(--surface-alt);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--brand);
-  border-radius: var(--radius-lg);
-}
-
 @media (min-width: 640px) {
-  .stage-add-box {
-    padding: var(--space-5);
-  }
-}
-
-.stage-add-box.has-draft {
-  border-left-color: var(--warn-dot);
 }
 
 /* Shown above the dialog actions when leaving a step would drop a draft. */
@@ -3808,51 +3793,6 @@ dialog.modal-dialog.confirm-dialog {
   .pending-bar .row-actions {
     flex-shrink: 0;
   }
-}
-
-.stage-add-box > h3 {
-  margin-bottom: var(--space-3);
-}
-
-.stage-box-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-3);
-  flex-wrap: wrap;
-  margin-bottom: var(--space-4);
-}
-
-.stage-box-title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
-
-.stage-box-icon {
-  display: inline-grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: var(--radius-sm);
-  background: var(--accent-soft);
-  color: var(--brand);
-  flex-shrink: 0;
-}
-
-.stage-box-icon svg {
-  width: 16px;
-  height: 16px;
-}
-
-.stage-box-head h3 {
-  margin: 0;
-}
-
-.stage-box-sub {
-  margin-top: 0.1rem;
-  color: var(--muted);
-  font-size: var(--text-sm);
 }
 
 /* --- Provider cards: 2 columns on mobile, 4 from 760px ------------------- */
@@ -4331,6 +4271,25 @@ td.cell-time {
 /* `fit-content`, not `auto`: a modal <dialog> has inset 0, so `auto` stretches it. */
 dialog.modal-dialog.wizard-dialog {
   height: fit-content;
+}
+
+/* Sub-modal stacked over the deploy dialog (a stage's add form): content height,
+   narrower than its parent, and a little lower so the parent's head stays visible. */
+dialog.modal-dialog.sub-dialog {
+  height: fit-content;
+}
+
+@media (min-width: 640px) {
+  dialog.modal-dialog.sub-dialog {
+    max-width: 760px;
+    max-height: min(84vh, 760px);
+    margin-top: clamp(2.5rem, 9vh, 6rem);
+  }
+}
+
+/* "+ Add …" under a stage's list. */
+.stage-add-open {
+  margin-top: var(--space-3);
 }
 
 .wizard-form {
