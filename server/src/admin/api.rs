@@ -27,6 +27,8 @@ use crate::mailer::{Mailer, SmtpSettings};
 use crate::pipeline::{self, Accepted};
 use crate::{App, Backends};
 
+use super::passkey_info::{PasskeyKind, passkey_kind, provider_name};
+
 use super::{
     DASHBOARD_DENIAL_LIMIT, DASHBOARD_DEPLOY_LIMIT, MAX_OTP_ATTEMPTS, OTP_TTL_SECS, PendingSetup,
     SessionAuth, check_csrf_header, clear_session_cookie, constant_time_eq,
@@ -182,6 +184,11 @@ struct PasskeyDto {
     name: String,
     created_at: i64,
     last_used_at: Option<i64>,
+    /// Password manager or security key model, when its AAGUID is known.
+    provider: Option<&'static str>,
+    kind: PasskeyKind,
+    created_device: Option<String>,
+    last_used_device: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1704,9 +1711,13 @@ async fn passkeys_get<B: Backends>(State(app): State<Arc<App<B>>>, headers: Head
         .into_iter()
         .map(|p| PasskeyDto {
             id: p.id,
+            provider: p.aaguid.as_deref().and_then(provider_name),
+            kind: passkey_kind(&p.passkey_json),
             name: p.name,
             created_at: p.created_at,
             last_used_at: p.last_used_at,
+            created_device: p.created_device,
+            last_used_device: p.last_used_device,
         })
         .collect();
 

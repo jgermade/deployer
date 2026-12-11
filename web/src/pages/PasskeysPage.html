@@ -62,6 +62,17 @@
     }
   };
 
+  // How the authenticator holds the credential, from its registration flags.
+  const KIND_LABELS = {
+    synced: "Synced",
+    device: "This device only",
+    security_key: "Security key",
+  };
+  const kindLabel = (pk) => KIND_LABELS[pk.kind] || "";
+  // Provider when the AAGUID is known; otherwise a generic description of the kind.
+  const providerLabel = (pk) =>
+    pk.provider || (pk.kind === "security_key" ? "Hardware security key" : pk.kind === "device" ? "Platform authenticator" : "");
+
   await load();
 </script>
 
@@ -118,10 +129,22 @@
               <button type="button" class="btn sm" @click="saveRename(pk.id)">Save</button>
               <button type="button" class="btn secondary sm" @click="editingId = null">Cancel</button>
             </div>
-            <strong :else>{{ pk.name }}</strong>
+            <div class="passkey-label" :else>
+              <strong>{{ pk.name }}</strong>
+              <span class="passkey-meta" :if="providerLabel(pk) || kindLabel(pk)">
+                <span :if="providerLabel(pk)">{{ providerLabel(pk) }}</span>
+                <span class="badge muted" :if="kindLabel(pk)">{{ kindLabel(pk) }}</span>
+              </span>
+            </div>
           </td>
-          <td class="cell-time" :title="fmt.fmtTime(pk.created_at)">{{ fmt.relTime(pk.created_at) }}</td>
-          <td class="cell-time" :title="fmt.fmtTime(pk.last_used_at)">{{ fmt.relTime(pk.last_used_at) }}</td>
+          <td class="cell-time" :title="fmt.fmtTime(pk.created_at)">
+            {{ fmt.relTime(pk.created_at) }}
+            <span class="passkey-device" :if="pk.created_device">{{ pk.created_device }}</span>
+          </td>
+          <td class="cell-time" :title="fmt.fmtTime(pk.last_used_at)">
+            {{ fmt.relTime(pk.last_used_at) }}
+            <span class="passkey-device" :if="pk.last_used_device">{{ pk.last_used_device }}</span>
+          </td>
           <td>
             <div class="row-actions">
               <button

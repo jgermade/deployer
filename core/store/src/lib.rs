@@ -10,7 +10,7 @@ use deployer_config::AdminRole;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE deploys (
@@ -97,6 +97,14 @@ CREATE TABLE admin_settings (
     value      TEXT    NOT NULL,
     updated_at INTEGER NOT NULL
 );
+";
+
+/// Descriptive passkey details shown in the admin UI (provider AAGUID and the
+/// "browser on OS" each passkey was registered and last used from).
+const SCHEMA_V5: &str = "
+ALTER TABLE admin_passkeys ADD COLUMN aaguid TEXT;
+ALTER TABLE admin_passkeys ADD COLUMN created_device TEXT;
+ALTER TABLE admin_passkeys ADD COLUMN last_used_device TEXT;
 ";
 
 const SCHEMA_V4: &str = "
@@ -304,6 +312,12 @@ pub struct AdminPasskeyRecord {
     pub passkey_json: String,
     pub created_at: i64,
     pub last_used_at: Option<i64>,
+    /// Authenticator AAGUID reported at registration, when not hidden.
+    pub aaguid: Option<String>,
+    /// "Browser on OS" the passkey was registered from.
+    pub created_device: Option<String>,
+    /// "Browser on OS" the passkey was last used from.
+    pub last_used_device: Option<String>,
 }
 
 /// An admin panel user with a role (`owner`, `admin`, or `member`).
@@ -366,6 +380,9 @@ fn passkey_record(row: &Row<'_>) -> rusqlite::Result<AdminPasskeyRecord> {
         passkey_json: row.get(5)?,
         created_at: row.get(6)?,
         last_used_at: row.get(7)?,
+        aaguid: row.get(8)?,
+        created_device: row.get(9)?,
+        last_used_device: row.get(10)?,
     })
 }
 
@@ -416,25 +433,30 @@ impl Store {
         match version {
             0 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} \
+                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             1 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} \
+                    "BEGIN; {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             2 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V3} {SCHEMA_V4} \
+                    "BEGIN; {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             3 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V4} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V4} {SCHEMA_V5} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                ))?;
+            }
+            4 => {
+                conn.execute_batch(&format!(
+                    "BEGIN; {SCHEMA_V5} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             SCHEMA_VERSION => {}
@@ -811,7 +833,8 @@ impl Store {
     pub fn list_admin_passkeys(&self, email: &str) -> Result<Vec<AdminPasskeyRecord>, StoreError> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, email, user_uuid, credential_id, name, passkey_json, created_at, last_used_at \
+            "SELECT id, email, user_uuid, credential_id, name, passkey_json, created_at, last_used_at, \
+             aaguid, created_device, last_used_device \
              FROM admin_passkeys WHERE email = ?1 ORDER BY id ASC",
         )?;
         let rows = stmt.query_map(params![email], passkey_record)?;
@@ -825,7 +848,8 @@ impl Store {
         Ok(self
             .conn()
             .query_row(
-                "SELECT id, email, user_uuid, credential_id, name, passkey_json, created_at, last_used_at \
+                "SELECT id, email, user_uuid, credential_id, name, passkey_json, created_at, last_used_at, \
+             aaguid, created_device, last_used_device \
                  FROM admin_passkeys WHERE credential_id = ?1",
                 params![credential_id],
                 passkey_record,
@@ -851,15 +875,36 @@ impl Store {
         Ok(conn.last_insert_rowid())
     }
 
+    /// Stores the descriptive details captured at registration.
+    pub fn set_admin_passkey_details(
+        &self,
+        id: i64,
+        aaguid: Option<&str>,
+        created_device: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let changed = self.conn().execute(
+            "UPDATE admin_passkeys SET aaguid = ?2, created_device = ?3 WHERE id = ?1",
+            params![id, aaguid, created_device],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(id));
+        }
+        Ok(())
+    }
+
+    /// Records a successful sign-in: the updated credential state, when, and from
+    /// which device (kept as is when `device` is `None`).
     pub fn update_admin_passkey_auth(
         &self,
         id: i64,
         passkey_json: &str,
         now: i64,
+        device: Option<&str>,
     ) -> Result<(), StoreError> {
         let changed = self.conn().execute(
-            "UPDATE admin_passkeys SET passkey_json = ?2, last_used_at = ?3 WHERE id = ?1",
-            params![id, passkey_json, now],
+            "UPDATE admin_passkeys SET passkey_json = ?2, last_used_at = ?3, \
+             last_used_device = COALESCE(?4, last_used_device) WHERE id = ?1",
+            params![id, passkey_json, now, device],
         )?;
         if changed == 0 {
             return Err(StoreError::NotFound(id));

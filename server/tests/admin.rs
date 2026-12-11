@@ -821,6 +821,37 @@ async fn passkey_endpoints_enforce_auth_csrf_and_ownership() {
         .expect("list");
     assert_eq!(own_list[0].name, "Work Laptop");
 
+    // The list API describes each passkey: provider from a known AAGUID, kind from
+    // the stored credential flags, and the devices it was registered / used from.
+    h.app
+        .store
+        .set_admin_passkey_details(
+            own_pk,
+            Some("ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4"),
+            Some("Chrome on macOS"),
+        )
+        .expect("details");
+    let listed: Value = h
+        .http
+        .get(format!("{}/api/admin/passkeys", h.base))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .expect("list passkeys")
+        .json()
+        .await
+        .expect("json");
+    let own = listed["passkeys"]
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|p| p["id"] == own_pk)
+        .expect("own passkey listed");
+    assert_eq!(own["provider"], "Google Password Manager");
+    assert_eq!(own["kind"], "unknown");
+    assert_eq!(own["created_device"], "Chrome on macOS");
+    assert!(own["last_used_device"].is_null());
+
     let _ = post_form(
         &h,
         &format!("/passkeys/{own_pk}/delete"),

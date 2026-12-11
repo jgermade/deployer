@@ -8,6 +8,7 @@
 
 mod api;
 mod config_api;
+mod passkey_info;
 mod spa;
 mod ui;
 
@@ -516,6 +517,14 @@ async fn create_session_and_cookie<B: Backends>(
         admin_cfg.session_ttl_secs,
         admin_cfg.is_https(),
     ))
+}
+
+/// "Browser on OS" for the request's User-Agent, if recognisable.
+fn request_device(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .and_then(passkey_info::describe_user_agent)
 }
 
 fn validate_passkey_name(raw: &str) -> Result<String, &'static str> {
@@ -1226,6 +1235,7 @@ async fn passkey_login_start<B: Backends>(
 
 async fn passkey_login_finish<B: Backends>(
     State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
     Json(req): Json<PasskeyAuthFinishRequest>,
 ) -> Response {
     let Some(admin_state) = app.admin.as_ref() else {
@@ -1265,9 +1275,15 @@ async fn passkey_login_finish<B: Backends>(
         passkey.update_credential(&auth_result);
         if let Ok(updated_json) = serde_json::to_string(&passkey) {
             let pk_id = record.id;
+            let device = request_device(&headers);
             let _ = app
                 .with_store(move |s| {
-                    s.update_admin_passkey_auth(pk_id, &updated_json, db_time(now_secs))
+                    s.update_admin_passkey_auth(
+                        pk_id,
+                        &updated_json,
+                        db_time(now_secs),
+                        device.as_deref(),
+                    )
                 })
                 .await;
         }
@@ -2143,16 +2159,22 @@ async fn passkey_register_finish<B: Backends>(
     };
     let user_uuid_str = user_uuid.to_string();
     let email_for_store = email.clone();
+    // Labels only: the attestation object was verified above, and nothing here
+    // takes part in authentication.
+    let aaguid =
+        passkey_info::aaguid_from_attestation_object(&req.credential.response.attestation_object);
+    let device = request_device(&headers);
     if let Err(e) = app
         .with_store(move |s| {
-            s.insert_admin_passkey(
+            let id = s.insert_admin_passkey(
                 &email_for_store,
                 &user_uuid_str,
                 &cred_id,
                 &name,
                 &passkey_json,
                 db_time(now_secs),
-            )
+            )?;
+            s.set_admin_passkey_details(id, aaguid.as_deref(), device.as_deref())
         })
         .await
     {

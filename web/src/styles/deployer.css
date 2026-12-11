@@ -4225,6 +4225,37 @@ td.cell-time {
   white-space: nowrap;
 }
 
+/* Passkey rows: provider and kind under the label, device under each time. */
+.passkey-label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.passkey-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  color: #5f6f8f;
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+}
+
+.passkey-meta .badge {
+  min-height: 0;
+  padding: 0.05rem 0.45rem;
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.passkey-device {
+  display: block;
+  margin-top: 0.2rem;
+  color: #5f6f8f;
+  font-size: var(--text-sm);
+}
+
 /* One-line explanation at the top of a tab panel. */
 .tab-intro {
   margin: 0 0 var(--space-4);
